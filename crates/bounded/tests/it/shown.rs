@@ -4,15 +4,34 @@
 use std::process::Command;
 use std::time::Duration;
 
-use bounded::{Kill, Out, entry, plain, run};
+use bounded::{Kill, Out, entry, plain, plain_lines, run};
 
 use super::support;
 
 #[test]
 fn a_terminal_is_shown_no_control_character() {
     let said = "a\x1b[2Jb\x07\x7f\u{9b}c\td\r\ne\n";
-    assert_eq!(plain(said), "a [2Jb   c\td \ne\n");
+    assert_eq!(plain(said), "a [2Jb   c\td  e ");
+    assert_eq!(plain_lines(said), "a [2Jb   c\td \ne\n");
     assert_eq!(plain("\u{2713} caf\u{e9}"), "\u{2713} caf\u{e9}");
+}
+
+/// No sign that turns the text or begins a line where ours does not is shown,
+/// in a line, an entry or an answer; a letter of any script is.
+#[test]
+fn a_terminal_is_shown_no_sign_that_turns_or_breaks_a_line() {
+    let signs = "\u{61c}\u{200e}\u{200f}\u{202a}\u{202b}\u{202c}\u{202d}\u{202e}\u{2066}\
+                 \u{2067}\u{2068}\u{2069}\u{2028}\u{2029}\u{85}\u{9b}";
+    for c in signs.chars() {
+        let said = format!("a{c}b");
+        for shown in [plain(&said), plain_lines(&said), entry(&said)] {
+            assert_eq!(shown, "a b", "{c:?}");
+        }
+    }
+    assert_eq!(plain("one\r\ntwo"), "one  two");
+    let kept =
+        "\u{5e9}\u{5dc}\u{5d5}\u{5dd} \u{645}\u{631} \u{2026}\u{2013} \u{1f469}\u{200d}\u{1f4bb}";
+    assert_eq!(plain(kept), kept);
 }
 
 /// Only an entry of ours begins at the start of a line.

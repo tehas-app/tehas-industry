@@ -911,7 +911,7 @@ fn warn(prefix: &str, line: &str) {
 /// The answer `text` on stdout, as a terminal may show it: a factory's words
 /// are in it. One that cannot be written fails the command.
 fn show(text: &str) {
-    println!("{}", provision::plain(text));
+    println!("{}", provision::plain_lines(text));
 }
 
 /// `line` on stderr after `prefix`, and with the UTC time in the host's
@@ -2108,7 +2108,7 @@ async fn gate(repo: &Path, state: Option<&Path>) -> ExitCode {
     let runner = provision::create::OnProject::new(project.clone());
     let mut said = String::new();
     let mut say = |line: &str| {
-        let text = format!("{}\n", provision::plain(line));
+        let text = format!("{}\n", provision::entry(line));
         provision::tell(std::io::stdout(), &text);
         said = line.to_owned();
     };
@@ -2324,7 +2324,7 @@ fn pass_through(
     match out {
         Ok(out) => {
             let said = String::from_utf8_lossy(&out.stdout);
-            print!("{}", provision::plain(&said));
+            print!("{}", provision::plain_lines(&said));
             if out.status == Some(0) {
                 record(&format!("{asked}: done"));
                 return ExitCode::SUCCESS;
@@ -2850,7 +2850,10 @@ fn status_line(state: &Path) -> ExitCode {
         return ExitCode::from(EX_FAILED);
     }
     let columns = industry_loop::columns(&snapshot.lines);
-    print!("{}", provision::plain(&queue::line::table(&columns, now())));
+    print!(
+        "{}",
+        provision::plain_lines(&queue::line::table(&columns, now()))
+    );
     ExitCode::SUCCESS
 }
 

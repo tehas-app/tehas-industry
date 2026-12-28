@@ -24,7 +24,7 @@ const TEXT_MAX: usize = 4 * 1024;
 /// line is copied out of it. A machine's words are in the text: it is one
 /// line without control characters, cut to [`TEXT_MAX`].
 pub fn line(at: DateTime<Utc>, text: &str) -> String {
-    let mut text = bounded::plain(text).replace('\n', " ");
+    let mut text = bounded::plain(text);
     if text.len() > TEXT_MAX {
         text.truncate(text.floor_char_boundary(TEXT_MAX));
         text.push_str(" ... (cut)");

@@ -138,16 +138,28 @@ pub fn too_long(name: &str, cap: usize) -> String {
     format!("{name}: its answer was longer than the {cap} bytes that are read of it")
 }
 
-/// `text` as a terminal may show it: each control character but the end of a
-/// line and a tab is a space.
+/// `text` as one line that a terminal may show: a space for each control
+/// character but a tab, the end of a line and those past ASCII among them, for
+/// each separator of lines or paragraphs, and for each sign that turns the
+/// direction of the text.
 pub fn plain(text: &str) -> String {
+    let acts = |c: char| {
+        c.is_control()
+            || matches!(
+                c,
+                '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}'
+            )
+            || matches!(c, '\u{2066}'..='\u{206f}')
+    };
     text.chars()
-        .map(|c| match c {
-            '\n' | '\t' => c,
-            c if c.is_control() => ' ',
-            c => c,
-        })
+        .map(|c| if c != '\t' && acts(c) { ' ' } else { c })
         .collect()
+}
+
+/// `text`, whose lines are wanted, each as [`plain`] shows it: for an answer
+/// that is a text of its own, and never inside a line of ours.
+pub fn plain_lines(text: &str) -> String {
+    text.split('\n').map(plain).collect::<Vec<_>>().join("\n")
 }
 
 /// Writes `text` on `terminal` at once. A terminal that is gone takes nothing
@@ -157,10 +169,10 @@ pub fn tell(mut terminal: impl Write, text: &str) {
     let _ = terminal.flush();
 }
 
-/// `text` as one entry of a log: [`plain`], with every line after the first
+/// `text` as one entry of a log: [`plain_lines`], with every line after the first
 /// set in, so that only an entry of our own begins at the start of a line.
 pub fn entry(text: &str) -> String {
-    plain(text.trim_end()).replace('\n', "\n    ")
+    plain_lines(text.trim_end()).replace('\n', "\n    ")
 }
 
 /// Runs `command`, named `name` in what it reports, with `input` as its
@@ -643,7 +655,7 @@ fn take_error(error: &Arc<Mutex<Option<io::Error>>>) -> Option<io::Error> {
 /// The most of one line that is held here before it is shown.
 const LINE_MAX: u64 = 8 * 1024;
 
-/// Shows what comes on `pipe` line by line on `terminal`, as [`plain`] text,
+/// Shows what comes on `pipe` line by line on `terminal`, as [`plain_lines`],
 /// and keeps the last non-empty line, as a run that keeps its last line has
 /// it: None when it said nothing worth saying, since an empty line is not a
 /// line the run would report. A line longer than [`LINE_MAX`] is shown in
@@ -671,7 +683,7 @@ fn show<R: Read + Send + 'static>(
             } else if !line.ends_with(b"\n") {
                 line.push(b'\n');
             }
-            let text = plain(&String::from_utf8_lossy(&line));
+            let text = plain_lines(&String::from_utf8_lossy(&line));
             tell(&mut terminal, &text);
             let text = first_line(&line);
             if !text.is_empty() {

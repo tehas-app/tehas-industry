@@ -77,8 +77,8 @@ pub use analytics::{
 /// Whether a factory's key of the adapter's app is the host's, and which file
 /// its release reads.
 pub use app_key::{
-    Beside as AppKeyBeside, KEY_NAMED_SH, KEY_SUM_SH, KEYS_PLAIN_SH, TOKENS_GONE_SH,
-    beside as app_key_beside, read_at as app_key_read_at,
+    Beside as AppKeyBeside, KEY_NAMED_SH, KEY_SUM_SH, KEYS_PLAIN_SH,
+    TOKENS_GONE_SH, beside as app_key_beside, read_at as app_key_read_at,
 };
 pub use archive::{
     COPY_BOUND, CURSOR, CYCLES, Cursor, EXPORT_BOUND, FIRST_CURSOR, HISTORY_BOUND,
@@ -86,7 +86,7 @@ pub use archive::{
     history_dir, lock as archive_lock,
 };
 /// What a terminal may show of a text a machine gave, and how it is told.
-pub use bounded::{entry, plain, tell};
+pub use bounded::{entry, plain, plain_lines, tell};
 pub use bounds::{
     AFTER_INTERRUPT, APT_BOUND, END_FOR, PUT_BACK_BOUND, SETUP_BOUND, STEP_BOUND, guest_limit,
 };
