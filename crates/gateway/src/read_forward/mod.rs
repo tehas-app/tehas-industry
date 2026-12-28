@@ -406,17 +406,12 @@ async fn carry(
             Ok(()) => pass(&from_caller, &mut to_factory, &moved).await,
             Err(_) => Err(Broke::To),
         };
-        if matches!(ended, Err(Broke::To)) {
-            // The factory takes no more. What the caller still sends is read
-            // and dropped: a close with bytes unread takes back what the
-            // factory said before.
-            let mut dropped = vec![0; BUFFER];
-            while read(&from_caller, &mut dropped).await? > 0 {}
+        match ended {
+            Err(Broke::From) => Err(io::ErrorKind::ConnectionReset.into()),
+            // Where the factory takes no more, what it said before still
+            // passes.
+            Ok(()) | Err(Broke::To) => io::Result::Ok(()),
         }
-        if matches!(ended, Err(Broke::From)) {
-            return Err(io::ErrorKind::ConnectionReset.into());
-        }
-        io::Result::Ok(())
     };
     let down = async {
         let ended = pass(&from_factory, &mut to_caller, &moved).await;

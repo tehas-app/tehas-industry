@@ -1202,8 +1202,19 @@ async fn every_socket_of_a_connection_has_its_bound_in_the_kernel() {
     let SocketAddr::V4(at) = listener.local_addr().unwrap() else {
         panic!("an address of the loopback");
     };
-    let ours = connect(at).await.unwrap();
-    let (taken, _) = listener.accept().await.unwrap();
+    let mut ours = connect(at).await.unwrap();
+    let (mut taken, _) = listener.accept().await.unwrap();
+    // The kernel lets a buffer grow as it is read, where it is not asked for.
+    let sent = pattern(8 << 20);
+    for turn in 0..2 {
+        let (from, to) = match turn {
+            0 => (&mut ours, &mut taken),
+            _ => (&mut taken, &mut ours),
+        };
+        let mut got = vec![0; sent.len()];
+        let (sent, got) = tokio::join!(from.write_all(&sent), to.read_exact(&mut got));
+        assert!(sent.is_ok() && got.is_ok());
+    }
     for stream in [&ours, &taken] {
         assert_eq!(kernel_buffers(stream), [2 * KERNEL_BUFFER; 2]);
     }

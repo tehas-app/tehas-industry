@@ -622,6 +622,24 @@ async fn floods_end_at_their_times_beside_a_reader_of_another_factory() {
     }
 }
 
+/// Asked on a thread of its own: an open that waits for a writer cannot be
+/// ended, and would hold the test with it.
+#[test]
+fn a_pipe_in_the_lists_place_is_not_waited_for() {
+    let dir = TestDir::new("read-forward-pipe");
+    let setup = Setup {
+        listen: SocketAddrV4::new(BRIDGE, 8483),
+        workshop: WORKSHOP,
+        factories: dir.path().join("factories"),
+    };
+    let made = Command::new("mkfifo").arg(&setup.factories).status();
+    assert!(made.unwrap().success());
+    let (tell, told) = std::sync::mpsc::channel();
+    std::thread::spawn(move || tell.send(list::find(&setup, WEB_NAME)));
+    let found = told.recv_timeout(Duration::from_secs(5));
+    assert_eq!(found.expect("it waits for a writer"), Err(Refused::NoList));
+}
+
 #[tokio::test]
 async fn odd_list_files_are_none_and_a_good_one_heals() {
     let (web, api) = (Factory::echo(WEB).await, Factory::echo(API).await);
@@ -636,14 +654,6 @@ async fn odd_list_files_are_none_and_a_good_one_heals() {
         (
             "a folder",
             Box::new(|| std::fs::create_dir(&at).unwrap()) as Box<dyn Fn() + Send + Sync>,
-            false,
-        ),
-        (
-            "a pipe",
-            Box::new(|| {
-                let made = Command::new("mkfifo").arg(&at).status();
-                assert!(made.unwrap().success());
-            }),
             false,
         ),
         (
