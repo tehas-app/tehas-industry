@@ -52,7 +52,12 @@ order:
    commit, once main is green on it, with an annotated tag. On that commit
    run `cargo xtask pins` first: it fails when something industry pins lacks
    the newest published patch of the line before it, or when it cannot find
-   that out. Then no tag is made. A release run
+   that out. Then no tag is made. Run `cargo xtask pairs check` too: it fails
+   when a part that moved to the Interface is offered by both or by neither, by
+   the `.tehas/features.toml` of the two, and when it finds no such part. It is
+   red, and rightly so, until the code that the Interface replaced is out of
+   industry (tehas-app/tehas-interface#186); moving the name in the record alone
+   is no cure. A release run
    that fails with `cargo: command not found`, or a job with no steps, is
    the runner, not the code: rerun it once. The tag of a candidate or a
    final runs the Kani proofs first, and nothing is published without them.
