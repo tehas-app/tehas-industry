@@ -5999,6 +5999,11 @@ fn on_incus(f: &Fake, version: Option<(u32, u32)>) {
     f.port().host(version, true, true);
 }
 
+/// Whether `run` is the factory's export of its cycles.
+fn is_export(run: &Run) -> bool {
+    run.cmd.args().join(" ").contains("tehas export --json")
+}
+
 /// Factory `a` with `[archive]` in a directory of the test's own, on a host
 /// whose Incus copies a history, and its
 /// archive job's answers: `mktemp` names the export's directory, the export
@@ -6015,8 +6020,7 @@ fn archived(d: &mut Dirs, f: &Fake) -> PathBuf {
                 /dev/sda2 104857600 1 104857599 1% /\n";
     f.answer("df -Pk", &[out(0, free, "")]);
     f.port().guest(|_, run, _, files| {
-        let line = run.cmd.args().join(" ");
-        line.contains("tehas export --json").then(|| {
+        is_export(run).then(|| {
             let cycles = GuestPath::new("/var/tmp/industry-archive.up/cycles").unwrap();
             files.insert(cycles, Vec::new());
             ran(0, export_answer("5-1-1").as_bytes())
