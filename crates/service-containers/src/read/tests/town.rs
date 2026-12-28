@@ -477,6 +477,7 @@ impl Town {
         let (is_reached, runtime) = (self.is_reached.clone(), Handle::current());
         self.machines.guest(move |on, run, stdin, _| {
             cut.step();
+            let systemctl = argv_owners::systemd_argv_no_unit("show", &[])[0];
             let program = run.cmd.program();
             let words: Vec<&str> = run.cmd.args().iter().map(String::as_str).collect();
             open(&log).push(format!("{}: {program} {}", on.name(), words.join(" ")));
@@ -497,7 +498,7 @@ impl Town {
                     let is_set = open(&factories)[on.name()].is_set;
                     Some(ended(i32::from(!is_set), String::new()))
                 }
-                ("systemctl", ["--user", "show", ..]) => {
+                (_, ["--user", "show", ..]) if program == systemctl => {
                     let all = open(&factories);
                     let f = &all[on.name()];
                     let state = match (&f.runs, f.status) {
@@ -508,7 +509,7 @@ impl Town {
                     let shown = format!("ActiveState={state}\nExecMainStatus={}\n", f.status);
                     Some(ended(0, shown))
                 }
-                ("systemctl", ["--user", "enable", ..]) => {
+                (_, ["--user", "enable", ..]) if program == systemctl => {
                     let _on = runtime.enter();
                     let mut all = open(&factories);
                     let f = all.get_mut(on.name()).unwrap();

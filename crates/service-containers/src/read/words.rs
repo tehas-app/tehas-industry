@@ -245,8 +245,8 @@ mod tests {
         }
         let long = quoted(&"a".repeat(MOST + 1));
         assert_eq!(long.len(), MOST + 5, "{long}");
-        let secret = format!("ghp_{}", "a1B2".repeat(9));
-        assert!(!quoted(&format!("key {secret}")).contains(&secret));
+        let secret = "ghp_a1B2a1B2a1B2a1B2a1B2a1B2a1B2a1B2a1B2";
+        assert!(!quoted(&format!("key {secret}")).contains(secret));
     }
 
     #[test]

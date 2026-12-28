@@ -282,22 +282,16 @@ async fn industry_goes_back_and_takes_the_interface_out() {
 
 /// While the way back is at work a pull of the settings writes the units of the pass
 /// again, and starts it for a factory that still says HTTPS.
-struct Pulls(Factories, Layout);
-
-impl Backend for Pulls {
-    async fn run(&self, factory: &str, args: &[String]) -> io::Result<Output> {
-        for unit in READ_PASS {
-            fs::write(self.1.units().join(unit), "[Unit]\n").unwrap();
-        }
-        self.0.run(factory, args).await
-    }
-}
-
 #[tokio::test]
 async fn a_pass_that_a_pull_brings_back_goes_too() {
     let (_dir, l) = self::host();
     let host = Host::new(&l);
-    let pulls = Pulls(Factories::with(Some("")), l.clone());
+    let (mut pulls, units) = (Factories::with(Some("")), l.units());
+    pulls.before = Box::new(move || {
+        for unit in READ_PASS {
+            fs::write(units.join(unit), "[Unit]\n").unwrap();
+        }
+    });
     assert_eq!(left(&host, &l, &pulls).await.0, Ok(()));
     is_out(&host, &l, "a pull in between");
     let off = format!("systemctl disable --now {}", READ_PASS[0]);
