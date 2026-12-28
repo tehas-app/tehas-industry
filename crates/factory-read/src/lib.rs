@@ -34,7 +34,7 @@ pub use commands::{
     KeyName, KeyRow, KeyState, KeysRemoved, Place, PortState, PortWord,
 };
 pub use host::{
-    Answer, Asked, Did, Facts, Fault, Host, KeyFacts, KeyPlace, LastPass, Offer, Passed,
+    Answer, Asked, Did, Facts, Fault, Host, KeyFacts, KeyPlace, LastPass, Mark, Offer, Passed,
     PlaceFault, Port, ProbeFault, Stood, Unasked,
 };
 pub use pages::{EventsPage, FactoryStatus, Hold, LogPart, RunFound, RunsPage};

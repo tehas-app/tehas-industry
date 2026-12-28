@@ -10,6 +10,7 @@ use factory_api::factory::Backend;
 use serde::{Deserialize, Serialize};
 use tokio::time::timeout;
 
+use super::Mark;
 use crate::answers::{Body, Unread};
 use crate::commands::{
     CertMade, CertPin, CertShow, CertSwitched, KeyId, KeyList, KeyMade, KeysRemoved,
@@ -60,14 +61,11 @@ impl From<Unread> for Unasked {
     }
 }
 
-/// The name that a reader's keys have at the factory. No other program's keys
-/// may have one of these: industry removes those that it does not hold.
-pub(super) fn key_name(reader: Reader) -> &'static str {
-    match reader {
-        Reader::Watch => "industry-watch",
-        Reader::Console => "industry-console",
-        Reader::Session => "industry-session",
-    }
+/// The name that a reader's keys have at the factory, with the mark of the host
+/// that made them. Industry removes the keys of its own mark that it does not
+/// hold, and no others: a second host leaves the first one's alone.
+pub(super) fn key_name(mark: &Mark, reader: Reader) -> String {
+    format!("industry-{}-{}", mark.as_str(), reader.word())
 }
 
 /// What a reader's key may read.
@@ -80,9 +78,15 @@ fn rights(reader: Reader) -> &'static str {
 }
 
 /// The commands of one factory.
+///
+/// They belong with the other commands of `tehas`, as methods of
+/// `factory_api::factory::Factory`, and go there when the read interface is no
+/// longer being built: a public name there is in the frozen list of names.
+/// Until then this is the one other place that runs a backend itself.
 pub(super) struct Channel<'a, B> {
-    pub(super) commands: &'a B,
+    pub(super) backend: &'a B,
     pub(super) factory: &'a str,
+    pub(super) mark: &'a Mark,
 }
 
 impl<B: Backend> Channel<'_, B> {
@@ -107,9 +111,15 @@ impl<B: Backend> Channel<'_, B> {
     }
 
     pub(super) async fn make_key(&self, reader: Reader) -> Result<KeyMade, Unasked> {
-        let (name, rights) = (key_name(reader), rights(reader));
+        let (name, rights) = (key_name(self.mark, reader), rights(reader));
         let args = [
-            "read-key", "make", "--name", name, "--rights", rights, "--json",
+            "read-key",
+            "make",
+            "--name",
+            name.as_str(),
+            "--rights",
+            rights,
+            "--json",
         ];
         self.ask(&args, |body| body.key_made()).await
     }
@@ -135,7 +145,7 @@ impl<B: Backend> Channel<'_, B> {
 
     async fn run(&self, args: &[&str]) -> Result<Vec<u8>, Unasked> {
         let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
-        let ran = timeout(TIME, self.commands.run(self.factory, &args)).await;
+        let ran = timeout(TIME, self.backend.run(self.factory, &args)).await;
         let out = ran
             .map_err(|_| Unasked::Slow)?
             .map_err(|_| Unasked::NotRun)?;

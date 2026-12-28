@@ -92,9 +92,11 @@ impl Bench {
     }
 
     fn record(&self, at: std::net::SocketAddr, pins: Vec<Pinned>, compared: DateTime<Utc>) {
+        let mut pins = pins.into_iter();
         let road = HttpsRoad {
             at,
-            pins,
+            pin: pins.next(),
+            waiting: pins.next(),
             keys: keys(0x0a1b_2c30),
             compared,
         };
@@ -356,6 +358,22 @@ async fn an_old_comparison_stops_the_reads_before_the_first_byte() {
         assert_eq!(errors[0], ReadError::NotCompared(compared), "{age}");
         assert_eq!(server.seen.connections(), 0, "{age}");
     }
+}
+
+#[tokio::test]
+async fn a_record_whose_pin_was_disowned_stops_the_reads_at_once() {
+    let bench = Bench::new();
+    let pair = Pair::make();
+    let server = Server::start(pair.config(), says("200 OK", &body("status.full"))).await;
+    bench.record(server.at, vec![pinned(&pair, 30)], now());
+    let factory = bench.factory();
+    factory.reads().unwrap().status().await.unwrap();
+    bench.record(server.at, vec![], now());
+    let e = factory.reads().unwrap_err();
+    assert_eq!(e, ReadError::NoPin);
+    plain_line(&e);
+    assert_eq!(server.seen.connections(), 1);
+    bench.asked_nothing("a record without a pin");
 }
 
 #[tokio::test]

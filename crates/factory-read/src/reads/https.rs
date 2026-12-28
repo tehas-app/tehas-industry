@@ -3,7 +3,6 @@
 
 use std::fmt::Write as _;
 use std::io::Read as _;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -19,7 +18,7 @@ use crate::commands::{Key, KeyId};
 use crate::pages::{EventsPage, FactoryStatus, LogPart, RunFound, RunsPage};
 use crate::record::{self, HttpsRoad, Reader};
 use crate::refusal::Refusal;
-use crate::writing::own_user;
+use crate::writing::{is_private, own_user};
 
 /// The most of a log that the factory gives in one answer.
 const PART_MOST: usize = 1 << 20;
@@ -28,8 +27,6 @@ const PART_MOST: usize = 1 << 20;
 const CHARACTER_REST: u64 = 3;
 /// More than a key's file has.
 const KEY_MOST: u64 = 1 << 10;
-/// The bits of a mode that let anybody but the owner in.
-const NOT_OWNER: u32 = 0o077;
 
 /// One factory's read interface with one reader's key.
 #[derive(Debug)]
@@ -53,7 +50,10 @@ impl Https {
         let client = match client {
             Some(client) => client,
             None => {
-                let pins = road.pins.iter().map(|p| p.held()).collect();
+                let pins: Vec<_> = road.pins().map(|p| p.held()).collect();
+                if pins.is_empty() {
+                    return Err(ReadError::NoPin);
+                }
                 let client = Client::new(road.at, &record::host_name(factory), pins);
                 Arc::new(client.map_err(ReadError::Failed)?)
             }
@@ -173,7 +173,7 @@ impl Https {
         let about = file
             .metadata()
             .map_err(|_| ReadError::Key("cannot be read"))?;
-        if own_user() != Some(about.uid()) || about.mode() & NOT_OWNER != 0 {
+        if !is_private(&about, own_user()) {
             return Err(ReadError::Key("is not this program's own, mode 0600"));
         }
         let mut text = String::new();

@@ -45,10 +45,13 @@ fn keys(ids: [&str; 3]) -> Keys {
     }
 }
 
+/// The first of `pins` is trusted, and the second one waits.
 fn road(pins: Vec<Pinned>, ids: [&str; 3]) -> HttpsRoad {
+    let mut pins = pins.into_iter();
     HttpsRoad {
         at: "10.20.30.40:8083".parse().unwrap(),
-        pins,
+        pin: pins.next(),
+        waiting: pins.next(),
         keys: keys(ids),
         compared: now(),
     }
@@ -98,10 +101,8 @@ fn a_record_is_read_as_it_was_written() {
             "https": {
                 "at": "10.20.30.40:8083",
                 "name": "acme.incus",
-                "pins": [
-                    {"pin": "a".repeat(64), "ends": ends},
-                    {"pin": "b".repeat(64), "ends": ends},
-                ],
+                "pin": {"pin": "a".repeat(64), "ends": ends},
+                "waiting": {"pin": "b".repeat(64), "ends": ends},
                 "keys": {
                     "watch": "acme.watch.0a1b2c30",
                     "console": "acme.console.0a1b2c31",
@@ -130,9 +131,7 @@ fn a_record_that_would_not_read_is_not_written() {
     let mut nowhere = road(vec![pin("a")], IDS);
     nowhere.at.set_port(0);
     for bad in [
-        road(vec![], IDS),
         road(vec![pin("a"), pin("a")], IDS),
-        road(vec![pin("a"), pin("b"), pin("c")], IDS),
         road(vec![pin("a")], ["0a1b2c30", "0a1b2c30", "0a1b2c32"]),
         part,
         nowhere,
@@ -194,26 +193,26 @@ fn a_damaged_record_does_not_read() {
             json!("other.incus"),
             Mixed("the name for the hello"),
         ),
-        ("/https/pins", json!([]), Damaged("it has no pin")),
+        ("/https/pin", json!(null), Damaged("it does not read")),
         (
-            "/https/pins/0",
+            "/https/pin",
             json!(["a".repeat(64), "2027-03-27T22:30:00Z"]),
             Damaged("it is not in the form it is written in"),
         ),
         (
-            "/https/pins/0/pin",
+            "/https/pin/pin",
             json!("b".repeat(64)),
             Damaged("it has one pin twice"),
         ),
-        ("/https/pins/0/pin", json!("A".repeat(64)), Damaged("a pin")),
-        ("/https/pins/0/pin", json!("a".repeat(63)), Damaged("a pin")),
+        ("/https/pin/pin", json!("A".repeat(64)), Damaged("a pin")),
+        ("/https/pin/pin", json!("a".repeat(63)), Damaged("a pin")),
         (
-            "/https/pins/0/ends",
+            "/https/pin/ends",
             json!("2027-12-29T22:30:00Z"),
             Damaged("a pin ends too late"),
         ),
         (
-            "/https/pins/0/ends",
+            "/https/pin/ends",
             json!("2027-03-27"),
             Damaged("a pin's end"),
         ),
@@ -261,11 +260,10 @@ fn a_damaged_record_does_not_read() {
         "/https",
         "/https/at",
         "/https/name",
-        "/https/pins",
         "/https/keys",
         "/https/compared",
-        "/https/pins/0/pin",
-        "/https/pins/0/ends",
+        "/https/pin/pin",
+        "/https/pin/ends",
         "/https/keys/watch",
         "/https/keys/console",
         "/https/keys/session",
@@ -319,8 +317,17 @@ fn a_record_that_others_can_change_does_not_read() {
     assert_eq!(read(&dir, "acme"), Err(RecordError::Unreadable));
 }
 
-/// A pin or a key of one factory in the record of another stops both, and
-/// the damaged record of one stops its own reads alone.
+/// The error of `factory`, which has `what` in common with `other`.
+fn shared(what: &'static str, factory: &str, other: &str) -> RecordError {
+    RecordError::Shared {
+        what,
+        factory: factory.to_owned(),
+        other: other.to_owned(),
+    }
+}
+
+/// A trusted pin or a key of one factory in the record of another stops both,
+/// and the damaged record of one stops its own reads alone.
 #[test]
 fn two_factories_have_no_pin_and_no_key_in_common() {
     let dir = TestDir::new("factory-read-record");
@@ -329,23 +336,34 @@ fn two_factories_have_no_pin_and_no_key_in_common() {
     demo.write(&hold(&dir, "demo"), now()).unwrap();
     assert_eq!(
         (read(&dir, "acme"), read(&dir, "demo")),
-        (Ok(acme()), Ok(demo))
+        (Ok(acme()), Ok(demo.clone()))
     );
 
     for (pins, ids, what) in [
-        (vec![pin("c"), pin("b")], OTHERS, "a pin"),
+        (vec![pin("a")], OTHERS, "a pin"),
         (vec![pin("c")], ["4e4e4e40", "4e4e4e41", IDS[0]], "a key"),
     ] {
+        demo.write(&hold(&dir, "demo"), now()).unwrap();
         let mixed = Record::https("demo", road(pins, ids));
-        let e = Err(RecordError::Mixed(what));
+        let e = Err(shared(what, "demo", "acme"));
         assert_eq!(mixed.write(&hold(&dir, "demo"), now()), e);
         // Written where no other stands, and moved here.
         let apart = TestDir::new("factory-read-record");
         mixed.write(&hold(&apart, "demo"), now()).unwrap();
         std::fs::copy(apart.join("demo.json"), dir.join("demo.json")).unwrap();
-        assert_eq!(read(&dir, "demo"), Err(RecordError::Mixed(what)));
-        assert_eq!(read(&dir, "acme"), Err(RecordError::Mixed(what)));
+        assert_eq!(read(&dir, "demo"), e);
+        assert_eq!(read(&dir, "acme"), Err(shared(what, "acme", "demo")));
+        // Neither the clock of the host nor the dates of the other hide it.
+        let past = now() - TimeDelta::days(300);
+        let near = Pinned::take(&cert("c", past + TimeDelta::days(30)), past).unwrap();
+        let mut early = road(vec![near], OTHERS);
+        early.compared = past;
+        let early = Record::https("beta", early);
+        let e = early.write(&hold(&dir, "beta"), past).unwrap_err();
+        assert!(matches!(e, RecordError::Shared { .. }), "{e:?}");
     }
+    let said = shared("a pin", "acme", "demo").to_string();
+    assert!(said.contains("acme") && said.contains("demo"), "{said}");
     std::fs::copy(dir.join("acme.json"), dir.join("demo.json")).unwrap();
     let e = RecordError::Mixed("the factory's name");
     assert_eq!(read(&dir, "demo"), Err(e));
@@ -526,4 +544,66 @@ fn a_folder_that_others_can_write_has_no_writer() {
     let e = Writing::take_now(&dir, "acme").unwrap_err();
     assert_eq!(e, RecordError::Open);
     assert!(files_in(&dir).is_empty());
+}
+
+/// A pin that waits is the word of one factory. It holds the pin for nobody.
+#[test]
+fn a_waiting_pin_keeps_no_other_factory_from_it() {
+    let dir = TestDir::new("factory-read-record");
+    acme().write(&hold(&dir, "acme"), now()).unwrap();
+    for pins in [vec![pin("c"), pin("b")], vec![pin("b")]] {
+        let demo = Record::https("demo", road(pins, OTHERS));
+        demo.write(&hold(&dir, "demo"), now()).unwrap();
+        assert_eq!(read(&dir, "acme"), Ok(acme()));
+        assert_eq!(read(&dir, "demo"), Ok(demo));
+    }
+}
+
+/// A record whose pins were disowned is sound and says so. One that merely has
+/// none is damaged.
+#[test]
+fn a_record_without_a_pin_says_that_it_is_stopped() {
+    let dir = TestDir::new("factory-read-record");
+    let none = Record::https("acme", road(vec![], IDS));
+    none.write(&hold(&dir, "acme"), now()).unwrap();
+    assert_eq!(read(&dir, "acme"), Ok(none));
+    let file = dir.join("acme.json");
+    let good = std::fs::read_to_string(&file).unwrap();
+    assert!(good.contains(r#""stopped": "no pin""#), "{good}");
+    let mut record: Value = serde_json::from_str(&good).unwrap();
+    let fields = record["https"].as_object_mut().unwrap();
+    fields.remove("stopped").unwrap();
+    std::fs::write(&file, record.to_string()).unwrap();
+    let damaged = |what| Err(RecordError::Damaged(what));
+    assert_eq!(read(&dir, "acme"), damaged("it has no pin"));
+
+    acme().write(&hold(&dir, "acme"), now()).unwrap();
+    let whole = std::fs::read_to_string(&file).unwrap();
+    let mut record: Value = serde_json::from_str(&whole).unwrap();
+    record["https"]["stopped"] = json!("no pin");
+    std::fs::write(&file, record.to_string()).unwrap();
+    assert_eq!(read(&dir, "acme"), damaged("it has a pin and none"));
+}
+
+/// What two records have in common stays readable to nobody, and each can be
+/// written anew with something else in its place.
+#[test]
+fn a_shared_pin_can_be_replaced() {
+    let dir = TestDir::new("factory-read-record");
+    acme().write(&hold(&dir, "acme"), now()).unwrap();
+    let apart = TestDir::new("factory-read-record");
+    let ids = [IDS[0], OTHERS[1], OTHERS[2]];
+    let demo = Record::https("demo", road(vec![pin("a")], ids));
+    demo.write(&hold(&apart, "demo"), now()).unwrap();
+    std::fs::copy(apart.join("demo.json"), dir.join("demo.json")).unwrap();
+    // The key that both have already does not stand in the way of the pin.
+    let demo = Record::https("demo", road(vec![pin("c")], ids));
+    demo.write(&hold(&dir, "demo"), now()).unwrap();
+    assert_eq!(read(&dir, "demo"), Err(shared("a key", "demo", "acme")));
+    let demo = Record::https("demo", road(vec![pin("c")], OTHERS));
+    demo.write(&hold(&dir, "demo"), now()).unwrap();
+    assert_eq!(
+        (read(&dir, "demo"), read(&dir, "acme")),
+        (Ok(demo), Ok(acme()))
+    );
 }

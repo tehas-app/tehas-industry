@@ -8,26 +8,60 @@ use factory_api::factory::Backend;
 
 use super::notes::{self, KeyEnds};
 use super::{Asked, Did, Fault, Host, KeyPlace, Passed};
-use crate::commands::{CertPin, CertShow, Place, PortWord};
+use crate::commands::{Cert, CertPin, CertShow, PortWord};
 use crate::pin::Pinned;
-use crate::record::{HttpsRoad, Reader, Record, Road};
+use crate::record::{HttpsRoad, Record, Road};
 
 /// What a person is shown before they say yes to a certificate: what the
-/// factory serves by its own word, and what the record holds.
+/// factory serves by its own word, and what the record holds. Only
+/// [`Host::offer`] makes one, and [`Host::learn`] takes it whole.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Offer {
-    pub held: Vec<Pinned>,
-    /// When the record last agreed with the factory.
-    pub compared: DateTime<Utc>,
-    pub pin: CertPin,
-    pub made: DateTime<Utc>,
-    pub ends: DateTime<Utc>,
+    factory: String,
+    held: Vec<Pinned>,
+    compared: DateTime<Utc>,
+    pin: CertPin,
+    made: DateTime<Utc>,
+    ends: DateTime<Utc>,
 }
 
 impl Offer {
+    pub fn factory(&self) -> &str {
+        &self.factory
+    }
+
+    /// The pins of the record. None is left when the factory disowned them.
+    pub fn held(&self) -> &[Pinned] {
+        &self.held
+    }
+
+    /// When the record last agreed with the factory.
+    pub fn compared(&self) -> DateTime<Utc> {
+        self.compared
+    }
+
+    /// The pin that the factory serves now.
+    pub fn pin(&self) -> &CertPin {
+        &self.pin
+    }
+
+    pub fn made(&self) -> DateTime<Utc> {
+        self.made
+    }
+
+    pub fn ends(&self) -> DateTime<Utc> {
+        self.ends
+    }
+
     /// Whether the record holds the certificate already, and no other.
     pub fn is_held(&self) -> bool {
         matches!(self.held.as_slice(), [one] if *one.pin() == self.pin)
+    }
+
+    /// Whether `now` is still what the person was shown. An end that came
+    /// nearer is no more than they said yes to.
+    fn is_still(&self, now: &Cert) -> bool {
+        (&now.pin, now.made) == (&self.pin, self.made) && now.ends <= self.ends
     }
 }
 
@@ -109,7 +143,8 @@ fn port(factory: &str, show: &CertShow) -> Port {
 impl<B: Backend + Sync, P: KeyPlace + Sync> Host<'_, B, P> {
     /// What a person is asked about before [`Host::learn`]. Nothing is changed.
     pub async fn offer(&self, factory: &str) -> Result<Offer, Fault> {
-        let road = match self.record(factory)?.road().clone() {
+        let record = Record::unshared(&self.records, factory, self.now(), self.owner)?;
+        let road = match record.road().clone() {
             Road::Https(road) => road,
             Road::Mcp => return Err(Fault::NotHttps),
         };
@@ -117,7 +152,8 @@ impl<B: Backend + Sync, P: KeyPlace + Sync> Host<'_, B, P> {
         clocks?;
         let current = show.current.ok_or(Fault::NoCertificate)?;
         Ok(Offer {
-            held: road.pins,
+            factory: factory.to_owned(),
+            held: road.pins().cloned().collect(),
             compared: road.compared,
             pin: current.pin,
             made: current.made,
@@ -125,12 +161,15 @@ impl<B: Backend + Sync, P: KeyPlace + Sync> Host<'_, B, P> {
         })
     }
 
-    /// Takes the certificate with the pin `yes`, which a person said yes to,
-    /// for the only one of `asked`. It must be the one that the factory serves
-    /// now, by its own word. Then the status is read once, and only a good read
-    /// counts as a comparison. The keys stay as they are: after they were
-    /// removed at the factory [`Host::renew_keys`] follows.
-    pub async fn learn(&self, asked: &Asked<'_>, yes: &CertPin) -> Passed {
+    /// Takes the certificate of `yes`, which a person was shown and said yes to,
+    /// for the only one of `asked`. The factory must still serve it by its own
+    /// word, and with the dates that were shown. Then the status is read once,
+    /// and only a good read counts as a comparison. The keys stay as they are:
+    /// after they were removed at the factory [`Host::renew_keys`] follows.
+    ///
+    /// That another factory gave the same pin for a renewal of its own does not
+    /// stand in the way. That another's record trusts it does.
+    pub async fn learn(&self, asked: &Asked<'_>, yes: &Offer) -> Passed {
         let mut passed = Passed::default();
         if let Err(fault) = self.learned(asked, yes, &mut passed).await {
             passed.faults.push(fault);
@@ -141,35 +180,38 @@ impl<B: Backend + Sync, P: KeyPlace + Sync> Host<'_, B, P> {
     async fn learned(
         &self,
         asked: &Asked<'_>,
-        yes: &CertPin,
+        yes: &Offer,
         passed: &mut Passed,
     ) -> Result<(), Fault> {
+        if yes.factory != asked.name {
+            return Err(Fault::Changed);
+        }
         let held = self.hold(asked.name).await?;
-        let Road::Https(road) = held.record(self.now())?.road().clone() else {
+        let Road::Https(road) = held.unshared(self.now())?.road().clone() else {
             return Err(Fault::NotHttps);
         };
         let (show, clocks) = self.show(asked.name).await?;
         clocks?;
         let current = show.current.ok_or(Fault::NoCertificate)?;
-        if current.pin != *yes {
-            passed.faults.push(Fault::StrangePin {
-                pin: current.pin,
-                place: Place::Current,
-            });
+        if !yes.is_still(&current) {
             return Err(Fault::Changed);
         }
-        let pin = Pinned::take(&current, self.now()).map_err(Fault::CertNotTaken)?;
+        let new = Pinned::take(&current, self.now()).map_err(Fault::CertNotTaken)?;
+        // The end of a pin that is held is not put off by a yes either.
+        let known = road.pins().find(|p| p.pin() == new.pin());
+        let new = known.map_or(new.clone(), |known| known.ending(new.ends()));
+        let served = [new.clone()];
         let road = HttpsRoad {
-            pins: vec![pin],
+            pin: Some(new),
+            waiting: None,
             ..road
         };
         Record::https(asked.name, road.clone()).write(&held, self.now())?;
-        passed.did.push(Did::PinLearned(yes.clone()));
+        passed.did.push(Did::PinLearned(yes.pin.clone()));
 
         let read = async {
-            let key = self.key_of(asked.name, Reader::Watch, &road.keys.watch);
-            let key = key.await?;
-            self.probe(asked, road.at, &road.pins, &key).await?;
+            let key = self.watch_key(asked.name, &road.keys.watch).await?;
+            self.probe(asked, road.at, &served, &key).await?;
             let compared = self.now();
             let road = HttpsRoad {
                 compared,
@@ -187,10 +229,16 @@ impl<B: Backend + Sync, P: KeyPlace + Sync> Host<'_, B, P> {
         Ok(())
     }
 
-    /// How the read port of `factory` stands. Its record is not looked at.
+    /// How the read port of `factory` stands. Its record is not looked at. A
+    /// factory whose clock and the host's do not agree is a fault, as the time
+    /// for which it stood would be wrong; but one that says itself that its
+    /// clock is not known to be right is told as that.
     pub async fn port(&self, factory: &str) -> Result<Port, Fault> {
-        let show = self.channel(factory).show().await?;
-        Ok(port(factory, &show))
+        let (show, clocks) = self.show(factory).await?;
+        match port(factory, &show) {
+            port @ Port::WaitsForClock => Ok(port),
+            port => clocks.map(|()| port),
+        }
     }
 
     /// [`Host::port`] of each of `factories`, one after the other. One that

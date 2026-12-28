@@ -8,12 +8,21 @@
 //! that the record does not know is taken in two ways alone: a renewal that
 //! was due made it, or a person said yes to it by its pin.
 //!
+//! What a factory says holds for itself alone. The pin of a renewal waits in
+//! its record until its port has shown the certificate with its private key,
+//! and until then it keeps nobody else from having that pin. A certificate that
+//! the factory has no more leaves the record at once, and when none is left the
+//! readers stop. No list is kept of those that left: a factory under somebody's
+//! control can bring an old one back by a renewal, as it could give away the
+//! private key of each new one. That lasts as long as the control does.
+//!
 //! Each change of a record is made under the one lock of that factory
 //! ([`Writing`]) and in an order that can be cut off anywhere: at each point
 //! the readers have a pin and a key that work, and the next pass clears what
 //! was left.
 
 mod channel;
+mod mark;
 mod notes;
 mod pass;
 mod person;
@@ -39,6 +48,7 @@ use crate::writing::{Writing, own_user};
 use channel::Channel;
 
 pub use channel::Unasked;
+pub use mark::Mark;
 pub use notes::{Facts, KeyFacts, LastPass};
 pub use person::{Answer, Offer, Port, Stood};
 pub use place::{KeyPlace, PlaceFault};
@@ -81,6 +91,13 @@ pub enum Fault {
     /// It names a certificate that the record does not know, as the one that
     /// is served or as the one that waits. It was not taken.
     StrangePin { pin: CertPin, place: Place },
+    /// `factory` gave the pin for its own that the record of `other` trusts. It
+    /// was not taken, or left the record of `factory`.
+    OthersPin {
+        pin: CertPin,
+        factory: String,
+        other: String,
+    },
     /// It keeps its port shut, and this is why.
     PortShut(PortWord),
     /// The read of its status failed.
@@ -94,6 +111,12 @@ pub enum Fault {
     KeyGone(Reader),
     /// It has the key and does not know all of it, so it refuses it.
     KeyUnknown(Reader),
+    /// It says of the reader's key that it ends later than any key does. That
+    /// is not believed.
+    KeyEnd(Reader),
+    /// It was to remove a key of the reader's that it had listed, and says that
+    /// it removed none.
+    KeyNotRemoved(Reader),
     /// The file with the reader's key cannot be used.
     KeyFile(Reader, PlaceFault),
     /// One of its answers does not fit the others.
@@ -128,6 +151,16 @@ impl fmt::Display for Fault {
                 },
                 pin.as_str()
             ),
+            Fault::OthersPin {
+                pin,
+                factory,
+                other,
+            } => write!(
+                f,
+                "{factory} gave the certificate of {other} for its own, and it was not taken: \
+                 its pin is {}",
+                pin.as_str()
+            ),
             Fault::PortShut(word) => write!(
                 f,
                 "the factory keeps its read port shut: {}",
@@ -154,6 +187,16 @@ impl fmt::Display for Fault {
             Fault::KeyUnknown(reader) => write!(
                 f,
                 "the factory does not know all of the key {} and refuses it",
+                reader.word()
+            ),
+            Fault::KeyEnd(reader) => write!(
+                f,
+                "the factory says that the key {} ends later than any key does",
+                reader.word()
+            ),
+            Fault::KeyNotRemoved(reader) => write!(
+                f,
+                "the factory did not remove a key {} that it has",
                 reader.word()
             ),
             Fault::KeyFile(reader, why) => {
@@ -215,21 +258,24 @@ type Clock = Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>;
 /// The host, with the ways it has to its factories and to the readers' keys.
 pub struct Host<'a, B, P> {
     records: PathBuf,
-    commands: &'a B,
+    backend: &'a B,
     place: &'a P,
+    mark: Mark,
     clock: Clock,
     /// Whose the records must be.
     owner: Option<u32>,
 }
 
 impl<'a, B: Backend + Sync, P: KeyPlace + Sync> Host<'a, B, P> {
-    /// The host whose records are in the folder `records`. `commands` runs a
-    /// factory's commands, and `place` holds the readers' keys.
-    pub fn new(records: &Path, commands: &'a B, place: &'a P) -> Host<'a, B, P> {
+    /// The host with the mark `mark`, whose records are in the folder
+    /// `records`. `backend` runs a factory's commands, and `place` holds the
+    /// readers' keys.
+    pub fn new(records: &Path, backend: &'a B, place: &'a P, mark: Mark) -> Host<'a, B, P> {
         Host {
             records: records.to_owned(),
-            commands,
+            backend,
             place,
+            mark,
             clock: Arc::new(Utc::now),
             owner: own_user(),
         }
@@ -256,8 +302,9 @@ impl<'a, B: Backend + Sync, P: KeyPlace + Sync> Host<'a, B, P> {
 
     fn channel<'b>(&'b self, factory: &'b str) -> Channel<'b, B> {
         Channel {
-            commands: self.commands,
+            backend: self.backend,
             factory,
+            mark: &self.mark,
         }
     }
 

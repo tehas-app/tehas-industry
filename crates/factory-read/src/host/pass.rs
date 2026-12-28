@@ -5,7 +5,9 @@
 //! the record before the factory shows its certificate, and the old one leaves
 //! it after. A new key is at the factory and in its file before the record
 //! names it, and the old one is removed after. So the next pass finds what was
-//! left by what the record does not name, and clears it.
+//! left by what the record does not name, and clears it. The record is on the
+//! disk before anything is removed at the factory, so that the order holds when
+//! the host loses its power too.
 
 use std::net::SocketAddr;
 use std::time::Duration;
@@ -20,12 +22,12 @@ use super::notes::{self, KeyEnds};
 use super::{Asked, Did, Fault, Host, KeyPlace, Passed, PlaceFault, ProbeFault};
 use crate::commands::{Cert, CertPin, Key, KeyId, KeyList, KeyName, KeyState, Place};
 use crate::pin::{LEAST, NotTaken, Pinned, lasts};
-use crate::record::{HttpsRoad, Reader, Record, Road};
+use crate::record::{HttpsRoad, Reader, Record, Road, trusted_elsewhere};
 use crate::writing::Writing;
 
 /// How long all of a pass over one factory may take. It is cut off then, as
 /// it may be anywhere.
-const TIME: Duration = Duration::from_secs(15 * 60);
+pub(super) const TIME: Duration = Duration::from_secs(15 * 60);
 /// How long one step at the place of the keys may take.
 const PLACE_TIME: Duration = Duration::from_secs(60);
 /// The most keys and files of one reader that one pass clears.
@@ -71,7 +73,12 @@ impl<B: Backend + Sync, P: KeyPlace + Sync> Host<'_, B, P> {
                 return passed;
             }
         };
-        let road = match held.record(self.now()).map(|r| r.road().clone()) {
+        // A person's new keys can take the place of one that two records have.
+        let record = match renew {
+            Renew::Due => held.record(self.now()),
+            Renew::All => held.unshared(self.now()),
+        };
+        let road = match record.map(|r| r.road().clone()) {
             Ok(Road::Https(road)) => road,
             Ok(Road::Mcp) => {
                 if renew == Renew::All {
@@ -97,7 +104,9 @@ impl<B: Backend + Sync, P: KeyPlace + Sync> Host<'_, B, P> {
             Err(_) => Err(Fault::TooLong),
         };
         let (ends, keys) = (visit.ends, visit.road.keys.clone());
-        passed.faults.extend(end.err());
+        // One cause can stop two steps.
+        let last = end.err().filter(|fault| !passed.faults.contains(fault));
+        passed.faults.extend(last);
         notes::write(&held, self.now(), &passed.faults, &keys, ends);
         passed
     }
@@ -113,7 +122,7 @@ impl<B: Backend + Sync, P: KeyPlace + Sync> Host<'_, B, P> {
         at: SocketAddr,
         served: &Pinned,
     ) -> Result<KeyId, Fault> {
-        if held.factory() != asked.name {
+        if held.factory() != asked.name || held.folder() != self.records {
             return Err(Fault::Contradicts);
         }
         Ok(self.key_made(asked, reader, at, served, &[]).await?.0)
@@ -162,18 +171,13 @@ impl<B: Backend + Sync, P: KeyPlace + Sync> Host<'_, B, P> {
             .map_err(|e| Fault::KeyFile(reader, e))
     }
 
-    /// The key of `reader` that the record names, read from its file.
-    pub(super) async fn key_of(
-        &self,
-        factory: &str,
-        reader: Reader,
-        id: &KeyId,
-    ) -> Result<Secret, Fault> {
-        let file = reader.key_file(factory, id);
-        let text = self.placed(reader, self.place.read(reader, &file)).await?;
-        match Key::new(text.expose().trim_end()) {
+    /// The watch's key with the id `id`, from its file.
+    pub(super) async fn watch_key(&self, factory: &str, id: &KeyId) -> Result<Secret, Fault> {
+        let file = Reader::Watch.key_file(factory, id);
+        let text = self.placed(Reader::Watch, self.place.watch_key(&file));
+        match Key::new(text.await?.expose().trim_end()) {
             Some(key) if key.id() == id.as_str() => Ok(Secret::new(key.secret())),
-            _ => Err(Fault::KeyFile(reader, PlaceFault::Damaged)),
+            _ => Err(Fault::KeyFile(Reader::Watch, PlaceFault::Damaged)),
         }
     }
 }
@@ -206,12 +210,17 @@ impl<B: Backend + Sync, P: KeyPlace + Sync> Visit<'_, '_, B, P> {
         if renew == Renew::Due {
             match self.probe(&current).await {
                 Ok(()) => {
-                    self.stamp()?;
+                    self.stamp(&current)?;
                     good = true;
                 }
                 // That the key ended is one cause, and a new one cures it.
                 // Nothing else is done without a good read.
                 Err(fault @ Fault::Probe(ProbeFault::KeyRefused(_))) => refused = Some(fault),
+                // The renewal was begun while it was good, and the record trusts
+                // the certificate that it waits to switch to.
+                Err(Fault::Probe(ProbeFault::Ended)) if self.waits(next.as_ref()).is_some() => {
+                    return self.cert(&current, next.as_ref()).await;
+                }
                 Err(fault) => return Err(fault),
             }
         }
@@ -226,7 +235,7 @@ impl<B: Backend + Sync, P: KeyPlace + Sync> Visit<'_, '_, B, P> {
             match self.key(reader, &list, renew, &served).await {
                 // The new key read the status, as the probe does.
                 Ok(true) if reader == Reader::Watch && !good => {
-                    self.stamp()?;
+                    self.stamp(&current)?;
                     good = true;
                 }
                 Ok(_) => continue,
@@ -244,13 +253,41 @@ impl<B: Backend + Sync, P: KeyPlace + Sync> Visit<'_, '_, B, P> {
     }
 
     /// Holds the factory's word against the record. A pin that the factory has
-    /// no more leaves it, so that the one that is served stands first; and an
-    /// end is never put off. Gives the certificate that is served and the one
-    /// that waits.
+    /// no more leaves it at once, whatever else is wrong: somebody may have its
+    /// private key. So does a waiting one that another factory's record trusts.
+    /// An end is never put off. Gives the certificate that is served and the
+    /// one that waits.
     async fn compared_words(&mut self) -> Result<(Cert, Option<Cert>), Fault> {
         let (show, clocks) = self.host.show(self.asked.name).await?;
-        let current = show.current.ok_or(Fault::NoCertificate)?;
-        if !self.road.pins.iter().any(|p| *p.pin() == current.pin) {
+        let mut road = self.road.clone();
+        for held in [&mut road.pin, &mut road.waiting] {
+            let Some(pin) = held.take() else { continue };
+            let mut own = show.current.iter().chain(&show.next);
+            match own.find(|cert| cert.pin == *pin.pin()) {
+                Some(cert) if clocks.is_ok() => *held = Some(pin.ending(cert.ends)),
+                Some(_) => *held = Some(pin),
+                None => {}
+            }
+        }
+        if let Some(waiting) = &road.waiting
+            && let Err(fault) = self.is_nobodys(waiting.pin())
+        {
+            self.passed.faults.push(fault);
+            road.waiting = None;
+        }
+        if road != self.road {
+            let gone = self.road.pins().filter(|p| {
+                let mut left = road.pins();
+                !left.any(|l| l.pin() == p.pin())
+            });
+            let gone: Vec<_> = gone.map(|p| Did::PinDropped(p.pin().clone())).collect();
+            self.write(road)?;
+            self.passed.did.extend(gone);
+        }
+        let Some(current) = show.current else {
+            return Err(Fault::NoCertificate);
+        };
+        if self.pinned(&current.pin).is_none() {
             self.passed.faults.extend(clocks.err());
             return Err(Fault::StrangePin {
                 pin: current.pin,
@@ -261,26 +298,29 @@ impl<B: Backend + Sync, P: KeyPlace + Sync> Visit<'_, '_, B, P> {
         if show.state.word.is_shut() {
             return Err(Fault::PortShut(show.state.word));
         }
-        let mut road = self.road.clone();
-        road.pins.clear();
-        let mut dropped = Vec::new();
-        for cert in [Some(&current), show.next.as_ref()].into_iter().flatten() {
-            let held = self.road.pins.iter().find(|p| *p.pin() == cert.pin);
-            road.pins.extend(held.map(|p| p.ending(cert.ends)));
-        }
         // A factory that names one certificate twice has none that waits.
-        road.pins.dedup_by(|a, b| a.pin() == b.pin());
-        for pin in &self.road.pins {
-            if !road.pins.iter().any(|p| p.pin() == pin.pin()) {
-                dropped.push(Did::PinDropped(pin.pin().clone()));
-            }
-        }
-        if road != self.road {
-            self.write(road)?;
-            self.passed.did.extend(dropped);
-        }
         let next = show.next.filter(|next| next.pin != current.pin);
         Ok((current, next))
+    }
+
+    /// A pin that another factory's record trusts is not this one's.
+    fn is_nobodys(&self, pin: &CertPin) -> Result<(), Fault> {
+        let factory = self.asked.name;
+        match trusted_elsewhere(self.held.folder(), factory, pin)? {
+            Some(other) => Err(Fault::OthersPin {
+                pin: pin.clone(),
+                factory: factory.to_owned(),
+                other,
+            }),
+            None => Ok(()),
+        }
+    }
+
+    /// The certificate that a renewal made and that is good to switch to.
+    fn waits(&self, next: Option<&Cert>) -> Option<Pinned> {
+        let waiting = self.road.waiting.as_ref()?;
+        let good = lasts(waiting.ends(), self.host.now()) != Err(NotTaken::EndsSoon);
+        (good && next?.pin == *waiting.pin()).then(|| waiting.clone())
     }
 
     /// Reads the status with the watch's key, where the one certificate that
@@ -292,23 +332,24 @@ impl<B: Backend + Sync, P: KeyPlace + Sync> Visit<'_, '_, B, P> {
 
     async fn read(&self, pins: &[Pinned]) -> Result<(), Fault> {
         let watch = &self.road.keys.watch;
-        let key = self.host.key_of(self.asked.name, Reader::Watch, watch);
-        let key = key.await?;
+        let key = self.host.watch_key(self.asked.name, watch).await?;
         let read = self.host.probe(self.asked, self.road.at, pins, &key);
         Ok(read.await?)
     }
 
     fn pinned(&self, pin: &CertPin) -> Option<Pinned> {
-        self.road.pins.iter().find(|p| p.pin() == pin).cloned()
+        self.road.pins().find(|p| p.pin() == pin).cloned()
     }
 
-    /// The record, the factory's word and its port agreed just now.
-    fn stamp(&mut self) -> Result<(), Fault> {
-        let compared = self.host.now();
-        self.write(HttpsRoad {
-            compared,
-            ..self.road.clone()
-        })?;
+    /// The record, the factory's word and its port agreed just now on the
+    /// certificate `shown`. A waiting one is the trusted one from here on.
+    fn stamp(&mut self, shown: &Cert) -> Result<(), Fault> {
+        let mut road = self.road.clone();
+        if road.waiting.as_ref().is_some_and(|w| *w.pin() == shown.pin) {
+            road.pin = road.waiting.take();
+        }
+        road.compared = self.host.now();
+        self.write(road)?;
         self.passed.did.push(Did::Compared);
         Ok(())
     }
@@ -333,6 +374,11 @@ impl<B: Backend + Sync, P: KeyPlace + Sync> Visit<'_, '_, B, P> {
             None => return Err(Fault::KeyGone(reader)),
             Some(row) => match (row.state, row.made, row.ends) {
                 (KeyState::Ended, _, _) => true,
+                (KeyState::Good, _, Some(ends))
+                    if lasts(ends, self.host.now()) == Err(NotTaken::TooLong) =>
+                {
+                    return Err(Fault::KeyEnd(reader));
+                }
                 (KeyState::Good, Some(made), Some(ends)) => {
                     self.ends.set(reader, ends);
                     is_due(made, ends, self.host.now())
@@ -355,7 +401,9 @@ impl<B: Backend + Sync, P: KeyPlace + Sync> Visit<'_, '_, B, P> {
         self.write(road)?;
         self.ends.set(reader, ends);
         self.passed.did.push(Did::KeyRenewed(reader, new));
-        self.host.channel(factory).remove_key(&old).await?;
+        if row.is_some() {
+            self.remove(reader, &old).await?;
+        }
         let file = reader.key_file(factory, &old);
         let place = self.host.place;
         self.host
@@ -370,11 +418,11 @@ impl<B: Backend + Sync, P: KeyPlace + Sync> Visit<'_, '_, B, P> {
     async fn clear(&self, reader: Reader, list: &KeyList, needed: bool) -> Result<(), Fault> {
         let factory = self.asked.name;
         let own = self.road.keys.ids();
-        let name = KeyName::new(key_name(reader));
+        let name = KeyName::new(&key_name(&self.host.mark, reader));
         let left = list.keys.iter().filter(|k| k.name == name);
         let left = left.filter_map(|k| k.id.as_ref());
         for id in left.filter(|id| !own.contains(id)).take(CLEARED_MOST) {
-            self.host.channel(factory).remove_key(id).await?;
+            self.remove(reader, id).await?;
         }
         let place = self.host.place;
         let files = self.host.placed(reader, place.list(reader, factory));
@@ -389,9 +437,20 @@ impl<B: Backend + Sync, P: KeyPlace + Sync> Visit<'_, '_, B, P> {
         }
         if needed {
             let id = self.road.keys.of(reader);
-            self.host.key_of(factory, reader, id).await?;
+            self.host
+                .placed(reader, place.holds(reader, &mine, id))
+                .await?;
         }
         Ok(())
+    }
+
+    /// Removes the key `id` of `reader` at the factory, which listed it.
+    async fn remove(&self, reader: Reader, id: &KeyId) -> Result<(), Fault> {
+        let gone = self.host.channel(self.asked.name).remove_key(id).await?;
+        match gone.removed.iter().any(|k| k.id.as_ref() == Some(id)) {
+            true => Ok(()),
+            false => Err(Fault::KeyNotRemoved(reader)),
+        }
     }
 
     /// Renews the certificate when it is due, or goes on with a renewal that
@@ -402,13 +461,11 @@ impl<B: Backend + Sync, P: KeyPlace + Sync> Visit<'_, '_, B, P> {
         let Some(served) = self.pinned(&current.pin) else {
             return Err(Fault::Contradicts);
         };
-        let waits = next.and_then(|next| self.pinned(&next.pin));
-        let waits = waits.filter(|p| lasts(p.ends(), now) != Err(NotTaken::EndsSoon));
-        let new = match waits {
+        let new = match self.waits(next) {
             Some(new) => new,
             None if !is_due(current.made, served.ends(), now) => {
                 // One that this host did not ask for. It is served by nobody.
-                return match next {
+                return match next.filter(|next| self.pinned(&next.pin).is_none()) {
                     Some(next) => Err(Fault::StrangePin {
                         pin: next.pin.clone(),
                         place: Place::Next,
@@ -421,9 +478,16 @@ impl<B: Backend + Sync, P: KeyPlace + Sync> Visit<'_, '_, B, P> {
                 if made.place != Place::Next || made.cert.pin == current.pin {
                     return Err(Fault::Contradicts);
                 }
-                let new = Pinned::take(&made.cert, self.host.now()).map_err(Fault::CertNotTaken)?;
+                let now = self.host.now();
+                // One that waits already keeps the end that it has.
+                let mut cert = made.cert;
+                if let Some(known) = self.pinned(&cert.pin) {
+                    cert.ends = cert.ends.min(known.ends());
+                }
+                let new = Pinned::take(&cert, now).map_err(Fault::CertNotTaken)?;
+                self.is_nobodys(new.pin())?;
                 self.write(HttpsRoad {
-                    pins: vec![served, new.clone()],
+                    waiting: Some(new.clone()),
                     ..self.road.clone()
                 })?;
                 new
@@ -434,7 +498,8 @@ impl<B: Backend + Sync, P: KeyPlace + Sync> Visit<'_, '_, B, P> {
         }
         self.read(std::slice::from_ref(&new)).await?;
         self.write(HttpsRoad {
-            pins: vec![new.clone()],
+            pin: Some(new.clone()),
+            waiting: None,
             compared: self.host.now(),
             ..self.road.clone()
         })?;

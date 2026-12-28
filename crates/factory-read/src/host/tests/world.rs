@@ -3,7 +3,7 @@
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering::SeqCst};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering::SeqCst};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use chrono::{DateTime, TimeDelta, Utc};
@@ -17,7 +17,8 @@ use tokio::net::TcpListener;
 use tokio::sync::Notify;
 use tokio_rustls::TlsAcceptor;
 
-use super::super::{Asked, Host, KeyPlace, PlaceFault};
+use super::super::channel::key_name;
+use super::super::{Asked, Host, KeyPlace, Mark, PlaceFault};
 use crate::client::tests::server::Pair;
 use crate::client::tests::{answer, pin_text};
 use crate::commands::{CertPin, KeyId};
@@ -29,7 +30,16 @@ use crate::writing::Writing;
 
 pub(super) const NAME: &str = "acme-web";
 pub(super) const REPO: &str = "example/acme-web";
-pub(super) const NAMES: [&str; 3] = ["industry-watch", "industry-console", "industry-session"];
+
+/// This host's mark. The factory's keys are of its making.
+pub(super) fn mark() -> Mark {
+    Mark::of(&"0".repeat(32)).unwrap()
+}
+
+/// The names of its keys at the factory.
+pub(super) fn names() -> [String; 3] {
+    Reader::ALL.map(|reader| key_name(&mark(), reader))
+}
 
 /// A certificate of a factory.
 pub(super) struct Made {
@@ -132,10 +142,10 @@ impl World {
             real_now() + TimeDelta::days(80),
         );
         let rights = ["status,events", "status,runs,logs", "status,events,runs"];
-        let keys = NAMES.iter().zip(rights).zip(first..);
+        let keys = names().into_iter().zip(rights).zip(first..);
         let keys = keys.map(|((name, rights), id)| Row {
             id: format!("{id:08x}"),
-            name: (*name).to_owned(),
+            name,
             rights: rights.to_owned(),
             state: "good",
             made,
@@ -253,7 +263,7 @@ impl World {
                 shown
             }
             ("read-cert", "make") => {
-                let new = state.next.is_none();
+                let new = state.next.is_none() || words.contains(&"--replace");
                 if new {
                     let ends = now + TimeDelta::days(state.life);
                     let pair = Pair::make();
@@ -379,12 +389,19 @@ pub(super) struct Bench {
     pub(super) cut: Cut,
     /// How far the host's clock is ahead, in seconds.
     pub(super) ahead: Arc<AtomicI64>,
+    /// Whether each step at the keys' place hangs, and how many seconds each
+    /// step and each command takes.
+    pub(super) stuck: AtomicBool,
+    pub(super) slow: AtomicU64,
+    /// The files whose keys left the place.
+    pub(super) taken: Mutex<Vec<String>>,
     mcp: fake_mcp::Fake,
 }
 
 impl Backend for Bench {
     async fn run(&self, factory: &str, args: &[String]) -> std::io::Result<Output> {
         let world = self.worlds.iter().find(|w| w.name == factory).unwrap();
+        self.takes_its_time().await;
         self.cut.step().await;
         let line = args.join(" ");
         let lie = {
@@ -412,6 +429,7 @@ impl Backend for Bench {
 
 impl KeyPlace for Bench {
     async fn list(&self, _: Reader, factory: &str) -> Result<Vec<String>, PlaceFault> {
+        self.place_step().await;
         self.cut.step().await;
         let mut names = names_in(&self.keys());
         names.retain(|name| {
@@ -424,16 +442,20 @@ impl KeyPlace for Bench {
         Ok(names)
     }
 
-    async fn read(&self, _: Reader, file: &str) -> Result<Secret, PlaceFault> {
-        let file = self.keys().join(file);
-        let about = std::fs::metadata(&file).map_err(|_| PlaceFault::Missing)?;
-        if about.permissions().mode() & 0o777 != 0o600 {
-            return Err(PlaceFault::Open);
+    async fn watch_key(&self, file: &str) -> Result<Secret, PlaceFault> {
+        self.taken.lock().unwrap().push(file.to_owned());
+        self.key_in(file).map(Secret::new)
+    }
+
+    async fn holds(&self, _: Reader, file: &str, id: &KeyId) -> Result<(), PlaceFault> {
+        match self.key_in(file)? == key(id.as_str()) {
+            true => Ok(()),
+            false => Err(PlaceFault::Damaged),
         }
-        Ok(Secret::new(std::fs::read_to_string(file).unwrap()))
     }
 
     async fn put(&self, _: Reader, file: &str, key: &Secret) -> Result<(), PlaceFault> {
+        self.place_step().await;
         self.cut.step().await;
         let staged = self.keys().join(format!("{file}.part"));
         files::write_atomic(&staged, key.expose().as_bytes(), 0o600).unwrap();
@@ -444,6 +466,7 @@ impl KeyPlace for Bench {
     }
 
     async fn remove(&self, _: Reader, file: &str) -> Result<(), PlaceFault> {
+        self.place_step().await;
         self.cut.step().await;
         let _ = std::fs::remove_file(self.keys().join(file));
         self.cut.step().await;
@@ -481,6 +504,9 @@ impl Bench {
             worlds,
             cut: Cut::default(),
             ahead: Arc::default(),
+            stuck: AtomicBool::default(),
+            slow: AtomicU64::default(),
+            taken: Mutex::default(),
             mcp: fake_mcp::start(Script::default()),
         };
         for world in &bench.worlds {
@@ -517,7 +543,8 @@ impl Bench {
         let id = |n: usize| KeyId::new(&state.keys[n].id).unwrap();
         let road = HttpsRoad {
             at: world.at,
-            pins: vec![Pinned::kept(cert.pin(), cert.ends, real_now()).unwrap()],
+            pin: Pinned::kept(cert.pin(), cert.ends, real_now()),
+            waiting: None,
             keys: Keys {
                 watch: id(0),
                 console: id(1),
@@ -546,8 +573,41 @@ impl Bench {
         self.record_as_it_is(self.world());
     }
 
+    async fn takes_its_time(&self) {
+        let slow = std::time::Duration::from_secs(self.slow.load(SeqCst));
+        if !slow.is_zero() {
+            tokio::time::sleep(slow).await;
+        }
+    }
+
+    async fn place_step(&self) {
+        if self.stuck.load(SeqCst) {
+            std::future::pending::<()>().await;
+        }
+        self.takes_its_time().await;
+    }
+
+    /// What a file of the keys holds, looked at inside the place.
+    fn key_in(&self, file: &str) -> Result<String, PlaceFault> {
+        let file = self.keys().join(file);
+        let about = std::fs::metadata(&file).map_err(|_| PlaceFault::Missing)?;
+        if about.permissions().mode() & 0o777 != 0o600 {
+            return Err(PlaceFault::Open);
+        }
+        Ok(std::fs::read_to_string(file).unwrap())
+    }
+
     pub(super) fn host(&self) -> Host<'_, Bench, Bench> {
-        let mut host = Host::new(&self.records(), self, self);
+        self.host_of(self, mark())
+    }
+
+    /// The host with the mark `mark`, whose factories are asked by `backend`.
+    pub(super) fn host_of<'a, B: Backend + Sync>(
+        &'a self,
+        backend: &'a B,
+        mark: Mark,
+    ) -> Host<'a, B, Bench> {
+        let mut host = Host::new(&self.records(), backend, self, mark);
         let ahead = Arc::clone(&self.ahead);
         host.clock = Arc::new(move || Utc::now() + TimeDelta::seconds(ahead.load(SeqCst)));
         host
@@ -575,16 +635,27 @@ impl Bench {
         }
     }
 
+    /// The pins that the record trusts, a waiting one among them.
+    pub(super) fn pins(&self) -> Vec<Pinned> {
+        self.road().pins().cloned().collect()
+    }
+
     /// The record's own bytes.
     pub(super) fn written(&self, factory: &str) -> Vec<u8> {
         std::fs::read(self.records().join(format!("{factory}.json"))).unwrap()
     }
 
+    /// The first factory as `reader` reads it, who has a key of its MCP server
+    /// too.
+    pub(super) fn reader(&self, reader: Reader) -> Factory {
+        let mcp = Some((self.mcp.url.clone(), Secret::new(fake_mcp::KEY)));
+        Factory::new(self.records(), NAME, reader, self.keys(), mcp)
+    }
+
     /// Each reader reads the status by the record, with its own key.
     pub(super) async fn readers_read(&self, when: &str) {
         for reader in Reader::ALL {
-            let mcp = Some((self.mcp.url.clone(), Secret::new(fake_mcp::KEY)));
-            let factory = Factory::new(self.records(), NAME, reader, self.keys(), mcp);
+            let factory = self.reader(reader);
             let read = factory.reads().unwrap().status().await;
             assert!(read.is_ok(), "{when}: {reader:?}: {:?}", read.err());
         }
@@ -604,13 +675,19 @@ impl Bench {
         {
             let state = self.world().state();
             let current = state.certs[state.current.unwrap()].pin();
-            let pins: Vec<_> = road.pins.iter().map(|p| p.pin().clone()).collect();
-            assert_eq!(pins, [current], "{when}: the pins");
+            let pin = road.pin.as_ref().map(|p| p.pin().clone());
+            assert_eq!(
+                (pin, road.waiting),
+                (Some(current), None),
+                "{when}: the pins"
+            );
             assert_eq!(state.next, None, "{when}: a certificate waits");
             let mut keys: Vec<_> = state.keys.iter().map(|k| (&*k.name, &*k.id)).collect();
             keys.sort();
             let ids = Reader::ALL.map(|r| road.keys.of(r).as_str().to_owned());
-            let mut own: Vec<_> = NAMES.into_iter().zip(ids.iter().map(|i| &**i)).collect();
+            let names = names();
+            let names = names.iter().map(|n| &**n);
+            let mut own: Vec<_> = names.zip(ids.iter().map(|i| &**i)).collect();
             own.sort();
             assert_eq!(keys, own, "{when}: the keys at the factory");
         }

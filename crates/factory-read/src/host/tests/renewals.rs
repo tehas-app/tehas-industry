@@ -1,11 +1,14 @@
 //! The renewals: whole, cut off at each step, twice at once.
 
+use std::sync::atomic::Ordering::SeqCst;
 use std::time::Duration;
 
 use chrono::TimeDelta;
 
 use super::*;
 use crate::commands::{KeyId, Place};
+use crate::host::pass::TIME;
+use crate::host::{Mark, PlaceFault};
 use crate::pin::NotTaken;
 use crate::record::Reader;
 
@@ -17,7 +20,8 @@ async fn a_pass_with_nothing_due_stamps_the_comparison_alone() {
     assert_eq!(passed, only(&[Did::Compared], &[]));
     let after = bench.road();
     assert!(after.compared > before.compared);
-    assert_eq!((after.pins, after.keys), (before.pins, before.keys));
+    assert_eq!((after.pin, after.keys), (before.pin, before.keys));
+    assert_eq!(after.waiting, None);
     assert_eq!(bench.world().count("read-cert make"), 0);
     assert_eq!(bench.world().count("read-key make"), 0);
     bench.is_settled("a quiet pass").await;
@@ -36,12 +40,210 @@ async fn what_is_due_is_renewed_and_the_old_is_removed() {
         assert_ne!(id, *before.keys.of(reader));
         did.push(Did::KeyRenewed(reader, id));
     }
-    did.push(Did::CertRenewed(after.pins[0].pin().clone()));
+    did.push(Did::CertRenewed(after.pin.as_ref().unwrap().pin().clone()));
     assert_eq!(passed, only(&did, &[]));
-    assert_ne!(before.pins, after.pins);
+    assert_ne!(before.pin, after.pin);
     bench.is_settled("a whole renewal").await;
     let again = bench.host().pass(&bench.asked()).await;
     assert_eq!(again, only(&[Did::Compared], &[]));
+}
+
+/// Seven days left are due, whatever the whole life was; before that, a third.
+#[tokio::test]
+async fn a_certificate_is_due_at_a_third_of_its_life_or_at_seven_days() {
+    let day = TimeDelta::days(1);
+    for (life, left, due) in [
+        (day * 90, day * 30 - TimeDelta::hours(1), true),
+        (day * 90, day * 30 + TimeDelta::hours(1), false),
+        (day * 14, day * 7, true),
+        (day * 14, day * 7 + TimeDelta::hours(1), false),
+    ] {
+        let bench = Bench::new().await;
+        {
+            let mut state = bench.world().state();
+            state.certs[0].ends = real_now() + left;
+            state.certs[0].made = state.certs[0].ends - life;
+        }
+        bench.record_as_it_is(bench.world());
+        bench.host().pass(&bench.asked()).await;
+        let made = bench.world().count("read-cert make");
+        assert_eq!(made, usize::from(due), "{life} {left}");
+    }
+}
+
+/// The end of a pin is put off by no word of the factory, nor by a `make` that
+/// gives the waiting one again.
+#[tokio::test]
+async fn an_end_is_never_put_off() {
+    let day = TimeDelta::days(1);
+    let bench = Bench::new().await;
+    let end = bench.pins()[0].ends();
+    for (said, held) in [
+        (end + day * 200, end),
+        (end - day, end - day),
+        (end, end - day),
+    ] {
+        bench.world().state().certs[0].ends = said;
+        bench.host().pass(&bench.asked()).await;
+        assert_eq!(bench.pins()[0].ends(), held);
+    }
+
+    let bench = Bench::new().await;
+    bench.all_due();
+    bench.world().state().lies = vec![("read-cert switch", Lie::Exits(1))];
+    bench.host().pass(&bench.asked()).await;
+    let near = real_now() + day * 5;
+    bench.world().state().certs[1].ends = near;
+    bench.host().pass(&bench.asked()).await;
+    assert_eq!(bench.road().waiting.unwrap().ends(), near);
+    bench.world().state().certs[1].ends = near + day * 300;
+    let passed = bench.host().pass(&bench.asked()).await;
+    let soon = Fault::CertNotTaken(NotTaken::EndsSoon);
+    assert_eq!(passed.faults, [soon]);
+    assert_eq!(bench.road().waiting.unwrap().ends(), near);
+    assert_eq!(bench.world().state().current, Some(0));
+}
+
+/// The host was off until the served certificate ended. A renewal that it had
+/// begun goes on: the waiting pin was taken while all was good. With none begun
+/// it is told, and a person comes.
+#[tokio::test]
+async fn an_ended_certificate_is_followed_only_by_one_that_waited() {
+    const DAYS: i64 = 21 * 24 * 60 * 60;
+    for begun in [true, false] {
+        let bench = Bench::new().await;
+        bench.all_due();
+        if begun {
+            bench.world().state().lies = vec![("read-cert switch", Lie::Exits(1))];
+            bench.host().pass(&bench.asked()).await;
+            bench.world().state().lies.clear();
+            assert_eq!(bench.pins().len(), 2);
+        }
+        let before = bench.written(NAME);
+        bench.ahead.store(DAYS, SeqCst);
+        bench.world().state().ahead = DAYS;
+        let passed = bench.host().pass(&bench.asked()).await;
+        if begun {
+            let new = bench.world().state().certs[1].pin();
+            assert_eq!(passed, only(&[Did::CertRenewed(new.clone())], &[]));
+            assert_eq!(bench.pins().len(), 1);
+            assert_eq!(*bench.pins()[0].pin(), new);
+        } else {
+            assert_eq!(passed, only(&[], &[Fault::Probe(ProbeFault::Ended)]));
+            assert_eq!(bench.written(NAME), before);
+            assert_eq!(bench.world().count("read-cert make"), 0);
+        }
+    }
+}
+
+/// A key that the factory listed and does not remove, and one that it says is
+/// good for longer than any.
+#[tokio::test]
+async fn a_factory_that_keeps_a_key_or_makes_it_endless_is_told() {
+    let bench = Bench::new().await;
+    bench.world().state().keys[1].ends = real_now() + TimeDelta::days(367);
+    let passed = bench.host().pass(&bench.asked()).await;
+    let endless = Fault::KeyEnd(Reader::Console);
+    assert_eq!(passed, only(&[Did::Compared], &[endless]));
+    assert_eq!(bench.host().facts(NAME).keys[1].ends, None);
+
+    let bench = Bench::new().await;
+    bench.all_due();
+    let none = r#"{"api": 1, "removed": []}"#.to_owned();
+    bench.world().state().lies = vec![("read-key remove", Lie::Prints(none))];
+    let kept: Vec<_> = Reader::ALL.into_iter().map(Fault::KeyNotRemoved).collect();
+    for _ in 0..3 {
+        let passed = bench.host().pass(&bench.asked()).await;
+        assert_eq!(passed.faults, kept);
+    }
+    assert_eq!(bench.world().state().keys.len(), 6, "keys pile up");
+    bench.readers_read("the old keys stay").await;
+    bench.world().state().lies.clear();
+    assert_eq!(bench.host().pass(&bench.asked()).await.faults, []);
+    bench.is_settled("the old keys went").await;
+}
+
+/// A second host with a copy of the records has keys of its own names. It
+/// clears none of the first one's but the one that its record named.
+#[tokio::test]
+async fn a_second_host_leaves_the_keys_of_the_first() {
+    let bench = Bench::new().await;
+    let copy = bench.written(NAME);
+    let asked = bench.asked();
+    assert_eq!(bench.host().renew_keys(&asked).await.faults, []);
+    let first = bench.road().keys;
+    let file = bench.records().join(format!("{NAME}.json"));
+    files::write_atomic(&file, &copy, 0o644).unwrap();
+    let second = Mark::of(&"1".repeat(32)).unwrap();
+    assert_ne!(second, world::mark());
+    let passed = bench.host_of(&bench, second).renew_keys(&asked).await;
+    assert_eq!(passed.faults, []);
+    let state = bench.world().state();
+    for reader in Reader::ALL {
+        let id = first.of(reader).as_str();
+        assert!(state.keys.iter().any(|k| k.id == id), "{reader:?}");
+    }
+    let mut names: Vec<_> = state.keys.iter().map(|k| k.name.clone()).collect();
+    names.sort();
+    names.dedup();
+    assert_eq!(names.len(), 6, "{names:?}");
+}
+
+/// The mark comes from the system's own id alone, and does not show it.
+#[test]
+fn a_mark_is_short_and_shows_no_id() {
+    let id = "0123456789abcdef".repeat(2);
+    let mark = Mark::of(&format!("{id}\n")).unwrap();
+    assert_eq!(Some(&mark), Mark::of(&id).as_ref());
+    assert!(mark.as_str().len() == 8 && !id.contains(mark.as_str()));
+    for bad in ["", "uninitialized", &id[1..], &format!("{id}0")] {
+        assert_eq!(Mark::of(bad), None, "{bad:?}");
+    }
+}
+
+/// Every step at the keys' place hangs, and so does each command that makes or
+/// removes: each is left in its time, and another factory waits for nothing.
+#[tokio::test(start_paused = true)]
+async fn a_pass_with_steps_that_never_end_is_bounded() {
+    let bench = Bench::of(&[(NAME, REPO), ("beta", "example/beta")]).await;
+    bench.all_due();
+    bench.world().state().lies = vec![
+        ("read-key make", Lie::Never),
+        ("read-key remove", Lie::Never),
+        ("read-cert make", Lie::Never),
+    ];
+    let host = bench.host();
+    let (one, two) = (bench.asked(), bench.asked_of(1));
+    let start = tokio::time::Instant::now();
+    let (slow, (other, took)) = tokio::join!(host.pass(&one), async {
+        let other = host.pass(&two).await;
+        (other, start.elapsed())
+    });
+    assert_eq!(slow.faults, vec![Fault::Unasked(Unasked::Slow); 4]);
+    assert!(start.elapsed() < Duration::from_secs(5 * 60));
+    assert_eq!(other, only(&[Did::Compared], &[]));
+    assert!(took < Duration::from_secs(30), "{took:?}");
+
+    bench.world().state().lies.clear();
+    bench.stuck.store(true, SeqCst);
+    let start = tokio::time::Instant::now();
+    let passed = host.pass(&one).await;
+    let slow = |reader| Fault::KeyFile(reader, PlaceFault::Slow);
+    assert_eq!(passed.faults, Reader::ALL.map(slow));
+    assert!(start.elapsed() < Duration::from_secs(5 * 60));
+}
+
+/// All of a pass has an end too, however many steps it has.
+#[tokio::test(start_paused = true)]
+async fn a_whole_pass_is_cut_off_in_its_time() {
+    let bench = Bench::new().await;
+    bench.all_due();
+    // Each step ends just within its own time.
+    bench.slow.store(55, SeqCst);
+    let start = tokio::time::Instant::now();
+    let passed = bench.host().pass(&bench.asked()).await;
+    assert_eq!(passed.faults.last(), Some(&Fault::TooLong));
+    assert!(start.elapsed() < TIME + Duration::from_secs(60));
 }
 
 /// Cut off before and after each command and each step at the keys' place, the
@@ -99,10 +301,11 @@ async fn a_pass_waits_for_another_writer_for_a_bounded_time() {
     drop(held);
 }
 
-/// The port shows the old certificate after the switch: the record keeps both
-/// pins, and the old one goes when the factory's word is next held against it.
+/// The port shows the old certificate after the switch. That pass keeps both
+/// pins. The next one finds the old pin disowned by the factory's own word and
+/// drops it, though its server still shows it and the readers read nothing.
 #[tokio::test]
-async fn the_old_pin_goes_only_after_the_new_certificate_was_seen() {
+async fn the_old_pin_goes_with_the_read_or_with_the_next_word() {
     let bench = Bench::new().await;
     bench.all_due();
     bench.world().state().shows = Some(0);
@@ -112,7 +315,7 @@ async fn the_old_pin_goes_only_after_the_new_certificate_was_seen() {
         seen: Some(old.clone()),
     });
     assert_eq!(passed.faults, std::slice::from_ref(&wrong));
-    assert_eq!(bench.road().pins.len(), 2);
+    assert_eq!(bench.pins().len(), 2);
 
     let compared = bench.road().compared;
     let passed = bench.host().pass(&bench.asked()).await;
@@ -134,7 +337,7 @@ async fn a_waiting_certificate_that_is_shown_already_is_no_agreement() {
     bench.all_due();
     bench.world().state().lies = vec![("read-cert switch", Lie::Exits(1))];
     bench.host().pass(&bench.asked()).await;
-    assert_eq!(bench.road().pins.len(), 2);
+    assert_eq!(bench.pins().len(), 2);
     let waits = bench.world().state().certs[1].pin();
     bench.world().state().shows = Some(1);
     let before = bench.written(NAME);
@@ -159,7 +362,7 @@ async fn a_renewal_that_does_not_fit_changes_no_pin() {
         .collect();
     faults.push(Fault::CertNotTaken(NotTaken::EndsSoon));
     assert_eq!(passed, only(&[Did::Compared], &faults));
-    assert_eq!(bench.road().pins.len(), 1);
+    assert_eq!(bench.pins().len(), 1);
     assert_eq!(bench.world().state().keys.len(), 3);
     assert_eq!(names_in(&bench.keys()).len(), 3);
     assert_eq!(bench.world().count("read-cert switch"), 0);
@@ -178,7 +381,7 @@ async fn a_renewal_that_does_not_fit_changes_no_pin() {
         bench.world().state().lies = vec![(command, Lie::Prints(made))];
         let passed = bench.host().pass(&bench.asked()).await;
         assert_eq!(passed.faults, [Fault::Contradicts], "{command}");
-        assert_eq!(*bench.road().pins[0].pin(), served, "{command}");
+        assert_eq!(*bench.pins()[0].pin(), served, "{command}");
     }
     bench.world().state().lies.clear();
     let passed = bench.host().pass(&bench.asked()).await;
@@ -202,7 +405,7 @@ async fn a_waiting_certificate_is_taken_only_by_a_renewal_that_is_due() {
         place: Place::Next,
     };
     assert_eq!(passed, only(&[Did::Compared], &[strange]));
-    assert_eq!(bench.road().pins.len(), 1);
+    assert_eq!(bench.pins().len(), 1);
 
     bench.all_due();
     let passed = bench.host().pass(&bench.asked()).await;
@@ -285,7 +488,7 @@ async fn a_key_that_the_record_names_is_never_cleared() {
     let console = bench.road().keys.console;
     {
         let mut state = bench.world().state();
-        state.keys[1].name = NAMES[0].to_owned();
+        state.keys[1].name = world::names()[0].clone();
         state.keys[2].ends = real_now() + TimeDelta::days(1);
         let again = format!(
             r#"{{"api": 1, "id": "{0}", "key": "{1}", "made": "2026-12-27T22:30:00Z",

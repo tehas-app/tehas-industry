@@ -110,6 +110,12 @@ impl Writing {
     pub fn record(&self, now: DateTime<Utc>) -> Result<Record, RecordError> {
         Record::read_of(&self.folder, &self.factory, now, self.owner)
     }
+
+    /// The same, when it has a pin or a key in common with another factory's
+    /// too.
+    pub(crate) fn unshared(&self, now: DateTime<Utc>) -> Result<Record, RecordError> {
+        Record::unshared(&self.folder, &self.factory, now, self.owner)
+    }
 }
 
 /// Whether what `about` tells of is written by `owner` or root alone. With no
@@ -124,8 +130,42 @@ pub(crate) fn trusted(about: &fs::Metadata, owner: Option<u32>) -> Result<(), Re
     Ok(())
 }
 
+/// Whether what `about` tells of is `user`'s and nobody else can read or write
+/// it: a reader's own key file. With no `user` known it is not.
+pub(crate) fn is_private(about: &fs::Metadata, user: Option<u32>) -> bool {
+    /// The bits of a mode that let anybody but the owner in.
+    const NOT_OWNER: u32 = 0o077;
+    user == Some(about.uid()) && about.mode() & NOT_OWNER == 0
+}
+
 /// The user this program runs as, or none when the system does not say.
 pub(crate) fn own_user() -> Option<u32> {
     static USER: OnceLock<Option<u32>> = OnceLock::new();
     *USER.get_or_init(|| files::effective_uid(&fs::read_to_string("/proc/self/status").ok()?))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::*;
+
+    /// No test can give a file to another user, so the user is another here.
+    #[test]
+    fn a_private_file_is_its_users_and_closed_to_all_others() {
+        let dir = testing::TestDir::new("factory-read-private");
+        let file = dir.join("key");
+        fs::write(&file, "").unwrap();
+        let at = |mode| {
+            fs::set_permissions(&file, PermissionsExt::from_mode(mode)).unwrap();
+            fs::metadata(&file).unwrap()
+        };
+        let own = at(0o600).uid();
+        assert!(is_private(&at(0o600), Some(own)));
+        assert!(!is_private(&at(0o600), Some(own + 1)));
+        assert!(!is_private(&at(0o600), None));
+        for mode in [0o640, 0o604, 0o620, 0o601] {
+            assert!(!is_private(&at(mode), Some(own)), "{mode:o}");
+        }
+    }
 }

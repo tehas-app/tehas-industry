@@ -7,6 +7,7 @@ use std::future::Future;
 use redact::Secret;
 use serde::{Deserialize, Serialize};
 
+use crate::commands::KeyId;
 use crate::record::Reader;
 
 /// Why a key's file could not be used.
@@ -42,8 +43,15 @@ impl std::error::Error for PlaceFault {}
 /// [`Reader::key_file`] gives it. Each step can be cut off at any point and be
 /// done again.
 ///
-/// A key goes in by standard input and comes out by standard output: it is in
-/// no argument, no environment, no log and no error, and in no file but its own.
+/// Programs of the container can write in these folders, so whoever does the
+/// steps trusts nothing there:
+///
+/// - Each step runs as the reader's own user, never as root.
+/// - No link is followed: neither at a file nor at the folder.
+/// - What comes out is bounded: a key's file at 1 KiB, the names at 64 KiB.
+/// - A key goes in by standard input and comes out by standard output: it is in
+///   no argument, no environment, no log and no error, and in no file but its
+///   own.
 pub trait KeyPlace {
     /// The names of the key files in the folder of `reader` that begin with
     /// `factory` and a dot. Before it answers it removes the staged files that
@@ -54,16 +62,25 @@ pub trait KeyPlace {
         factory: &str,
     ) -> impl Future<Output = Result<Vec<String>, PlaceFault>> + Send;
 
-    /// The key in `file`, which must be a plain file of the reader's own user
-    /// with the mode 0600: anything else is [`PlaceFault::Open`].
-    fn read(
+    /// The key of [`Reader::Watch`] in `file`, for the host's own read of the
+    /// status. It must be a plain file of the reader's own user with the mode
+    /// 0600: anything else is [`PlaceFault::Open`]. No other reader's key ever
+    /// leaves its place.
+    fn watch_key(&self, file: &str) -> impl Future<Output = Result<Secret, PlaceFault>> + Send;
+
+    /// Whether `file` is as [`KeyPlace::watch_key`] wants it and holds the key
+    /// with the id `id`, looked at inside the place. Nothing of the key comes
+    /// out: it is the fault that says no.
+    fn holds(
         &self,
         reader: Reader,
         file: &str,
-    ) -> impl Future<Output = Result<Secret, PlaceFault>> + Send;
+        id: &KeyId,
+    ) -> impl Future<Output = Result<(), PlaceFault>> + Send;
 
     /// Puts `key` in `file`, whole or not at all: the reader's own, mode 0600
-    /// from its first byte.
+    /// from its first byte. The file and then its folder are written to the
+    /// disk before it answers, since the old key is removed after that.
     fn put(
         &self,
         reader: Reader,

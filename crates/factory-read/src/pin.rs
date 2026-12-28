@@ -54,8 +54,14 @@ impl Pinned {
 
     /// The pin of a record read at `now`, or none when it is good for too
     /// long. One that has ended is a pin too: the client says that it ended.
-    pub(crate) fn kept(pin: CertPin, ends: DateTime<Utc>, now: DateTime<Utc>) -> Option<Pinned> {
-        (ends - now <= LONGEST).then_some(Pinned { pin, ends })
+    /// With no `now` that is not judged.
+    pub(crate) fn kept(
+        pin: CertPin,
+        ends: DateTime<Utc>,
+        now: impl Into<Option<DateTime<Utc>>>,
+    ) -> Option<Pinned> {
+        let good = |now| ends - now <= LONGEST;
+        now.into().is_none_or(good).then_some(Pinned { pin, ends })
     }
 
     /// The same pin with the end `ends`, when that is the earlier one: the end

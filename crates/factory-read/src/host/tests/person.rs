@@ -3,55 +3,122 @@
 use chrono::TimeDelta;
 
 use super::*;
-use crate::commands::{CertPin, PortWord};
+use crate::commands::{CertPin, Place, PortWord};
 use crate::host::{Answer, Port};
+use crate::reads::ReadError;
+use crate::record::{Reader, Record};
+use crate::writing::Writing;
 
-/// The steps after a private key was lost: the keys go, a new certificate is
-/// served, a person says yes to it, and only then are there new keys.
+/// Runs a command at the factory by hand.
+async fn run(bench: &Bench, line: &str) {
+    let args: Vec<String> = line.split(' ').map(str::to_owned).collect();
+    let out = factory_api::factory::Backend::run(bench, NAME, &args).await;
+    assert!(out.unwrap().ok(), "{line}");
+}
+
+/// The keys go and a new certificate is served, as after a loss of the old
+/// one's private key. Gives the new pin.
+async fn steps_after_a_loss(bench: &Bench) -> CertPin {
+    bench.world().state().keys.clear();
+    run(bench, "read-cert make --replace --json").await;
+    let new = bench.world().state().certs.last().unwrap().pin();
+    run(
+        bench,
+        &format!("read-cert switch --to {} --json", new.as_str()),
+    )
+    .await;
+    new
+}
+
+/// The whole way after a private key was lost, with who has it at the port, who
+/// takes any key and answers a good status. After the pass no reader asks it
+/// anything, and it gets no key.
+#[tokio::test]
+async fn who_has_the_lost_private_key_gets_nothing_after_the_pass() {
+    let bench = Bench::new().await;
+    let host = bench.host();
+    let old = bench.pins()[0].pin().clone();
+    let new = steps_after_a_loss(&bench).await;
+    {
+        let mut state = bench.world().state();
+        state.shows = Some(0);
+        state.says = Some(("200 OK", status_of(REPO)));
+    }
+    // The harm is there until the pass has looked.
+    bench.readers_read("before the pass").await;
+    bench.world().state().sent.clear();
+
+    let passed = host.pass(&bench.asked()).await;
+    let strange = |pin: &CertPin| Fault::StrangePin {
+        pin: pin.clone(),
+        place: Place::Current,
+    };
+    assert_eq!(passed, only(&[Did::PinDropped(old)], &[strange(&new)]));
+    assert_eq!(bench.pins(), []);
+    let stopped = async |when: &str| {
+        for reader in Reader::ALL {
+            let factory = bench.reader(reader);
+            assert_eq!(factory.reads().unwrap_err(), ReadError::NoPin, "{when}");
+        }
+        bench.asked_no_mcp(when);
+    };
+    stopped("after the pass").await;
+    let passed = host.pass(&bench.asked()).await;
+    assert_eq!(passed, only(&[], &[strange(&new)]));
+    let passed = host.renew_keys(&bench.asked()).await;
+    assert_eq!(passed, only(&[], &[strange(&new)]));
+
+    // A person says yes, and gives new keys while it still stands there.
+    let offer = host.offer(NAME).await.unwrap();
+    assert_eq!((offer.held(), offer.pin()), (&[][..], &new));
+    let wrong = || {
+        let seen = Some(bench.world().state().certs[0].pin());
+        Fault::Probe(ProbeFault::WrongPin { seen })
+    };
+    let learned = host.learn(&bench.asked(), &offer).await;
+    assert_eq!(learned, only(&[Did::PinLearned(new.clone())], &[wrong()]));
+    let passed = host.renew_keys(&bench.asked()).await;
+    assert_eq!(passed, only(&[], &[wrong(), wrong(), wrong()]));
+    assert!(bench.world().state().keys.is_empty());
+    let sent = bench.world().state().sent.clone();
+    assert!(sent.is_empty(), "a key was sent: {sent:?}");
+
+    // It is gone.
+    {
+        let mut state = bench.world().state();
+        (state.shows, state.says) = (None, None);
+    }
+    let passed = host.renew_keys(&bench.asked()).await;
+    assert_eq!(passed.faults, []);
+    bench.is_settled("the whole way").await;
+}
+
+/// The same without anybody at the port: what a look, a no and a yes do.
 #[tokio::test]
 async fn a_person_learns_a_new_certificate_by_its_pin() {
     let bench = Bench::new().await;
     let host = bench.host();
-    let old = bench.road().pins[0].clone();
-    let offer = host.offer(NAME).await.unwrap();
-    assert!(offer.is_held());
-
-    let run = |line: &str| {
-        let args: Vec<String> = line.split(' ').map(str::to_owned).collect();
-        let bench = &bench;
-        async move {
-            let out = factory_api::factory::Backend::run(bench, NAME, &args).await;
-            assert!(out.unwrap().ok());
-        }
-    };
-    bench.world().state().keys.clear();
-    run("read-cert make --json").await;
-    let new = bench.world().state().certs[1].pin();
-    run(&format!("read-cert switch --to {} --json", new.as_str())).await;
+    let first = host.offer(NAME).await.unwrap();
+    assert!(first.is_held());
+    let old = bench.pins();
+    let new = steps_after_a_loss(&bench).await;
 
     let before = bench.written(NAME);
     let offer = host.offer(NAME).await.unwrap();
-    assert_eq!((&offer.held, &offer.pin), (&vec![old.clone()], &new));
+    assert_eq!((offer.held(), offer.pin()), (&old[..], &new));
     assert!(!offer.is_held());
     assert_eq!(bench.written(NAME), before, "a look changed the record");
-
-    for no in [old.pin().clone(), CertPin::new(&"a".repeat(64)).unwrap()] {
-        let learned = host.learn(&bench.asked(), &no).await;
-        assert_eq!((learned.did.len(), learned.faults.len()), (0, 2));
-        assert_eq!(learned.faults[1], Fault::Changed);
-        assert_eq!(bench.written(NAME), before);
-    }
-    // New keys for a certificate that nobody said yes to are none.
-    let passed = host.renew_keys(&bench.asked()).await;
-    assert!(matches!(passed.faults[..], [Fault::StrangePin { .. }]));
-    assert_eq!(bench.world().count("read-key make"), 0);
+    let learned = host.learn(&bench.asked(), &first).await;
+    assert_eq!(learned, only(&[], &[Fault::Changed]));
+    assert_eq!(bench.written(NAME), before);
 
     let compared = bench.road().compared;
-    let learned = host.learn(&bench.asked(), &new).await;
+    let learned = host.learn(&bench.asked(), &offer).await;
     let refused = Fault::Probe(ProbeFault::KeyRefused(401));
     assert_eq!(learned, only(&[Did::PinLearned(new.clone())], &[refused]));
     let road = bench.road();
-    assert_eq!((road.pins.len(), road.pins[0].pin()), (1, &new));
+    assert_eq!(road.pin.unwrap().pin(), &new);
+    assert_eq!(road.waiting, None);
     assert_eq!(road.compared, compared, "a refused read is no comparison");
     let passed = host.renew_keys(&bench.asked()).await;
     assert_eq!(passed.faults, []);
@@ -61,18 +128,106 @@ async fn a_person_learns_a_new_certificate_by_its_pin() {
 #[tokio::test]
 async fn a_certificate_learned_with_good_keys_is_compared_at_once() {
     let bench = Bench::new().await;
-    let pin = bench.world().state().certs[0].pin();
-    let learned = bench.host().learn(&bench.asked(), &pin).await;
+    let host = bench.host();
+    let offer = host.offer(NAME).await.unwrap();
+    let learned = host.learn(&bench.asked(), &offer).await;
+    let pin = offer.pin().clone();
     assert_eq!(learned, only(&[Did::PinLearned(pin), Did::Compared], &[]));
     bench.is_settled("learned again").await;
 
-    let bench = Bench::new().await;
-    bench.world().state().ahead = 600;
     let before = bench.written(NAME);
-    let pin = bench.world().state().certs[0].pin();
-    let learned = bench.host().learn(&bench.asked(), &pin).await;
+    bench.world().state().ahead = 600;
+    let learned = host.learn(&bench.asked(), &offer).await;
     assert!(matches!(learned.faults[..], [Fault::ClocksApart(_)]));
+    let looked = host.offer(NAME).await;
+    assert!(matches!(looked, Err(Fault::ClocksApart(_))), "{looked:?}");
     assert_eq!(bench.written(NAME), before);
+}
+
+/// A yes is for the certificate as it was shown, for that factory alone. An end
+/// that came nearer is taken, and that of a pin which is held is never put off.
+#[tokio::test]
+async fn a_yes_is_good_for_what_was_shown() {
+    let bench = Bench::of(&[(NAME, REPO), ("beta", "example/beta")]).await;
+    let host = bench.host();
+    steps_after_a_loss(&bench).await;
+    let offer = host.offer(NAME).await.unwrap();
+    let before = bench.written(NAME);
+    let day = TimeDelta::days(1);
+    for (made, ends) in [(day, TimeDelta::zero()), (TimeDelta::zero(), day)] {
+        let change = |sign: i32| {
+            let mut state = bench.world().state();
+            state.certs[1].made += made * sign;
+            state.certs[1].ends += ends * sign;
+        };
+        change(1);
+        let learned = host.learn(&bench.asked(), &offer).await;
+        assert_eq!(learned, only(&[], &[Fault::Changed]));
+        assert_eq!(bench.written(NAME), before);
+        change(-1);
+    }
+    let other = bench.written("beta");
+    let learned = host.learn(&bench.asked_of(1), &offer).await;
+    assert_eq!(learned, only(&[], &[Fault::Changed]));
+    assert_eq!(bench.written("beta"), other);
+
+    let nearer = offer.ends() - day;
+    bench.world().state().certs[1].ends = nearer;
+    host.learn(&bench.asked(), &offer).await;
+    assert_eq!(bench.pins()[0].ends(), nearer);
+    // The factory says a later one now, and a person is shown that.
+    bench.world().state().certs[1].ends = nearer + day * 100;
+    let offer = host.offer(NAME).await.unwrap();
+    let learned = host.learn(&bench.asked(), &offer).await;
+    assert_eq!(learned.did, [Did::PinLearned(offer.pin().clone())]);
+    assert_eq!(bench.pins()[0].ends(), nearer);
+}
+
+/// What another writer changed while a person's command waited stands.
+#[tokio::test]
+async fn a_command_reads_the_record_under_the_lock() {
+    let bench = Bench::new().await;
+    let host = bench.host();
+    let offer = host.offer(NAME).await.unwrap();
+    let held = Writing::take_now(&bench.records(), NAME).unwrap();
+    let (at, served) = (bench.world().at, bench.pins()[0].clone());
+    let asked = bench.asked();
+    let other = async {
+        // The command has begun and waits by now.
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        let new = host.new_key(&held, &asked, Reader::Session, at, &served);
+        let new = new.await.unwrap();
+        let mut road = bench.road();
+        road.keys.set(Reader::Session, new.clone());
+        Record::https(NAME, road).write(&held, real_now()).unwrap();
+        drop(held);
+        new
+    };
+    let (learned, new) = tokio::join!(host.learn(&asked, &offer), other);
+    assert_eq!(learned.faults, []);
+    assert_eq!(
+        bench.road().keys.session,
+        new,
+        "the new key was written over"
+    );
+}
+
+/// A key is made under the lock of its own factory, in this host's folder.
+#[tokio::test]
+async fn a_new_key_wants_the_right_of_its_own_factory() {
+    let bench = Bench::of(&[(NAME, REPO), ("beta", "example/beta")]).await;
+    let elsewhere = Bench::new().await;
+    let (at, served) = (bench.world().at, bench.pins()[0].clone());
+    for held in [
+        Writing::take_now(&bench.records(), "beta").unwrap(),
+        Writing::take_now(&elsewhere.records(), NAME).unwrap(),
+    ] {
+        let host = bench.host();
+        let asked = bench.asked();
+        let made = host.new_key(&held, &asked, Reader::Watch, at, &served);
+        assert_eq!(made.await, Err(Fault::Contradicts));
+    }
+    assert_eq!(bench.world().count(""), 0);
 }
 
 /// Each factory has an answer of its own, and it reaches no other.
@@ -157,6 +312,14 @@ async fn an_answer_for_a_factory_that_changed_is_not_carried() {
     bench.world().state().lies = vec![("read confirm", Lie::Prints(String::new()))];
     let shut = Fault::PortShut(PortWord::Old);
     assert_eq!(host.confirm(one, Answer::OnlyOff).await, Err(shut));
+
+    // The time for which it stood is judged by two clocks that agree. One that
+    // says itself that its clock is not right is told as that.
+    bench.world().state().ahead = 30 * 24 * 60 * 60;
+    let port = host.port(NAME).await;
+    assert!(matches!(port, Err(Fault::ClocksApart(_))), "{port:?}");
+    bench.world().state().word = "clock";
+    assert_eq!(host.port(NAME).await, Ok(Port::WaitsForClock));
 
     bench.world().state().lies = vec![("read-cert show", Lie::NotRun)];
     let ports = host.ports(&[NAME]).await;

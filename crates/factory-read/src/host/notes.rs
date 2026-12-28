@@ -49,11 +49,13 @@ impl Facts {
         }
     }
 
-    /// The pins of the record with their ends.
-    pub fn pins(&self) -> &[Pinned] {
+    /// The pins of the record with their ends, the trusted one before the
+    /// waiting one. None on a road of HTTPS says that the factory disowned the
+    /// one there was: nothing is read until a person says yes to another.
+    pub fn pins(&self) -> Vec<&Pinned> {
         match &self.road {
-            Ok(Road::Https(road)) => &road.pins,
-            _ => &[],
+            Ok(Road::Https(road)) => road.pins().collect(),
+            _ => Vec::new(),
         }
     }
 }

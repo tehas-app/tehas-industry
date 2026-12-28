@@ -9,7 +9,7 @@ use factory_api::factory::Backend;
 
 use super::*;
 use crate::client::tests::server::Pair;
-use crate::commands::{Place, PortWord};
+use crate::commands::{CertPin, Place, PortWord};
 use crate::host::{KeyPlace, PlaceFault};
 use crate::record::{Reader, Record, RecordError, Road};
 use crate::writing::Writing;
@@ -39,8 +39,9 @@ async fn left_alone(bench: &Bench, what: &str) -> Vec<Fault> {
     passed.faults
 }
 
-#[tokio::test]
-async fn a_certificate_the_record_does_not_know_is_never_taken() {
+/// A factory whose word or port names a certificate that is not in its record.
+/// The renewal and the keys are due, and none is made.
+async fn with_a_strange_one() -> (Bench, CertPin) {
     let bench = Bench::new().await;
     bench.all_due();
     let strange = {
@@ -51,21 +52,49 @@ async fn a_certificate_the_record_does_not_know_is_never_taken() {
             made,
             ends: ends + TimeDelta::days(60),
         });
-        state.current = Some(1);
         state.certs[1].pin()
     };
-    let told = left_alone(&bench, "the factory's word names another").await;
-    let fault = Fault::StrangePin {
-        pin: strange.clone(),
-        place: Place::Current,
-    };
-    assert_eq!(told, [fault]);
+    (bench, strange)
+}
 
-    // Its word is as the record has it, and its port shows another.
-    {
-        let mut state = bench.world().state();
-        (state.current, state.shows) = (Some(0), Some(1));
+/// The factory's word names another certificate, whatever else is wrong with
+/// it: that one is not taken, and the one it has no more goes at once.
+#[tokio::test]
+async fn a_certificate_the_record_does_not_know_is_never_taken() {
+    let clocks = |bench: &Bench| bench.world().state().ahead = -3600;
+    let shut = |bench: &Bench| bench.world().state().word = "old";
+    let good = |_: &Bench| {};
+    for set in [good as fn(&Bench), clocks, shut] {
+        let (bench, strange) = with_a_strange_one().await;
+        let (old, before) = (bench.pins()[0].pin().clone(), bench.road());
+        bench.world().state().current = Some(1);
+        set(&bench);
+        let passed = bench.host().pass(&bench.asked()).await;
+        assert_eq!(passed.did, [Did::PinDropped(old)]);
+        let fault = Fault::StrangePin {
+            pin: strange,
+            place: Place::Current,
+        };
+        assert_eq!(passed.faults.last(), Some(&fault));
+        let after = bench.road();
+        assert_eq!((&after.pin, &after.waiting), (&None, &None));
+        assert_eq!((after.compared, after.keys), (before.compared, before.keys));
+        for command in ["read-cert make", "read-cert switch", "read-key"] {
+            assert_eq!(bench.world().count(command), 0, "{command}");
+        }
+        assert!(bench.world().state().sent.is_empty());
+        assert!(bench.host().facts(NAME).pins().is_empty());
+        bench.asked_no_mcp("a strange certificate");
+        // It stays so, and the facts of the fault do too.
+        let told = left_alone(&bench, "the same an hour later").await;
+        assert_eq!(told.last(), Some(&fault));
     }
+}
+
+#[tokio::test]
+async fn a_port_that_shows_another_certificate_gets_no_key() {
+    let (bench, strange) = with_a_strange_one().await;
+    bench.world().state().shows = Some(1);
     let told = left_alone(&bench, "the port shows another").await;
     let seen = Some(strange);
     assert_eq!(told, [Fault::Probe(ProbeFault::WrongPin { seen })]);
@@ -187,8 +216,10 @@ async fn a_factory_that_keeps_its_port_shut_is_told() {
     }
     let bench = Bench::new().await;
     bench.world().state().current = None;
-    let told = left_alone(&bench, "no certificate").await;
-    assert_eq!(told, [Fault::NoCertificate]);
+    let passed = bench.host().pass(&bench.asked()).await;
+    assert!(matches!(passed.did[..], [Did::PinDropped(_)]));
+    assert_eq!(passed.faults, [Fault::NoCertificate]);
+    assert!(bench.pins().is_empty());
 }
 
 #[tokio::test]
@@ -271,7 +302,7 @@ async fn a_record_or_a_key_file_that_is_not_ones_own_is_not_used() {
         if own != 0 || owner.is_none() {
             let not_ours = RecordError::NotOurs;
             let passed = host.pass(&bench.asked()).await;
-            assert_eq!(passed, only(&[], &[Fault::Record(not_ours)]));
+            assert_eq!(passed, only(&[], &[Fault::Record(not_ours.clone())]));
             assert_eq!(host.facts(NAME).road, Err(not_ours));
         }
     }
@@ -287,6 +318,9 @@ async fn a_record_or_a_key_file_that_is_not_ones_own_is_not_used() {
     let told = left_alone(&bench, "another key in the file").await;
     assert_eq!(told, [Fault::KeyFile(Reader::Watch, PlaceFault::Damaged)]);
     assert!(bench.world().state().sent.is_empty(), "a key was sent");
+    // The key that left the container is the watch's alone, each time.
+    let taken = std::mem::take(&mut *bench.taken.lock().unwrap());
+    assert!(taken.iter().all(|file| *file == watch), "{taken:?}");
 
     // Another reader's file stops the comparison of nobody.
     let bench = Bench::new().await;
@@ -294,7 +328,17 @@ async fn a_record_or_a_key_file_that_is_not_ones_own_is_not_used() {
     bench.remove(Reader::Session, &session).await.unwrap();
     let passed = bench.host().pass(&bench.asked()).await;
     let missing = Fault::KeyFile(Reader::Session, PlaceFault::Missing);
-    assert_eq!(passed, only(&[Did::Compared], &[missing]));
+    assert_eq!(
+        passed,
+        only(&[Did::Compared], std::slice::from_ref(&missing))
+    );
+    let console = Reader::Console.key_file(NAME, &bench.road().keys.console);
+    std::fs::write(bench.keys().join(&console), key("0dd0dd00")).unwrap();
+    let passed = bench.host().pass(&bench.asked()).await;
+    let damaged = Fault::KeyFile(Reader::Console, PlaceFault::Damaged);
+    assert_eq!(passed.faults, [damaged, missing]);
+    let taken = bench.taken.lock().unwrap().clone();
+    assert!(taken.iter().all(|f| f.contains(".watch.")), "{taken:?}");
 }
 
 #[tokio::test]
@@ -324,9 +368,15 @@ async fn one_factory_touches_no_other() {
     lie = lie.replace("NOW", &crate::time::text(real_now()));
     bench.world().state().lies = vec![("read-cert show", Lie::Prints(lie))];
     let before = bench.written(NAME);
-    let learned = bench.host().learn(&bench.asked(), &pin).await;
-    let mixed = Fault::Record(RecordError::Mixed("a pin"));
-    assert_eq!(learned, only(&[], &[mixed]));
+    let offer = bench.host().offer(NAME).await.unwrap();
+    assert_eq!(*offer.pin(), pin);
+    let learned = bench.host().learn(&bench.asked(), &offer).await;
+    let shared = Fault::Record(RecordError::Shared {
+        what: "a pin",
+        factory: NAME.to_owned(),
+        other: "beta".to_owned(),
+    });
+    assert_eq!(learned, only(&[], &[shared]));
     assert_eq!(
         (bench.written(NAME), bench.written("beta")),
         (before, other)
@@ -373,7 +423,7 @@ async fn the_facts_are_the_records_and_the_last_passes() {
     assert_eq!(last.faults, [fault]);
     assert!(real_now() - last.at < TimeDelta::minutes(2));
     assert_eq!(facts.compared(), Some(bench.road().compared));
-    assert_eq!(facts.pins(), bench.road().pins);
+    assert_eq!(facts.pins(), bench.pins().iter().collect::<Vec<_>>());
     assert_eq!(facts.is_compared, Some(true));
     // What an earlier pass heard of the keys stands on.
     assert_eq!(facts.keys.len(), 3);
@@ -381,6 +431,8 @@ async fn the_facts_are_the_records_and_the_last_passes() {
     assert_eq!(facts.keys[1].ends, Some(ends));
 
     let notes = bench.records().join(format!("{NAME}.pass"));
+    let mode = std::fs::metadata(&notes).unwrap().permissions().mode();
+    assert_eq!(mode & 0o7777, 0o600);
     std::fs::write(&notes, "{").unwrap();
     let facts = host.facts(NAME);
     assert_eq!((facts.last, facts.keys[1].ends), (None, None));
