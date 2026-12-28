@@ -133,6 +133,27 @@ pub struct Sending<'a> {
     pub sum: &'a TextSum,
 }
 
+/// What [`reaches`] said of one message, sent between two sides. Only
+/// [`reaches`] makes one, so a message cannot be kept without the question.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Reach {
+    put: Put,
+    sides: Sides,
+    said: Result<(), Refusal>,
+}
+
+impl Reach {
+    pub fn said(&self) -> &Result<(), Refusal> {
+        &self.said
+    }
+
+    /// Whether it was asked of this very message, its sender and its receiver
+    /// among it, between these two sides.
+    pub fn is_of(&self, put: &Put, sides: &Sides) -> bool {
+        self.put == *put && self.sides == *sides
+    }
+}
+
 /// Whether the message goes, waits for a person or is refused. The first
 /// refusal counts, and after the refusals the first reason to ask.
 pub fn way(a: &Sending, policy: &Policy) -> Verdict {
@@ -164,7 +185,15 @@ pub fn way(a: &Sending, policy: &Policy) -> Verdict {
 /// that may not reach a factory hears the same of it, whatever is true of
 /// it. A person's rights are asked for when they press, and hang on no
 /// receiver's settings.
-pub fn reaches(a: &Sending) -> Result<(), Refusal> {
+pub fn reaches(a: &Sending) -> Reach {
+    Reach {
+        put: a.put.clone(),
+        sides: a.now.clone(),
+        said: reached(a),
+    }
+}
+
+fn reached(a: &Sending) -> Result<(), Refusal> {
     taken(a, true)?;
     match crossing(a) {
         Verdict::Refuse(why) => Err(why),

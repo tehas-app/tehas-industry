@@ -4,11 +4,11 @@ use std::num::NonZeroU64;
 use std::path::PathBuf;
 
 use messages::{
-    Asked, Asker, Body, DoneWhen, FactoryName, Id, Issue, Item, Key, Landed, Login, Made, Press,
-    Put, Reading, Receiver, Request, RequestLimits, Rights, Sender, Side, Sides, Start, Step,
-    TextSum, TicketRef, Visibility, Write, step,
+    Asked, Asker, Body, DoneWhen, FactoryName, Id, Inbox, Issue, Item, Key, Kind, Landed, Login,
+    Made, Press, Put, Reach, Reading, Receiver, Request, RequestLimits, Rights, Sender, Sending,
+    Side, Sides, Start, Step, TextSum, TicketRef, Visibility, Write, reaches, step,
 };
-use messages_store::{Errand, Lock, Placed, Store, Writing};
+use messages_store::{Errand, Error, Lock, Placed, Store, Writing};
 use tehas_ports::{
     AccountId, CloseReason, CommentId, CommitId, ProjectName, TicketKey, TicketState,
 };
@@ -116,6 +116,41 @@ pub fn sides() -> Sides {
     }
 }
 
+/// Sides that let `put` through: a note goes only where both are read by the
+/// same people.
+pub fn between(put: &Put) -> Sides {
+    let mut both = sides();
+    if put.kind() == Kind::Note {
+        both.from.seen = both.to.seen;
+    }
+    both
+}
+
+/// What `reaches` says of `put` where its receiver takes all of the sender.
+pub fn reach(put: &Put, sides: &Sides) -> Reach {
+    let inbox = Inbox {
+        from: put.by.factory().into_iter().cloned().collect(),
+        kinds: vec![Kind::Note, Kind::Request],
+        express: false,
+    };
+    reaches(&Sending {
+        put,
+        inbox: Some(&inbox),
+        request: None,
+        put_in: sides,
+        now: sides,
+        same_repository: false,
+        chain: &[],
+        press: None,
+        sum: &TextSum::of("", ""),
+    })
+}
+
+/// Puts it where its receiver takes all of the sender.
+pub fn try_put(s: &mut Store, put: &Put, sides: &Sides, at: i64) -> Result<Placed, Error> {
+    s.put(put, sides, &reach(put, sides), &LIMITS, at)
+}
+
 /// The ticket that asks, as it was read.
 pub fn asker() -> Asker {
     Asker {
@@ -146,7 +181,7 @@ impl File {
 }
 
 pub fn placed(s: &mut Store, put: &Put, at: i64) -> Id {
-    match s.put(put, &sides(), &Ok(()), &LIMITS, at).unwrap() {
+    match try_put(s, put, &between(put), at).unwrap() {
         Placed::New(id) => {
             s.asked_by(id, &asker()).unwrap();
             id

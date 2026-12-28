@@ -327,7 +327,24 @@ impl Industry {
         let (now, sides) = (self.times.now(), self.sides(put, known));
         let limits = &self.policy.limits;
         let mut store = self.store();
-        store.put(put, &sides, &Ok(()), limits, now).unwrap()
+        // Its receiver takes all of the sender when it is put.
+        let inbox = Inbox {
+            from: put.by.factory().into_iter().cloned().collect(),
+            kinds: vec![Kind::Note, Kind::Request],
+            express: false,
+        };
+        let reach = messages::reaches(&messages::Sending {
+            put,
+            inbox: Some(&inbox),
+            request: None,
+            put_in: &sides,
+            now: &sides,
+            same_repository: false,
+            chain: &[],
+            press: None,
+            sum: &TextSum::of("", ""),
+        });
+        store.put(put, &sides, &reach, limits, now).unwrap()
     }
 
     pub fn put(&self, put: &Put) -> Id {

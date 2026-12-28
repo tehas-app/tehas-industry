@@ -6,8 +6,8 @@ use messages_store::{Errand, Error, Store};
 use rusqlite::Connection;
 
 use crate::support::{
-    File, LIMITS, START, filed, go, keyed, landed, lock, note, placed, press, project, request,
-    sides, us, writing,
+    File, START, between, filed, go, keyed, landed, lock, note, placed, press, project, request,
+    sides, try_put, us, writing,
 };
 
 /// What a later release may write: a word that this one does not know.
@@ -62,7 +62,7 @@ fn an_issues_write_that_does_not_read_is_not_taken_as_none() {
         unread(s.dropped(id, 9));
         unread(s.decided(id, &Verdict::Refuse(Refusal::NotTaken), 9));
         assert_eq!(all(&file), before);
-        let again = s.put(&request(1), &sides(), &Ok(()), &LIMITS, 2).unwrap();
+        let again = try_put(&mut s, &request(1), &sides(), 2).unwrap();
         let open = messages_store::Placed::Refused {
             why: Refusal::StillOpen(id),
             tell: true,
@@ -133,11 +133,11 @@ fn a_message_that_does_not_read_is_not_taken_as_none() {
         plant(&file, "message_puts", column, id);
         let before = all(&file);
         for put in [request(1), request(2), keyed(note("x"), "k")] {
-            unread(s.put(&put, &sides(), &Ok(()), &LIMITS, 2));
+            unread(try_put(&mut s, &put, &between(&put), 2));
         }
         assert_eq!(all(&file), before, "{column}");
         // Nor is it known whether it is one more note that waits there.
-        let other = s.put(&note("x"), &sides(), &Ok(()), &LIMITS, 3);
+        let other = try_put(&mut s, &note("x"), &between(&note("x")), 3);
         match column {
             "kind" => unread(other),
             _ => assert!(other.is_ok()),
@@ -152,8 +152,8 @@ fn a_request_that_does_not_read_is_not_taken_as_none() {
     let one = filed(&mut s, 1, 5);
     plant(&file, "message_requests", "request", one.id);
     unread(s.hold(one.id));
-    unread(s.put(&request(1), &sides(), &Ok(()), &LIMITS, 70));
-    unread(s.put(&request(2), &sides(), &Ok(()), &LIMITS, 70));
+    unread(try_put(&mut s, &request(1), &sides(), 70));
+    unread(try_put(&mut s, &request(2), &sides(), 70));
     let requests = s.requests().unwrap();
     assert_eq!((requests.read, requests.unread), (vec![], vec![1]));
 }

@@ -120,7 +120,7 @@ fn no_policy_files_past_the_rules() {
     let unset = |all: &mut Industry| all.inbox = None;
     let nothing = |_: &mut Industry| {};
     type Change = fn(&mut Industry);
-    let cases: [(&str, Put, Change); 4] = [
+    let cases: [(&str, Put, Change); 3] = [
         ("not listed", request(1), unlisted),
         ("nothing set", request(1), unset),
         (
@@ -128,15 +128,12 @@ fn no_policy_files_past_the_rules() {
             saying(request(1), &format!("use ghp_{}", "a1B2".repeat(9))),
             nothing,
         ),
-        (
-            "its own factory",
-            Put {
-                to: messages::Receiver::Factory(FactoryName::new("web")),
-                ..request(1)
-            },
-            nothing,
-        ),
     ];
+    let own = Put {
+        to: messages::Receiver::Factory(FactoryName::new("web")),
+        ..request(1)
+    };
+    let refused = |why| Placed::Refused { why, tell: true };
     for policy in policies() {
         for (what, put, change) in &cases {
             let mut all = Industry::new();
@@ -156,10 +153,16 @@ fn no_policy_files_past_the_rules() {
                 assert!(own[0].contains("The request was not filed."), "{own:?}");
             }
         }
-        // Public to private, for a person who pressed too.
-        let mut all = Industry::of(|web| web, Site::private);
+        // What the put already refuses is not kept.
+        let all = Industry::of(|web| web, Site::private);
+        let known = [true; 2];
+        assert_eq!(all.try_put(&own, known), refused(Refusal::OwnFactory));
+        assert_eq!(all.try_put(&request(1), known), refused(Refusal::NotTaken));
+        // Public to private since the put, for a person who pressed too.
+        let mut all = Industry::new();
         all.policy = policy;
         let id = all.put(&request(1));
+        all.port.world = all.port.world.clone().private();
         all.press(id, all.person());
         all.pass();
         assert_eq!(all.port.filed(), []);
@@ -554,10 +557,8 @@ fn a_message_that_does_not_read_holds_up_no_other() {
 #[test]
 fn a_refusal_is_told_to_the_ticket_that_asked_or_to_a_person() {
     let mut all = Industry::new();
-    all.put(&Put {
-        to: messages::Receiver::Factory(FactoryName::new("nowhere")),
-        ..request(1)
-    });
+    all.put(&request(1));
+    all.inbox = None;
     let note = Op::Tickets(TicketsOp::Note);
     all.web.faulty(|f| f.on(note, Fault::Timeout));
     all.pass();
@@ -630,37 +631,32 @@ fn a_ticket_that_took_the_number_is_told_nothing() {
 /// private, and only the person who presses says which ticket asked.
 #[test]
 fn a_side_unknown_at_the_put_waits_for_a_press() {
-    for known in [[false, true], [true, false], [false, false]] {
-        let mut all = Industry::new();
-        let Placed::New(id) = all.try_put(&request(1), known) else {
-            panic!("{known:?}");
-        };
-        all.pass();
-        assert_eq!(all.port.filed(), []);
-        let why = if known[0] {
-            Why::OtherRepository
-        } else {
-            Why::PrivateToPublic
-        };
-        assert_eq!(all.fate(id), Fate::Asks(why), "{known:?}");
-        // It is pointed elsewhere after the press: that one did not ask.
-        all.press(id, all.person());
-        let web = std::mem::replace(&mut all.web.world, another("acme/pages"));
-        all.web.faulty(|f| f);
-        all.pass();
-        assert_eq!(all.port.filed(), []);
-        assert_eq!(all.web.comments(1), Vec::<String>::new());
-        if known[0] {
-            assert_eq!(all.fate(id), Fate::Dropped);
-            continue;
-        }
-        all.web.world = web;
-        all.web.faulty(|f| f);
-        all.later(DAY);
-        all.pass();
-        assert_eq!(all.port.filed().len(), 1, "{known:?}");
-        assert_eq!(all.fate(id), Fate::Taken);
+    // Of a receiver that was not read it is not known whether it may be told.
+    for known in [[true, false], [false, false]] {
+        let got = Industry::new().try_put(&request(1), known);
+        let why = Refusal::SideNotRead;
+        assert_eq!(got, Placed::Refused { why, tell: true }, "{known:?}");
     }
+    let mut all = Industry::new();
+    let Placed::New(id) = all.try_put(&request(1), [false, true]) else {
+        panic!("it was not kept");
+    };
+    all.pass();
+    assert_eq!(all.port.filed(), []);
+    assert_eq!(all.fate(id), Fate::Asks(Why::PrivateToPublic));
+    // It is pointed elsewhere after the press: that one did not ask.
+    all.press(id, all.person());
+    let web = std::mem::replace(&mut all.web.world, another("acme/pages"));
+    all.web.faulty(|f| f);
+    all.pass();
+    assert_eq!(all.port.filed(), []);
+    assert_eq!(all.web.comments(1), Vec::<String>::new());
+    all.web.world = web;
+    all.web.faulty(|f| f);
+    all.later(DAY);
+    all.pass();
+    assert_eq!(all.port.filed().len(), 1);
+    assert_eq!(all.fate(id), Fate::Taken);
 }
 
 /// port works on another repository after the put, and again after the press.

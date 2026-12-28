@@ -20,6 +20,9 @@ pub enum Error {
     OtherAccount,
     /// The same of another project: it is looked for where it went.
     OtherProject,
+    /// What [`messages::reaches`] said was of another message, or of other
+    /// sides: the caller is at fault, and no sender is told.
+    NotAsked,
     /// A column that does not read.
     Unreadable(String),
 }
@@ -40,6 +43,7 @@ impl fmt::Display for Error {
             Error::Changed => f.write_str("it was changed since it was read"),
             Error::OtherAccount => f.write_str("another account began this write"),
             Error::OtherProject => f.write_str("this write was begun in another project"),
+            Error::NotAsked => f.write_str("it was not asked whether this message reaches"),
             Error::Unreadable(what) => write!(f, "the messages' file does not read: {what}"),
         }
     }

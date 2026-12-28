@@ -66,7 +66,7 @@ pub use text::{
 };
 pub use verdict::{Verdict, Why};
 pub use way::{
-    Agents, Inbox, OnDone, Policy, Press, PrivateLine, Rights, Sending, TextSum, Visibility,
+    Agents, Inbox, OnDone, Policy, Press, PrivateLine, Reach, Rights, Sending, TextSum, Visibility,
     may_cross, may_put, reaches, way,
 };
 pub use within::{Counts, Limit, NOTES_AN_HOUR, NOTES_WAITING, RequestLimits, Seconds, within};

@@ -4,10 +4,10 @@ use messages::{
     Body, DoneWhen, FactoryName, Inbox, Kind, Put, Receiver, Refusal, Sender, Sending, Side, Sides,
     TextSum, Visibility, reaches, says,
 };
-use messages_store::{Placed, Store};
+use messages_store::{Error, Placed, Store};
 
 use crate::support::{
-    File, LIMITS, filed, go, keyed, note, open, placed, request, sides, ticket, web,
+    File, LIMITS, filed, go, keyed, note, open, placed, reach, request, sides, ticket, web,
 };
 
 const HIDDEN: &str = "That factory takes no messages from here.";
@@ -126,11 +126,11 @@ fn a_factory_that_may_not_be_reached_says_one_thing() {
                     let crosses = to == PUBLIC && (from == PUBLIC || put.kind() == Kind::Request);
                     if lists && crosses {
                         reached += 1;
-                        assert_ne!(reach, Err(Refusal::NotTaken));
+                        assert_ne!(*reach.said(), Err(Refusal::NotTaken));
                         continue;
                     }
                     hidden += 1;
-                    let got = store.put(put, &sides(), &reach, &LIMITS, 90_000).unwrap();
+                    let got = store.put(put, &now, &reach, &LIMITS, 90_000).unwrap();
                     let Placed::Refused { why, tell: true } = got else {
                         panic!("{put:?} {inbox:?} {from:?} {to:?}: {got:?}");
                     };
@@ -165,5 +165,56 @@ fn a_factory_that_is_not_there_says_the_same() {
         press: None,
         sum: &sum,
     });
-    assert_eq!(says(&reach.unwrap_err(), PUBLIC), HIDDEN);
+    assert_eq!(says(reach.said().as_ref().unwrap_err(), PUBLIC), HIDDEN);
+}
+
+/// What was said of one message says nothing of another, and nothing of the
+/// same one between other sides.
+#[test]
+fn what_was_said_counts_for_its_own_message() {
+    let asked = keyed(request(1), "k");
+    let said = reach(&asked, &sides());
+    assert_eq!(*said.said(), Ok(()));
+    let sender = |by| Put {
+        by,
+        ..asked.clone()
+    };
+    let mut elsewhere = sides();
+    elsewhere.to.seen = PRIVATE;
+    let mut other_repository = sides();
+    other_repository.from.project = None;
+    for (put, between) in [
+        (
+            sender(Sender::ProjectManager(FactoryName::new("web"))),
+            sides(),
+        ),
+        (sender(Sender::Millwright(FactoryName::new("kit"))), sides()),
+        (sender(crate::support::person()), sides()),
+        (
+            Put {
+                to: Receiver::Factory(FactoryName::new("kit")),
+                ..asked.clone()
+            },
+            sides(),
+        ),
+        (keyed(request(2), "k"), sides()),
+        (keyed(note("x"), "k"), sides()),
+        (request(1), sides()),
+        (asked.clone(), elsewhere),
+        (asked.clone(), other_repository),
+    ] {
+        let file = File::new();
+        let mut store = file.open();
+        let got = store.put(&put, &between, &said, &LIMITS, 1);
+        assert!(matches!(got, Err(Error::NotAsked)), "{put:?}: {got:?}");
+        assert_eq!(store.undecided().unwrap().read, []);
+        // Nor does what was said of it stand for this one.
+        let said = reach(&put, &between);
+        let got = store.put(&asked, &sides(), &said, &LIMITS, 1);
+        assert!(matches!(got, Err(Error::NotAsked)), "{put:?}: {got:?}");
+        assert!(matches!(
+            store.put(&asked, &sides(), &reach(&asked, &sides()), &LIMITS, 1),
+            Ok(Placed::New(_))
+        ));
+    }
 }

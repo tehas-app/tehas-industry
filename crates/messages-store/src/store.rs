@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use messages::{
-    Again, Asker, Body, Counts, FactoryName, Id, Item, Kind, Login, Made, News, Press, Put,
+    Again, Asker, Body, Counts, FactoryName, Id, Item, Kind, Login, Made, News, Press, Put, Reach,
     Reading, Receiver, Refusal, Request, RequestLimits, Seconds, Seen, Sender, Sides, Start, State,
     Step, Stop, TextSum, Token, Unclear, Verdict, Why, Write, again, answer_text, chain, within,
 };
@@ -354,18 +354,21 @@ impl Store {
     /// `sides` is what the site says of both now, or [`messages::Side::UNKNOWN`]
     /// where it could not be asked. It stays with the message.
     ///
-    /// `reach` is what [`messages::reaches`] said. It is asked before all
-    /// else: a limit, or what was sent before, would tell of a factory that
-    /// the sender may not reach.
+    /// `reach` is what [`messages::reaches`] said of this message between
+    /// these sides. It is asked before all else: a limit, or what was sent
+    /// before, would tell of a factory that the sender may not reach.
     pub fn put(
         &mut self,
         put: &Put,
         sides: &Sides,
-        reach: &Result<(), Refusal>,
+        reach: &Reach,
         limits: &RequestLimits,
         at: Seconds,
     ) -> Result<Placed, Error> {
-        if let Err(why) = reach {
+        if !reach.is_of(put, sides) {
+            return Err(Error::NotAsked);
+        }
+        if let Err(why) = reach.said() {
             let why = why.clone();
             return Ok(Placed::Refused { why, tell: true });
         }
