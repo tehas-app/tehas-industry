@@ -734,6 +734,10 @@ whatever uses it.
 - `industry workshop lock`, which only `industry upgrade` runs, of the release
   it puts in place: the file its `workshop create` locks. That `create` is told
   to wait for its turn by `INDUSTRY_WORKSHOP_CREATE_WAITS=1`.
+- `industry read leave`, which only `industry upgrade` runs, on the way to a
+  release before 2.4, and `industry read pass`, which only
+  `industry-read-pass.service` runs. The other verbs of `industry read` are for
+  people and are being built.
 - The workshop's pages, their scripts' routes (`/api/<factory>/ticket/*`,
   `/api/<factory>/lines` and the like), `/factory/<name>/*`, the host site's
   ticket page and its API, `/usage.json` and `/live`.
