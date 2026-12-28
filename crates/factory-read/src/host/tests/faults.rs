@@ -363,7 +363,10 @@ async fn the_facts_are_the_records_and_the_last_passes() {
     let ends = bench.world().state().keys[1].ends;
     bench.world().state().lies = vec![("read-cert show", Lie::Exits(1))];
     let fault = Fault::Unasked(Unasked::Ended(Some(1)));
-    assert_eq!(host.pass(&bench.asked()).await.faults, [fault.clone()]);
+    assert_eq!(
+        host.pass(&bench.asked()).await.faults,
+        std::slice::from_ref(&fault)
+    );
 
     let facts = host.facts(NAME);
     let last = facts.last.clone().unwrap();

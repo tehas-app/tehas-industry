@@ -111,7 +111,7 @@ async fn the_old_pin_goes_only_after_the_new_certificate_was_seen() {
     let wrong = Fault::Probe(ProbeFault::WrongPin {
         seen: Some(old.clone()),
     });
-    assert_eq!(passed.faults, [wrong.clone()]);
+    assert_eq!(passed.faults, std::slice::from_ref(&wrong));
     assert_eq!(bench.road().pins.len(), 2);
 
     let compared = bench.road().compared;
