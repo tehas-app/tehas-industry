@@ -87,6 +87,8 @@ struct Fake {
     cred_cause: Mutex<Option<&'static str>>,
     /// So many reads of a release cannot reach its repository.
     code_down: Mutex<u32>,
+    /// How the site answers the second file of a release's download.
+    second_file: Mutex<Option<fake::Fault>>,
     /// After so many waits the credential calls that failed answer. Each wait is kept
     /// among the calls, as `pause <seconds>`.
     mended_after: Mutex<Option<usize>>,
@@ -149,6 +151,7 @@ impl Default for Fake {
             cred_refusal: Mutex::new(None),
             cred_cause: Mutex::new(None),
             code_down: Mutex::new(0),
+            second_file: Mutex::new(None),
             mended_after: Mutex::new(None),
             cred_calls: Arc::new(Mutex::new(Vec::new())),
             labels: common::Labels::default(),
@@ -388,6 +391,11 @@ impl Runner for Fake {
                 Arc::new(fake::Faulty::new(site).on(release, down).times(times)),
                 true,
             ));
+        }
+        if let Some(fault) = *self.second_file.lock().unwrap() {
+            let download = fake::Op::CodeHost(fake::CodeHostOp::Download);
+            let faulty = fake::Faulty::new(site).on(download, fault).after(1);
+            return Ok((Arc::new(faulty), true));
         }
         Ok((Arc::new(site), true))
     }
@@ -13551,6 +13559,35 @@ async fn an_upgrade_beside_a_busy_gateway_says_busy_and_changes_nothing() {
         *f.cut.lock().unwrap() = stop;
         assert_eq!(own_app_stops(&f, &d, Some("v2.2.0")).await, says);
         assert_eq!(f.pauses(), waits);
+    }
+}
+
+/// A budget that runs out between two files of the release's download ends the
+/// upgrade at once, before the tag is written and before the drain. The code
+/// host refuses a file with a 403 then, and the words are those of any refused
+/// call; an answer that names the budget is said with its end.
+#[tokio::test]
+async fn an_upgrade_whose_budget_ends_in_the_download_says_these_words() {
+    let release = "download tehas v2.2.0 from tehas-app/tehas-factory: the release v2.2.0 of \
+                   tehas-app/tehas-factory";
+    let spent = fake::Fault::Spent {
+        pool: tehas_ports::Pool::Calls,
+        until: tehas_ports::At::new(1_797_948_540),
+    };
+    for (fault, words) in [
+        (fake::Fault::Forbidden, "this actor may not do this"),
+        (
+            spent,
+            "the code host's budget for reads without a token from this host's address, which \
+             every program on the address shares, is spent until 2026-12-22T14:09:00Z: the read \
+             changed nothing, and the command can be run again then",
+        ),
+    ] {
+        let (f, d) = on_the_road();
+        *f.second_file.lock().unwrap() = Some(fault);
+        let e = own_app_stops(&f, &d, Some("v2.2.0")).await;
+        assert_eq!(e, format!("{release}: {words}"));
+        assert!(f.pauses().is_empty(), "asked once: {:?}", f.pauses());
     }
 }
 

@@ -3004,8 +3004,8 @@ shares. When it is spent, `sudo industry factory create <project>` and
 `sudo industry factory upgrade <project>` stop before anything is touched,
 naming that budget and the time it comes back. Nothing was changed: run the
 command again after that time. Where the budget runs out in the middle of the
-download, the command says `this actor may not do this` instead: wait for the
-end of the hour and run it again.
+download, the command may say `this actor may not do this` instead. Nothing was
+changed then either: wait for the end of the hour and run it again.
 
 **A factory gave back a slot, and another factory waits a turn or more
 for it.** A slot a factory gives back is given in the same turn when the

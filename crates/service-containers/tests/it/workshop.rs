@@ -1192,20 +1192,28 @@ fn a_changed_url_restarts_the_chat() {
 
 /// The host after a first run of `w`, as the next run meets it.
 fn applied_once(w: &World) -> Fake {
+    applied_again(w, &first_run(w))
+}
+
+/// A first run of `w`: the digest it records in the container.
+fn first_run(w: &World) -> String {
     let first = fake();
     fresh(&first);
     fix_repo_answers(&first, w);
     run(&first, w).unwrap();
-    let applied = first
-        .input_of("/var/lib/industry-workshop.applied")
-        .expect("the run records what it applied");
     written_on_the_host(&first, w);
+    first
+        .input_of("/var/lib/industry-workshop.applied")
+        .expect("the run records what it applied")
+}
 
+/// A host that has applied what `applied` names, at its next run.
+fn applied_again(w: &World, applied: &str) -> Fake {
     let again = fake();
     host_answers(&again);
     fix_repo_answers(&again, w);
     made(&again);
-    applied_is(&again, &applied);
+    applied_is(&again, applied);
     again
 }
 
@@ -1319,6 +1327,55 @@ fn a_new_gate_key_ends_the_old_one_wherever_the_run_stops() {
             assert_eq!(makes, word || pair == "none", "{stops_at}");
         }
     }
+}
+
+/// `--new-gate-key` where all else is applied takes the old pair away, makes
+/// and lets in a new one, and does nothing more: no program starts again and
+/// nothing else is written. The workshop keeps its sign-ins in memory alone, so
+/// they last as long as its program runs. The same holds for the run after one
+/// that stopped once the old key had ended.
+#[test]
+fn a_new_gate_key_alone_leaves_the_workshop_running() {
+    let w = full_world();
+    let digest = first_run(&w);
+    let again = applied_again(&w, &digest);
+    let line = w.l.gate_home().join(".ssh/authorized_keys");
+    let at = line.display().to_string();
+    let key = "/var/lib/industry-workshop/secrets/INDUSTRY_WORKSHOP_GATE_KEY";
+    let no_pair = |f: &Fake| f.answer(&["test -s", "INDUSTRY_WORKSHOP_GATE_KEY"], 1, "");
+    let applied = |said: &[String]| {
+        let whole = "workshop's files, programs and skills: already applied";
+        assert!(said.iter().any(|l| l == whole), "{said:#?}");
+    };
+    // The one question that `ran` has of a run that changes nothing.
+    let changes = |f: &Fake| -> Vec<String> {
+        let ran = f.ran().into_iter();
+        ran.filter(|l| !l.contains(USERS_APART_SH)).collect()
+    };
+
+    w.new_gate_key.set(true);
+    no_pair(&again);
+    let said = run(&again, &w).unwrap();
+    applied(&said);
+    let whole = changes(&again);
+    let steps = [
+        format!("exec workshop: rm -f -- {key} {key}.pub"),
+        format!("rm -f -- {at}"),
+        "ssh-keygen".to_owned(),
+        format!("put {at} "),
+    ];
+    assert_eq!(whole.len(), steps.len(), "{whole:#?}");
+    for (ran, step) in whole.iter().zip(&steps) {
+        assert!(ran.contains(step), "{step}: {whole:#?}");
+    }
+
+    std::fs::remove_file(&line).unwrap();
+    w.new_gate_key.set(false);
+    let next = applied_again(&w, &digest);
+    no_pair(&next);
+    let said = run(&next, &w).unwrap();
+    applied(&said);
+    assert_eq!(changes(&next), whole[2..], "only what was missing");
 }
 
 /// The service does not start beside a sign-in file in the secrets, so the
