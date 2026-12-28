@@ -729,6 +729,38 @@ pub(crate) const VIEW_NOT_THEIRS: Known = Known {
     },
 };
 
+pub(crate) const VIEW_KEEPS_ITS_QUERY: Known = Known {
+    name: "a view that keeps its query over a sign-in",
+    why: "who signs in at the program comes back to the view with the factory \
+          that its address names, and at the workshop without it",
+    on: &[Handler::ViewPage],
+    undo: |asked, ours, theirs| {
+        let Some((path, _)) = asked.path.split_once('?') else {
+            return false;
+        };
+        let link = |back: &str| {
+            let mut link = String::from("href=\"/auth/signin?back=");
+            for b in back.bytes() {
+                match b {
+                    b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                        link.push(char::from(b));
+                    }
+                    _ => link += &format!("%{b:02X}"),
+                }
+            }
+            link + "\""
+        };
+        let (was, is) = (link(path), link(asked.path));
+        let met = matches!(asked.who, Who::Nobody | Who::Visitor)
+            && ours.body.matches(&was).count() == 1
+            && theirs.body.matches(&is).count() == 1;
+        if met {
+            theirs.body = theirs.body.replace(&is, &was);
+        }
+        met
+    },
+};
+
 pub(crate) const VIEW_OF_NOTHING_THEIRS: Known = Known {
     name: "a view for somebody who may read no factory",
     why: "the workshop draws its page with no factory in it, and the program says \

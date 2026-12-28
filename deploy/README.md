@@ -1,7 +1,5 @@
 # Running industry on one machine
 
-> This is the text of 2.3, which is a release candidate. The text of the newest release is at its tag, [v2.2.3](https://github.com/tehas-app/tehas-industry/blob/v2.2.3/deploy/README.md).
-
 `industry init` sets a host up: Incus 7.7 or newer, the `industry` user, the
 settings checkout, the secrets and the system units below. Industry's settings
 are not in this repository. They are in a repository of their own, with the layout of
@@ -2870,10 +2868,21 @@ in `state/backup` that an update made before it changed the store. What the fact
 recorded after that copy is not in it. Where it says that there is no copy that
 the older release reads, there is no way back to that release.
 
+First, with `[archive]` in `industry.toml`, run `sudo industry factory archive
+<project>`. Then take `[archive]`, and `[warehouse]` where it is there, out of
+the settings repository until the factory is on the older release, and wait
+until that change has reached the host: else the upgrade stops at its archive.
+Before you put `[archive]` back, and while no archive of that factory runs, move
+the folder `<dir>/history/<project>` out of `<dir>/history`, where `<dir>` is
+`[archive] dir` in `industry.toml`. Otherwise industry v2.2.3 can leave out the
+factory's next cycles and does not say so. Keep the folder: it has cycles that
+the new history does not get.
+
 As the factory's user, stop its units and put the copy back as "Backups and
 restore" in the factory's manual says, as far as `tehas state check`, and leave
-the units stopped. On the way to 2.1 tehas prints steps for root too: do them
-first as well. Commit the changed tag in the factory's `factory.toml`, then run
+the units stopped. On the way from 2.3 to 2.2, then take away what the manual
+names under "Going back from 2.3 to a 2.2". On the way to 2.1 tehas prints steps
+for root too: do them first as well. Commit the changed tag in the factory's `factory.toml`, then run
 the same command of industry again, in place of the `tehas update --to` that
 tehas names. It starts the factory's timers, and the MCP server of a factory in
 `[workshop] factories`. On any other that uses the server, start

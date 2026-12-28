@@ -2044,6 +2044,11 @@ quick-xml	#3129
 \btyped_as\b	#3478
 \bMenuItem\b	#3478
 
+# What 2.3.1 replaced.
+\bof_a_create\b	#3488
+\bkeeps_key\b	#3488
+\bedited_past_millwright\b	#3488
+
 # industry-fleet, the laptop's program, left in 2.4: its crate, the settings'
 # view of its table and its place in the host's layout. The program's own name
 # is not here, since an upgrade back to a release that carries it leaves it

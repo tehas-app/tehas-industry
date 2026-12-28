@@ -7,7 +7,9 @@
 //! machine, so nobody can find the name by hashing a list of candidates. The
 //! table of names and pseudonyms is private too: it lives beside the memory.
 //! The words, the hash and the numbering are the bash script's, so the
-//! pseudonyms it gave stay the same.
+//! pseudonyms it gave stay the same. One word was replaced in its place in
+//! 2.3.1: only a pick of that word is another, and a name in the table keeps
+//! what it has.
 
 use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
@@ -25,7 +27,7 @@ pub const NOT_MADE: u8 = 78;
 const ADJECTIVES: &[&str] = &[
     "able", "amber", "ample", "brave", "brisk", "bright", "calm", "cheery", "civil", "clever",
     "cosmic", "crisp", "curly", "daring", "dapper", "eager", "early", "easy", "fancy", "fleet",
-    "fond", "frank", "gentle", "giddy", "glad", "grand", "happy", "hardy", "honky", "humble",
+    "fond", "frank", "gentle", "giddy", "glad", "grand", "happy", "hardy", "hearty", "humble",
     "jolly", "keen", "kind", "lively", "lucky", "lunar", "mellow", "merry", "mighty", "neat",
     "nimble", "noble", "perky", "plucky", "polite", "proud", "quick", "quiet", "rapid", "ready",
     "rosy", "rustic", "sassy", "shiny", "snappy", "steady", "sunny", "swift", "tidy", "upbeat",
@@ -222,6 +224,14 @@ mod tests {
     fn the_word_lists_are_the_script_s() {
         assert_eq!(ADJECTIVES.len(), 63);
         assert_eq!(ANIMALS.len(), 58);
+    }
+
+    #[test]
+    fn no_word_stands_twice_in_a_list() {
+        for list in [ADJECTIVES, ANIMALS] {
+            let once: std::collections::BTreeSet<_> = list.iter().collect();
+            assert_eq!(once.len(), list.len());
+        }
     }
 
     #[test]
