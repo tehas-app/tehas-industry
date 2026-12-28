@@ -364,7 +364,8 @@ repository: do not publish it unless all of that is for everybody.
 
 ## Units
 
-System units, run as `industry` with the `incus-admin` group. Their sources
+System units, run as `industry` with the `incus-admin` group, but for the two
+of the factories' reads, whose rows say who runs them. Their sources
 are `deploy/system/`; the program carries them, and `init` and `upgrade`
 write them.
 
@@ -377,6 +378,8 @@ write them.
 | `industry-millwright.timer` | One run of millwright, every hour, when the settings have `[millwright]` |
 | `industry-archive@<project>.timer` | `industry factory archive <project>`, once a day at a random time in the first four hours after midnight. A template: every host has it and `init` enables no instance. See "Archiving a factory's history" |
 | `industry-om.timer` | `industry om intake` every five minutes: files tehas-om's field reports for each factory with `[om]`. Every host has it and `init` does not enable it. See "Field reports from tehas-om" |
+| `industry-read-forward.service` | The way from the workshop's container to the factories' read ports over HTTPS: it listens on the bridge at port 8483, for that container alone, and passes each connection on, unopened, to the factory that its TLS hello names. Its list is `/var/lib/industry-read/factories`. `industry workshop create` writes it, and it starts with the first `industry read on`. It has a user of its own and no rights |
+| `industry-read-pass.timer` | `industry read pass` every hour, as root: compares each factory that is read over HTTPS with its record, renews its certificate and its readers' keys when they are due, and writes that list. Every host has it, and it starts with the first `industry read on`. A pass that found something wrong ends with 1, and `industry doctor` says it with the next step |
 
 `sudo industry init --units-only` writes the units from this program and
 the current settings, and has systemd read them when one changed, or when a run
