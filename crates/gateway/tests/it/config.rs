@@ -301,7 +301,7 @@ fn the_rest_of_the_file() {
 
 // --- From industry's settings -----------------------------------------------
 
-/// The example tree, loaded. It has no `[fleet]` or `[obeya]`,
+/// The example tree, loaded. It has no `[obeya]`,
 /// fields only the loader sets, and stops here if it gains one; a test sets
 /// the public fields it needs.
 fn loaded() -> settings::Settings {
@@ -313,7 +313,6 @@ fn loaded() -> settings::Settings {
     let s = settings::load(&dir).unwrap();
     testing::keep(dir);
     assert!(!s.obeya_on());
-    assert!(settings::view::Fleet::of(&s).is_err());
     s
 }
 

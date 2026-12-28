@@ -2716,7 +2716,7 @@ fn a_failed_check_puts_the_repositories_skills_of_before_back() {
 
 /// A release that carries a program this upgrade's lists do not name, as
 /// v0.19.0 carried industry-patrol for a host on v0.18.1 (#753), beside the
-/// laptop's, which a host never puts in place.
+/// laptop's of a release before 2.4, which a host never puts in place.
 fn with_a_later_program(l: &Layout) {
     let (_, _, new) = paths(l);
     make_owned(l, Path::new(&new));
@@ -2793,7 +2793,8 @@ fn a_later_program_the_host_has_is_kept_and_put_back() {
 
 /// The stub of a program that is gone is not put in place by this
 /// program's own upgrade. On the way back to an older release the name is
-/// put in place, since 2.0 carries the program itself.
+/// put in place, since 2.0 carries the program itself. The laptop's program
+/// of an older release is put in place neither way.
 #[test]
 fn a_program_that_is_gone_is_put_in_place_only_on_the_way_back() {
     for (tag, force, put) in [("v9.0.0", false, false), ("v1.0.0", true, true)] {
@@ -2808,6 +2809,52 @@ fn a_program_that_is_gone_is_put_in_place_only_on_the_way_back() {
         let ran = |p: &str| h.ran(&format!("install -m 0755 {new}/{p} {bin}/{p}"));
         assert_eq!(ran("industry-wizard"), put, "{tag}");
         assert!(!ran("industry-fleet"), "{tag}");
+    }
+}
+
+/// A host of 2.3 with an `industry-fleet` that a person put there, a
+/// `[fleet]` in its settings, and the program's folder with a plan and a
+/// lock that a process holds. The upgrade ends, and so does the way back to
+/// 2.3, whose release carries the program. The program, the folder and the
+/// settings are as they were each time, the units step of this release's
+/// program included.
+#[test]
+fn an_upgrade_and_the_way_back_leave_what_industry_fleet_had() {
+    for (current, tag, force) in [("2.3.0", "v9.0.0", false), ("2.4.0", "v2.3.0", true)] {
+        let (_r, l, h) = host();
+        released(&h, tag);
+        let new = programs_folder(&l, tag);
+        make_owned(&l, Path::new(&new));
+        if force {
+            std::fs::write(format!("{new}/industry-fleet"), "of the release").unwrap();
+        }
+        std::fs::create_dir_all(l.bin()).unwrap();
+        std::fs::write(l.bin().join("industry-fleet"), "a person's").unwrap();
+        let toml = l.settings().join("industry.toml");
+        let mut text = std::fs::read_to_string(&toml).unwrap();
+        text.push_str("\n[fleet.acme]\nfactories = [\"acme-web\"]\ntag = \"v0.10.2\"\n");
+        std::fs::write(&toml, &text).unwrap();
+        let state = l.state("fleet");
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::write(state.join("plan.json"), "a plan").unwrap();
+        std::fs::write(state.join("fleet.lock"), "a run that has not ended").unwrap();
+        let held = std::fs::File::open(state.join("fleet.lock")).unwrap();
+        held.lock().unwrap();
+        let was = all_of(&state);
+
+        run(&h, &l, current, Some(tag), force, signed, &mut quiet())
+            .unwrap_or_else(|e| panic!("{tag}: {e}"));
+        // The host's own folder may have the word in its path.
+        let root = l.root.display().to_string();
+        for c in h.calls.borrow().iter() {
+            assert!(!c.replace(&root, "").contains("fleet"), "{tag}: {c}");
+        }
+        let listed = industry_host::host_programs().unwrap();
+        industry_host::init::take_away_left_behind(&l, &listed, &mut quiet());
+        let program = std::fs::read_to_string(l.bin().join("industry-fleet")).unwrap();
+        assert_eq!(program, "a person's", "{tag}");
+        assert_eq!(all_of(&state), was, "{tag}");
+        assert_eq!(std::fs::read_to_string(&toml).unwrap(), text, "{tag}");
     }
 }
 

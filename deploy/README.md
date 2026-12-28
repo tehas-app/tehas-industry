@@ -435,7 +435,7 @@ does not write it; a full `init` does, and puts it back if it is missing.
 | `/var/lib/industry-gate` | The home of `industry-gate`, the workshop's gate user, with only the gate's key in `.ssh/`; root's |
 | `/etc/sudoers.d/industry-gate` | Lets `industry-gate` run the gate as `industry`, and nothing else |
 | `/var/lib/industry/state/{loop,millwright,gateway}` | The loop's lock and snapshot, millwright's lock, the gateway's records, `live.json` (requests in flight and the tokens of the last 300 seconds, rewritten every second) and `usage.db`, the long-term token totals built from the records |
-| `/var/lib/industry/state/fleet` | `industry-fleet`'s rollout lock, `fleet.lock`, held by the one rollout unit running, the plan file a person is asked about, and `plan.void`, the plan an unlock voided. `industry fleet unlock|status` reads and writes here, as industry, and nowhere else |
+| `/var/lib/industry/state/fleet` | Only on a host that ran 2.3 or before: the folder of `industry-fleet`, which 2.4 does not have. Nothing reads it and no upgrade changes it. Delete it by hand once the host does not go back to 2.3 |
 | The `[archive] dir` of `industry.toml` | Where `industry factory archive` copies a factory's history: `history/<project>/cycles`, with `history/<project>/cursor`, `history/<project>/store` and `history/<project>/archive.lock` beside it, and an earlier store's in `history/<project>.until-<cursor>`. Nothing prunes it: it grows with the factories |
 | `/etc/credstore.encrypted/` | The secrets, encrypted with `systemd-creds` |
 | `/etc/industry/init.toml` | The answers `init` was given; no secret is in it |
@@ -2210,8 +2210,8 @@ that refuses the current settings, keeps the programs and the workshop's skills
 as `.prev`, puts the release's in place, writes the units, restarts them and
 checks them, and puts `.prev` back when the check fails. The release's
 programs are the ones this program knows and every other `industry-*` program
-the release carries (not `industry-fleet`, the laptop's, nor the stub
-`industry-wizard`), so a program a release adds is put in place by the first upgrade to it. A program or the
+the release carries (not `industry-fleet`, a laptop's program that releases
+before 2.4 carry, nor the stub `industry-wizard`), so a program a release adds is put in place by the first upgrade to it. A program or the
 skills the host did not have before are taken away again. On the way back to an
 older release, a program that release does not have is left out, and taken off
 the host once the check has passed. It moves to no

@@ -1,0 +1,14 @@
+# The public names that stand without effect: one line of a released list
+# (api/surface-2.3.txt) per name, then a tab, and what it did, since when it
+# does nothing and when it goes. A public name is not removed within 2.x: when
+# the code that made it goes, its line comes here and stays until 3.0 takes the
+# name out. `cargo xtask surface` adds these names to the list it writes, and
+# crates/xtask/tests/it/surface.rs holds each line to a released list.
+# A line here is not reworded within 2.x.
+command industry fleet	it was the host's side of industry-fleet; from 2.4 its known forms do nothing, say so in one line and end with 0: industry upgrade moves the host and industry factory upgrade a factory; the name goes in 3.0
+command industry fleet status	it said what held an industry's rollout; from 2.4 it does nothing, says so and ends with 0; the name goes in 3.0
+command industry fleet unlock	it voided a rollout's ticket; from 2.4 it does nothing, says so and ends with 0; the name goes in 3.0
+flag industry fleet unlock --force	it also cleared the lock a run had left; from 2.4 it is read with the command and does nothing; the name goes in 3.0
+section industry.toml [fleet.<industry>]	it named an industry with its factories and a tag, and in 2.3 the check of the settings alone read it; from 2.4 it loads with any value, a load names [fleet] once, and nothing reads it; the name goes in 3.0
+setting industry.toml [fleet.<industry>] factories	it named the factories of that industry, for the check of the settings alone; from 2.4 it is ignored with its table; the name goes in 3.0
+setting industry.toml [fleet.<industry>] tag	it named a release for that industry, for the check of the settings alone; from 2.4 it is ignored with its table; the name goes in 3.0

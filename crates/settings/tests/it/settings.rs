@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use decision::Priority;
 use settings::view::annex;
-use settings::view::{Fleet, Memory, Obeya, ObeyaSection, Sandbox, Workshop, model_key_env};
+use settings::view::{Memory, Obeya, ObeyaSection, Sandbox, Workshop, model_key_env};
 use settings::{
     Backend, FactoryMachine, Instance, Settings, Source, env_value, instance_in_env, is_name, load,
 };
@@ -4703,6 +4703,36 @@ fn a_2_2_remanufacture_loads_ignored_with_a_note_whatever_it_holds() {
     }
 }
 
+// --- 2.3's fleet, which 2.4 ignores --------------------------------------------
+
+/// A host of 2.3 or before keeps its settings repository as it was: a
+/// `[fleet]` loads with one note, whatever it holds. A table 2.3 refused is
+/// no error any more, since nothing of it is read. Deprecated: this
+/// tolerance is for removal in v3.0, when the key is refused as unknown.
+#[test]
+fn a_2_3_fleet_loads_ignored_with_a_note_whatever_it_holds() {
+    let note = "industry.toml: [fleet] is ignored, since 2.4 has no industry-fleet; take it out \
+                of the settings repository once no host that shares it runs industry 2.3.x";
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    let without = repo.load().unwrap();
+    for held in [
+        "[fleet.acme]\nfactories = [\"acme-web\"]\ntag = \"v0.10.2\"\n",
+        "[fleet.acme]\nfactories = [\"no-such-factory\"]\n",
+        "[fleet.Acme]\ntag = \"latest\"\n",
+        "[fleet.acme]\nfactories = 3\ntag = []\n",
+        "[fleet.acme]\nfactories = [\"acme-web\"]\n[fleet.beta]\ntag = \"v0.10.2\"\n",
+        "[fleet]\nkeep = 30\n",
+        "[fleet]\n",
+    ] {
+        repo.write("industry.toml", &format!("{INDUSTRY}\n{held}"));
+        let mut s = repo.load().unwrap_or_else(|p| panic!("{held:?}: {p:#?}"));
+        assert_eq!(s.notes, [note], "{held:?}");
+        s.notes.clear();
+        assert_eq!(s, without, "{held:?}: nothing of it is read");
+    }
+}
+
 #[test]
 fn the_front_reads_its_settings_beside_a_1_0_concierge() {
     let repo = front_repo();
@@ -6835,176 +6865,6 @@ fn the_hop_by_hop_headers_are_these_nine() {
             "transfer-encoding",
             "upgrade",
         ]
-    );
-}
-
-// --- The industries industry-fleet drives -----------------------------------
-
-const FLEET: &str = "\n[fleet]\n[fleet.acme]\nfactories = [\"acme-web\"]\ntag = \"v0.10.2\"\n";
-
-/// A repository with one factory and `fleet` appended to its industry.toml.
-fn fleet_repo(fleet: &str) -> Repo {
-    let repo = Repo::new();
-    repo.factory("acme-web");
-    repo.write("industry.toml", &format!("{INDUSTRY}{fleet}"));
-    repo
-}
-
-/// A file without `[fleet]` loads, and gives no fleet.
-#[test]
-fn fleet_is_optional() {
-    let s = fleet_repo("").load().unwrap();
-    let why = "industry.toml: no [fleet]; name the industries industry-fleet drives";
-    assert_eq!(Fleet::of(&s), Err(why.to_owned()));
-}
-
-#[test]
-fn a_fleet_loads() {
-    let fleet = Fleet::of(&fleet_repo(FLEET).load().unwrap()).unwrap();
-    assert_eq!(
-        fleet.industries,
-        std::collections::BTreeMap::from([(
-            "acme".to_owned(),
-            settings::view::Industry {
-                factories: vec!["acme-web".to_owned()],
-                tag: Some("v0.10.2".to_owned()),
-            }
-        )])
-    );
-    // The tag each factory is set to, and the backend's user.
-    assert_eq!(
-        fleet.planned,
-        std::collections::BTreeMap::from([("acme-web".to_owned(), "v0.8.0".to_owned())])
-    );
-    assert_eq!(fleet.user, "tehas");
-}
-
-/// `tag` is optional: without it the industry loads with none.
-#[test]
-fn a_fleet_tag_is_optional() {
-    let repo = fleet_repo("\n[fleet.acme]\nfactories = [\"acme-web\"]\n");
-    let fleet = Fleet::of(&repo.load().unwrap()).unwrap();
-    assert_eq!(fleet.industries["acme"].tag, None);
-}
-
-/// Each case is refused with exactly one problem, which says `says`.
-#[test]
-fn fleet_refuses() {
-    let two =
-        "\n[fleet.acme]\nfactories = [\"acme-web\"]\n[fleet.other]\nfactories = [\"acme-web\"]\n";
-    for (fleet, says) in [
-        (
-            "\n[fleet]\n",
-            "industry.toml: fleet industries is empty; name the industries industry-fleet drives",
-        ),
-        (
-            "\n[fleet.acme]\nfactories = [\"acme-site\"]\n",
-            "industry.toml: fleet factory \"acme-site\" is not in factories/",
-        ),
-        (
-            two,
-            "industry.toml: fleet factory \"acme-web\" is named twice, under \"acme\" and \"other\"",
-        ),
-        (
-            "\n[fleet.acme]\nfactories = [\"acme-web\", \"acme-web\"]\n",
-            "industry.toml: fleet factory \"acme-web\" is named twice under \"acme\"",
-        ),
-        (
-            "\n[fleet.Acme]\nfactories = [\"acme-web\"]\n",
-            "industry.toml: fleet industry \"Acme\" is not a name (lowercase letters, digits and -)",
-        ),
-        (
-            "\n[fleet.acme]\nfactories = [\"Acme_Web\"]\n",
-            "industry.toml: fleet factory \"Acme_Web\" is not a name (lowercase letters, digits and -)",
-        ),
-        (
-            "\n[fleet.acme]\nfactories = [\"acme-web\"]\ntag = \"latest\"\n",
-            "industry.toml: fleet industry \"acme\" tag \"latest\" is not a release tag (vX.Y.Z)",
-        ),
-        (
-            "\n[fleet.acme]\ntag = \"v0.10.2\"\n",
-            "industry.toml: fleet industry \"acme\" needs factories",
-        ),
-        (
-            "\n[fleet.acme]\nfactories = []\n",
-            "industry.toml: fleet industry \"acme\" factories is empty",
-        ),
-        // deny_unknown_fields, asserted for this section's tables.
-        (
-            "\n[fleet.acme]\nfactories = [\"acme-web\"]\nhost = \"x\"\n",
-            "unknown field `host`",
-        ),
-        // A key directly under [fleet] is not an industry's table.
-        ("\n[fleet]\nkeep = 30\n", "invalid type"),
-    ] {
-        let problems = fleet_repo(fleet).load().unwrap_err();
-        assert_eq!(problems.len(), 1, "{fleet:?}: {problems:#?}");
-        assert!(problems[0].contains(says), "{says:?} not in {problems:#?}");
-    }
-}
-
-/// A section wrong in several ways lists every problem in one load, and no
-/// other section's.
-#[test]
-fn fleet_problems_are_all_listed() {
-    let fleet = "\n[fleet.Acme]\nfactories = [\"acme-site\"]\ntag = \"latest\"\n";
-    let problems = fleet_repo(fleet).load().unwrap_err();
-    for says in [
-        "fleet industry \"Acme\" is not a name",
-        "fleet factory \"acme-site\" is not in factories/",
-        "fleet industry \"Acme\" tag \"latest\" is not a release tag",
-    ] {
-        assert!(
-            problems.iter().any(|p| p.contains(says)),
-            "{says:?} not in {problems:#?}"
-        );
-    }
-    assert_eq!(problems.len(), 3, "{problems:#?}");
-}
-
-/// Over a baseline repository, a bad `[fleet]` adds its own one problem and
-/// no other.
-#[test]
-fn a_fleet_problem_adds_one_over_a_baseline() {
-    let repo = millwright_repo();
-    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
-    repo.write(
-        "industry.toml",
-        &format!("{text}\n[fleet.acme]\nfactories = [\"acme-site\"]\n"),
-    );
-    let problems = repo.load().unwrap_err();
-    let clean = millwright_repo();
-    let clean_problems = clean.load().err().unwrap_or_default();
-    assert_eq!(
-        problems.len(),
-        clean_problems.len() + 1,
-        "the fleet's own problem, and no other: {problems:#?}"
-    );
-}
-
-/// The commented `[fleet]` of `example/industry.toml` loads once uncommented.
-#[test]
-fn the_examples_commented_fleet_loads() {
-    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example");
-    let read = |f: &str| std::fs::read_to_string(example.join(f)).unwrap();
-    let text = example_with_section(&example_with_servers(&read("industry.toml")), "[fleet]");
-    let repo = Repo::new();
-    repo.write("industry.toml", &text);
-    repo.write("models.json", &read("models.json"));
-    repo.write(
-        "factories/acme-web/factory.toml",
-        &read("factories/acme-web/factory.toml"),
-    );
-    repo.write(
-        "factories/acme-web/instance.env",
-        &read("factories/acme-web/instance.env"),
-    );
-    testing::give_example_listener_cert(repo.path(), settings::adapter_cert_set);
-    let fleet = Fleet::of(&repo.load().unwrap()).unwrap();
-    assert_eq!(fleet.industries["acme"].factories, ["acme-web"]);
-    assert_eq!(
-        fleet.industries["acme"].tag.as_deref(),
-        Some("v2.0.0-alpha.1")
     );
 }
 

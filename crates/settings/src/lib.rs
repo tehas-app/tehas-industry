@@ -663,9 +663,6 @@ pub struct Settings {
     pub archive: Option<view::ArchiveSection>,
     /// Where the analytics copies go, when industry sets one.
     pub warehouse: Option<view::Warehouse>,
-    /// `[fleet]`'s industries by name, when set. [`view::Fleet`] is the only
-    /// way in.
-    pub(crate) fleet: Option<BTreeMap<String, view::Industry>>,
     /// The repositories whose skills industry installs beside its release's,
     /// in the order `[[skills]]` names them.
     pub skills: Vec<SkillRepo>,
@@ -2341,6 +2338,11 @@ const IGNORED_TAIL_2_0: &str =
 const IGNORED_TAIL_2_2: &str =
     "take it out of the settings repository once no host that shares it runs industry 2.2.x";
 
+/// The end of the note of each key 2.4 removed: a 2.3.x host that shares
+/// the settings repository may still read the key.
+const IGNORED_TAIL_2_3: &str =
+    "take it out of the settings repository once no host that shares it runs industry 2.3.x";
+
 /// Why the ticket wizard's keys are ignored (#2745). Deprecated: this
 /// upgrade tolerance for the 2.0 wizard's settings is for removal in v3.0,
 /// when the keys are refused as unknown.
@@ -2392,7 +2394,7 @@ fn ignored_notes(file: &str, text: &str, tables: &IgnoredIn) -> Vec<String> {
 }
 
 /// `IndustryFile`'s ignored keys.
-const INDUSTRY_FILE_GONE: [Ignored; 6] = [
+const INDUSTRY_FILE_GONE: [Ignored; 7] = [
     ("[concierge]", "2.0 has no concierge", IGNORED_TAIL),
     (
         "[mcp]",
@@ -2404,6 +2406,7 @@ const INDUSTRY_FILE_GONE: [Ignored; 6] = [
     ("[engineer]", "2.0 scores no cycles", IGNORED_TAIL),
     ("[patrol]", PATROL_WHY, IGNORED_TAIL),
     ("[wizard]", WIZARD_WHY, IGNORED_TAIL_2_0),
+    ("[fleet]", "2.4 has no industry-fleet", IGNORED_TAIL_2_3),
 ];
 
 /// Why `[patrol]` is ignored, in industry.toml and in a factory.toml.
@@ -2447,7 +2450,6 @@ struct IndustryFile {
     disk: Option<DiskFile>,
     warehouse: Option<WarehouseFile>,
     sandbox: Option<SandboxFile>,
-    fleet: Option<FleetFile>,
     alerts: Option<AlertsFile>,
     models: Option<BTreeMap<String, String>>,
     #[serde(rename = "skills", default)]
@@ -2456,6 +2458,12 @@ struct IndustryFile {
     /// checks them.
     #[serde(rename = "plugin", default)]
     plugins: Vec<PluginFile>,
+    /// The industries 2.3's industry-fleet drove from a laptop, one table
+    /// each. Deprecated: ignored through 2.x (`api/frozen-2.x.txt`), for
+    /// removal in v3.0.
+    #[serde(rename = "fleet")]
+    #[expect(dead_code, reason = "an ignored key: serde takes it, nothing reads it")]
+    gone_fleet: Gone,
     /// Industry's own MCP server's table (#1605).
     #[serde(rename = "mcp")]
     #[expect(dead_code, reason = "an ignored key: serde takes it, nothing reads it")]
@@ -2497,23 +2505,6 @@ struct SkillsFile {
     #[serde(rename = "ref")]
     git_ref: String,
     path: Option<String>,
-}
-
-/// `[fleet]` as written: one table per industry, so any other key directly
-/// under `[fleet]` fails to parse as one. [`fleet`] refuses the rest.
-#[derive(Deserialize)]
-#[serde(transparent)]
-struct FleetFile {
-    industries: BTreeMap<String, FleetIndustryFile>,
-}
-
-/// `[fleet.<industry>]` as written. Each key is optional so the table can say
-/// what it is malformed about; [`fleet`] is what refuses one that is.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct FleetIndustryFile {
-    factories: Option<Vec<String>>,
-    tag: Option<String>,
 }
 
 /// `[archive]` as written: only `dir`, whose absoluteness [`load`] checks.
@@ -4740,9 +4731,6 @@ pub fn load_each(root: &Path) -> Result<Settings, Problems> {
     let warehouse = file
         .warehouse
         .and_then(|w| warehouse(w, archive.is_some(), &mut problems));
-    let fleet = file
-        .fleet
-        .and_then(|f| fleet(f, &factories, &refused, &mut problems));
 
     if let Some(g) = &gateway {
         let obeya_model = format!("annex {:?} model", view::annex::NAME);
@@ -4799,7 +4787,6 @@ pub fn load_each(root: &Path) -> Result<Settings, Problems> {
             registry,
             archive,
             warehouse,
-            fleet,
             developers,
             skills,
             plugins: file
@@ -7010,90 +6997,6 @@ fn warehouse(
     (problems.len() == start).then(|| view::Warehouse {
         url: url.to_owned(),
     })
-}
-
-/// `[fleet]`: see [`view::Fleet`]. Every problem of the section is listed, and the
-/// section gives nothing back when it has one (AGENTS.md rule 2).
-fn fleet(
-    f: FleetFile,
-    factories: &BTreeMap<String, Factory>,
-    refused: &Refused,
-    problems: &mut Vec<String>,
-) -> Option<BTreeMap<String, view::Industry>> {
-    let start = problems.len();
-    if f.industries.is_empty() {
-        problems.push(
-            "industry.toml: fleet industries is empty; name the industries industry-fleet drives"
-                .to_owned(),
-        );
-    }
-    // Which industry each factory was first named under.
-    let mut under: BTreeMap<&str, &str> = BTreeMap::new();
-    for (industry, i) in &f.industries {
-        if !is_name(industry) {
-            problems.push(format!(
-                "industry.toml: fleet industry {industry:?} is not a name (lowercase letters, digits and -)"
-            ));
-        }
-        match &i.factories {
-            None => problems.push(format!(
-                "industry.toml: fleet industry {industry:?} needs factories: the factories industry-fleet drives there"
-            )),
-            Some(list) if list.is_empty() => problems.push(format!(
-                "industry.toml: fleet industry {industry:?} factories is empty; name the factories industry-fleet drives there"
-            )),
-            Some(list) => {
-                for name in list {
-                    if !is_name(name) {
-                        problems.push(format!(
-                            "industry.toml: fleet factory {name:?} is not a name (lowercase letters, digits and -)"
-                        ));
-                        continue;
-                    }
-                    if let Some(first) = under.get(name.as_str()) {
-                        problems.push(if first == industry {
-                            format!(
-                                "industry.toml: fleet factory {name:?} is named twice under {industry:?}"
-                            )
-                        } else {
-                            format!(
-                                "industry.toml: fleet factory {name:?} is named twice, under {first:?} and {industry:?}"
-                            )
-                        });
-                        continue;
-                    }
-                    under.insert(name, industry);
-                    if !factories.contains_key(name) && !refused.contains_key(name) {
-                        problems.push(format!(
-                            "industry.toml: fleet factory {name:?} is not in factories/"
-                        ));
-                    }
-                }
-            }
-        }
-        if let Some(tag) = &i.tag
-            && !is_tag(tag)
-        {
-            problems.push(format!(
-                "industry.toml: fleet industry {industry:?} tag {tag:?} is not a release tag (vX.Y.Z)"
-            ));
-        }
-    }
-    if problems.len() != start {
-        return None;
-    }
-    let industries = f
-        .industries
-        .into_iter()
-        .map(|(name, i)| {
-            let industry = view::Industry {
-                factories: i.factories.unwrap_or_default(),
-                tag: i.tag,
-            };
-            (name, industry)
-        })
-        .collect();
-    Some(industries)
 }
 
 /// The host of an origin, see [`is_origin`]: without its scheme and port.
