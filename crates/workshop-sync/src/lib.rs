@@ -41,8 +41,8 @@ pub use board::{
 pub use factory_reads::{FactoryReads, Said, Unread};
 pub use failure::{Failure, FailureKind, ReadError};
 pub use fields::{
-    Org, Report, Write, cost, cycle_line, held_back, keep, kind_name, named, now, org, place, plan,
-    seen,
+    Org, Report, Stopped, Write, cost, cycle_line, held_back, keep, kind_name, named, now, org,
+    place, plan, seen,
 };
 pub use flow::{
     ANSWER_MAX, BODY_MAX, CUT, Event, answer, epoch, factory_events, merge, press_events,

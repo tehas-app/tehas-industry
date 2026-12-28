@@ -543,6 +543,23 @@ pub struct Step {
     pub close: Option<Reason>,
 }
 
+impl Step {
+    /// A close and what comes after it: the comment and the close first, and then
+    /// the labels it takes off, in a step of their own. The adapter takes a bounded
+    /// number of writes in one step and does nothing of one that has more. In this
+    /// order a step that fails leaves no open ticket without its labels.
+    pub fn close_first(mut self) -> (Step, Step) {
+        let after = Step {
+            add: Vec::new(),
+            remove: std::mem::take(&mut self.remove),
+            comment: String::new(),
+            markers: Vec::new(),
+            close: None,
+        };
+        (self, after)
+    }
+}
+
 /// The marks only the factory writes. One of them read on sync moves the
 /// state and is never written back by industry.
 pub const FACTORY_MARKS: [Mark; 7] = [

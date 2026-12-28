@@ -30,7 +30,7 @@ use crate::control::{
     Answer, LIMIT_FOR, PERIOD, ReadFrom, Sent, Stands, limit_known, limit_to_send, observe, stands,
     theirs,
 };
-use decision::{Allowance, Seconds, State, Theirs, Why};
+use decision::{Allowance, DiskHold, Seconds, State, Theirs, Why};
 use factory_api::{Limit, RefreshAsk, Status};
 use futures_util::FutureExt as _;
 use futures_util::future::join_all;
@@ -388,6 +388,15 @@ impl Upgrading {
             ),
         }
     }
+}
+
+/// Which hold of the disk guard `d` is, none where it holds nothing.
+fn disk_hold(d: &Hold) -> Option<DiskHold> {
+    d.holding.then_some(match &d.fs {
+        _ if d.stale => DiskHold::Silent,
+        Some(_) => DiskHold::Full,
+        None => DiskHold::Unread,
+    })
 }
 
 /// Run one turn at `now`. Returns the lines to log. `state` is the loop's
@@ -752,18 +761,21 @@ pub async fn tick<B: Backend + Sync>(
     // While its hold is on, or cannot be shown off, every factory gets a
     // limit of 0: no new cycle starts, and what runs keeps running.
     let disk = state.map(|st| st.disk);
+    let disk_held = disk.as_ref().and_then(disk_hold);
     if let Some(d) = &disk {
-        let was = memory.disk.as_ref().map(|d| d.holding);
-        match (was, d.holding) {
-            (Some(true), true) | (None | Some(false), false) => {}
-            (_, true) => log.push(format!(
+        match (memory.disk.as_ref().and_then(disk_hold), disk_held) {
+            (None, Some(_)) => log.push(format!(
                 "disk: hold on, every factory gets a limit of 0: {}",
                 d.why
             )),
-            (Some(true), false) => log.push(format!("disk: hold lifted: {}", d.why)),
+            (Some(_), None) => log.push(format!("disk: hold lifted: {}", d.why)),
+            // By the reason alone: its words have an age that grows each turn.
+            (Some(was), Some(is)) if was != is => {
+                log.push(format!("disk: hold goes on for another reason: {}", d.why));
+            }
+            _ => {}
         }
     }
-    let disk_held = disk.as_ref().is_some_and(|d| d.holding);
     memory.disk = disk;
 
     // Decide each pool.
@@ -1716,7 +1728,10 @@ fn refresh_line(a: &RefreshAnswer) -> String {
     let pr = a.ask.pr;
     match &a.result {
         RefreshAsk::Written => format!("asked for the refresh of #{pr} at {at}"),
-        RefreshAsk::Declined(why) => format!("refresh of #{pr} at {at} declined: {why}"),
+        RefreshAsk::Declined(why) => {
+            let why = bounded::quoted(why);
+            format!("refresh of #{pr} at {at} declined: {why}")
+        }
         RefreshAsk::Retry => format!("refresh ask of #{pr} at {at} failed: {}", a.said),
         RefreshAsk::Broken(_) => format!("refresh ask of #{pr} at {at} broken: {}", a.said),
         _ => format!(
@@ -1772,12 +1787,11 @@ fn usable_versions(v: &factory_api::Versions) -> factory_api::Versions {
     v
 }
 
-/// Whether `tag` is fit to keep: one line, no longer than `REPORTED_MAX`
-/// characters, and with no character `wire::view_list::hides` refuses (a
-/// control or format character, a line or paragraph separator). Holding
-/// none is what makes it one line that shows what it holds.
+/// Whether `tag` is fit to keep: one word ([`bounded::word`]), no longer than
+/// `REPORTED_MAX` characters. Lines and pages name it as it is, so it can hold
+/// no sentence and no character that hides.
 fn usable_tag(tag: &str) -> bool {
-    tag.chars().count() <= REPORTED_MAX && !wire::view_list::hides(tag)
+    tag.chars().count() <= REPORTED_MAX && bounded::word(tag) == tag
 }
 
 /// Run `tehas api --json` and say what the factory reports it runs.

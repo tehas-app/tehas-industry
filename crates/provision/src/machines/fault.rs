@@ -101,7 +101,7 @@ pub const SAID_MAX: usize = 256;
 
 fn one_line(text: &str) -> String {
     let line = text.lines().next().unwrap_or("");
-    line.chars().take(SAID_MAX).collect()
+    bounded::cut(line, SAID_MAX)
 }
 
 impl Said {

@@ -1287,6 +1287,18 @@ impl Store {
             .map_err(sqlerr)
     }
 
+    /// Drops a cut press on `issue` that names the login of `who` alone. The
+    /// one of their account stays.
+    pub fn clear_login_cut(&self, factory: &str, issue: u64, who: Whose<'_>) -> Result<(), String> {
+        self.db()
+            .execute(
+                "DELETE FROM cut_presses WHERE factory = ?1 AND issue = ?2 AND login = ?3",
+                params![factory, issue_key(issue)?, who.kept_as().1],
+            )
+            .map(|_| ())
+            .map_err(sqlerr)
+    }
+
     /// Drops `who`'s cut presses on `issue` that are too old to finish at
     /// `now` (`ticket_chat::Cut::stale`), and never one kept since.
     pub fn clear_stale_cuts(

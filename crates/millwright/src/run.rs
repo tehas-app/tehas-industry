@@ -506,6 +506,8 @@ pub async fn run(
                     && x.starts == before.starts
                     && x.answer == before.answer
                     && x.approved_by == before.approved_by
+                    // The script's own question is asked whatever is allowed.
+                    && (d.asked.is_some() || x.actions.contains(&d.action))
             }
             Read::Skip(_) => false,
         };

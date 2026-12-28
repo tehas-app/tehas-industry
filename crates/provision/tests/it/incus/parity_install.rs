@@ -129,7 +129,16 @@ fn each_fails_in_its_words(steps: &[Step], base: impl Fn() -> Rec, fails: &[(&st
     for (line, what) in fails {
         let failed = base().with(line, 1, "", BOOM);
         let (done, _) = run_saying(&failed, steps);
-        assert_eq!(done.unwrap_err(), format!("{what}: exit 1: {BOOM}"));
+        // A push is a command on the host.
+        let who = if what.starts_with("push ") {
+            "it"
+        } else {
+            "the machine"
+        };
+        assert_eq!(
+            done.unwrap_err(),
+            format!("{what}: exit 1: {who} said \"{BOOM}\"")
+        );
         let asked = failed.take();
         assert!(
             asked.last().unwrap().1.starts_with(line),
@@ -691,7 +700,7 @@ fn the_install_from_a_release_asks_and_says_as_at_c22f742a() {
     let (done, _) = run_saying(&refused, &all);
     assert_eq!(
         done.unwrap_err(),
-        "tehas setup: exit 78: TEHAS_REPO: refused"
+        "tehas setup: exit 78: the machine said \"TEHAS_REPO: refused\""
     );
 }
 
@@ -865,7 +874,7 @@ fn keep_restore_and_forget_ask_and_say_as_at_c22f742a() {
     };
     let rm = format!(
         "rm -rf -- {CONFIG}/instance {CONFIG}/env {CONFIG}/instance-dir \
-         {CONFIG}/github-app.pem {CONFIG}/github-app.pem.setup \
+         {CONFIG}/github-app.pem {CONFIG}/adapter-app.pem {CONFIG}/github-app.pem.setup \
          {CONFIG}/.github-app.pem.new {CONFIG}/.github-app.pem.setup.new \
          {CONFIG}/.env.new {CONFIG}/.instance-dir.new"
     );
@@ -960,7 +969,7 @@ fn the_previous_files_are_listed_as_at_c22f742a() {
     let failed = Rec::default().with(&find, 1, "", BOOM);
     assert_eq!(
         create::previous(&failed, &m(), IDS).unwrap_err(),
-        format!("list the factory's files: exit 1: {BOOM}")
+        format!("list the factory's files: exit 1: the machine said \"{BOOM}\"")
     );
     let broken = Rec::default().failing(&find, io::ErrorKind::BrokenPipe, "incus: broken");
     assert_eq!(
@@ -993,7 +1002,7 @@ fn the_instance_home_is_asked_for_removed_and_listed() {
     let odd = Rec::default().with(&ask, 2, "", BOOM);
     assert_eq!(
         create::home_there(&odd, &m()).unwrap_err(),
-        format!("ask whether ~/.config/tehas is there: exit 2: {BOOM}")
+        format!("ask whether ~/.config/tehas is there: exit 2: the machine said \"{BOOM}\"")
     );
 
     assert!(
@@ -1034,7 +1043,7 @@ fn the_instance_home_is_asked_for_removed_and_listed() {
     let failed = Rec::default().with(&list, 1, "", BOOM);
     assert_eq!(
         create::home_gone(&failed, &m(), IDS).unwrap_err(),
-        format!("list ~/.config after the removal: exit 1: {BOOM}")
+        format!("list ~/.config after the removal: exit 1: the machine said \"{BOOM}\"")
     );
 }
 
@@ -1087,7 +1096,7 @@ fn the_settings_check_asks_and_says_as_at_c22f742a() {
     ]);
     assert_eq!(
         check(&refused).0.unwrap_err(),
-        "tehas v1.0.0 refuses: TEHAS_REPO: expected owner/name"
+        "tehas v1.0.0 refuses: TEHAS_REPO: \"expected owner/name\""
     );
     for (line, what) in [
         (rules.as_str(), "ask tehas for its settings rules"),
@@ -1096,7 +1105,7 @@ fn the_settings_check_asks_and_says_as_at_c22f742a() {
         let failed = fine().with(line, 1, "", BOOM);
         assert_eq!(
             check(&failed).0.unwrap_err(),
-            format!("{what}: exit 1: {BOOM}")
+            format!("{what}: exit 1: the machine said \"{BOOM}\"")
         );
         let broken = fine().failing(line, io::ErrorKind::BrokenPipe, "incus: broken");
         assert_eq!(
@@ -1138,7 +1147,7 @@ fn a_question_as_the_user_asks_and_fails_as_at_c22f742a() {
     let failed = Rec::default().with(&line, 3, "", BOOM);
     assert_eq!(
         create::ask_as_user(&failed, &m(), IDS, "/", "ask its uid", &["id", "-u"]).unwrap_err(),
-        format!("ask its uid: exit 3: {BOOM}")
+        format!("ask its uid: exit 3: the machine said \"{BOOM}\"")
     );
     let broken = Rec::default().failing(&line, io::ErrorKind::BrokenPipe, "incus: broken");
     assert_eq!(

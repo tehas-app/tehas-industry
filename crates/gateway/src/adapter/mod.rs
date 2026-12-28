@@ -1505,6 +1505,24 @@ fn adapter_reaches(reach: &Reach, ask: &ReachAsk<'_>) -> bool {
         })
 }
 
+/// Whether the request `ask` puts is a label row of the entry's reach on the
+/// repository of its certificate, the one whose path may hold an escaped
+/// slash (tehas-app/tehas-factory#5752). The reach says it, by the root alone.
+fn label_row(reach: &Reach, ask: &ReachAsk<'_>) -> bool {
+    let (Some(table), Some(origin)) = (reach.table.as_ref(), origin(reach, ask.host)) else {
+        return false;
+    };
+    let asked = Asked {
+        origin: origin.id.as_str(),
+        method: ask.method,
+        path: ask.path,
+        query: ask.query,
+    };
+    table
+        .filled(&ask.bound.repo, ask.class, &asked)
+        .contains(&ReachFit::Root)
+}
+
 /// Whether the request `ask` puts, with `headers`, reads a file that is
 /// public at the supplier: a `GET` with no query and no body, on an exact
 /// row the entry gives the factory's class, on an origin the entry gives no
@@ -1575,7 +1593,31 @@ fn answer<B>(
     raw_hash: bool,
     now: DateTime<Utc>,
 ) -> Answer {
-    let p = match gate::gate(req.method(), req.uri(), raw_hash, req.headers(), now) {
+    let label = |class: Class, host: &str, path: &str, query: Option<&str>| {
+        let class = match class {
+            Class::Adapter => ReachClass::Factory,
+            Class::Person => ReachClass::Person,
+            Class::None | Class::Open => return false,
+        };
+        let ask = ReachAsk {
+            bound,
+            port_method: None,
+            class,
+            method: req.method().as_str(),
+            host,
+            path,
+            query,
+        };
+        label_row(reach, &ask)
+    };
+    let p = match gate::gate(
+        req.method(),
+        req.uri(),
+        raw_hash,
+        req.headers(),
+        now,
+        &label,
+    ) {
         Ok(p) => p,
         Err(r) => {
             let failure = Failure {

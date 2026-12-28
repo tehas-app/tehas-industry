@@ -312,23 +312,23 @@ pub async fn keep_queue(app: Arc<impl Hub>, store: Arc<Store>, f: Arc<Watched>) 
                 let now = net::now();
                 if f.tickets == settings::Tickets::Managed && queue::may_write(fields_at, now) {
                     fields_at = Some(now);
-                    match fields::keep(&f.queue, &work, &f.repo, &view, &mut refused, now).await {
-                        Ok(report) => {
-                            // A link GitHub refused for good, or one that
-                            // would close a cycle, is said once, not on
-                            // every pass.
-                            for said in &report.refused {
-                                eprintln!("industry-workshop: {}: issue fields: {said}", f.name);
-                            }
-                            if let Some(said) = issue_fields.worked() {
-                                eprintln!("industry-workshop: {}: issue fields: {said}", f.name);
-                            }
-                        }
-                        Err(why) => {
-                            if let Some(said) = issue_fields.failed(&why) {
-                                eprintln!("industry-workshop: {}: issue fields: {said}", f.name);
-                            }
-                        }
+                    let did =
+                        fields::keep(&f.queue, &work, &f.repo, &view, &mut refused, now).await;
+                    let (lines, ended) = match did {
+                        Ok(report) => (report.refused, None),
+                        Err(stopped) => (stopped.refused, Some(stopped.why)),
+                    };
+                    // A write GitHub refused for good, or a link that would
+                    // close a cycle, is said once, not on every pass.
+                    for said in &lines {
+                        eprintln!("industry-workshop: {}: issue fields: {said}", f.name);
+                    }
+                    let said = match ended {
+                        None => issue_fields.worked().map(str::to_owned),
+                        Some(why) => issue_fields.failed(&why),
+                    };
+                    if let Some(said) = said {
+                        eprintln!("industry-workshop: {}: issue fields: {said}", f.name);
                     }
                 }
             }

@@ -1,7 +1,9 @@
 //! Every case of the spec's "The decision" and "How long a factory has been
 //! held" (docs/specs/2026-10-17-industry.md), and the week it describes.
 
-use decision::{Allowance, Factory, Pool, Priority, Report, Seconds, State, Theirs, Why, decide};
+use decision::{
+    Allowance, DiskHold, Factory, Pool, Priority, Report, Seconds, State, Theirs, Why, decide,
+};
 
 const DAY: Seconds = 86_400;
 const HOUR: Seconds = 3_600;
@@ -29,7 +31,7 @@ fn up(name: &str, priority: Priority, running: u32, waiting: u32) -> Factory {
             ..Report::default()
         }),
         budget_spent: false,
-        disk_held: false,
+        disk_held: None,
         wip: None,
         waiting_review: None,
         sandboxes: 0,
@@ -341,7 +343,7 @@ fn a_stale_factory_does_not_hold_the_pool() {
             running: 0,
             report: None,
             budget_spent: false,
-            disk_held: false,
+            disk_held: None,
             wip: None,
             waiting_review: None,
             sandboxes: 0,
@@ -509,7 +511,7 @@ fn the_clock_stops_while_down() {
         running: 0,
         report: None,
         budget_spent: false,
-        disk_held: false,
+        disk_held: None,
         wip: None,
         waiting_review: None,
         sandboxes: 0,
@@ -735,7 +737,7 @@ fn a_state_saved_before_the_stuck_clock_still_loads() {
 
 /// `f` under the disk guard's hold.
 fn disk_held(mut f: Factory) -> Factory {
-    f.disk_held = true;
+    f.disk_held = Some(DiskHold::Full);
     f
 }
 
@@ -751,8 +753,23 @@ fn a_disk_hold_gives_every_factory_a_limit_of_0() {
     let d = decide(&pool(8), &fs, &State::default(), T0);
     for name in ["busy", "idle", "spent"] {
         let a = get(&d, name);
-        assert_eq!(a.why, Why::DiskHeld, "{name}");
+        assert_eq!(a.why, Why::DiskHeld(DiskHold::Full), "{name}");
         assert_eq!((a.cycles, a.plan, a.slots), (0, false, 0), "{name}");
+    }
+}
+
+/// A guard that is silent holds as a full disk does, and is not told as one.
+#[test]
+fn a_disk_hold_says_which_it_is() {
+    for hold in [DiskHold::Full, DiskHold::Silent, DiskHold::Unread] {
+        let mut f = up("a", Normal, 1, 3);
+        f.disk_held = Some(hold);
+        let d = decide(&pool(4), &[f], &State::default(), T0);
+        let a = get(&d, "a");
+        assert_eq!((a.why, a.cycles), (Why::DiskHeld(hold), 0));
+        let full = a.why.reason().contains("over its hold line");
+        assert_eq!(full, hold == DiskHold::Full, "{hold:?}");
+        assert_eq!(a.why.word(), "held by the disk guard");
     }
 }
 
@@ -909,8 +926,8 @@ fn a_full_wip_runs_neither_the_held_nor_the_stuck_clock() {
 }
 
 /// Every `Why` has both its renderings: the few words `industry status`
-/// carries and the reason the factory shows. Each is its own, and every
-/// reason says it is industry's. The match names every variant, so a new
+/// carries and the reason the factory shows. Each reason is its own, and
+/// says it is industry's. The match names every variant, so a new
 /// one fails here until it is in the list.
 #[test]
 fn every_why_has_a_word_and_a_reason() {
@@ -926,13 +943,16 @@ fn every_why_has_a_word_and_a_reason() {
         Why::Priority => 7,
         Why::PoolFull => 8,
         Why::BudgetSpent => 9,
-        Why::DiskHeld => 10,
-        Why::NotOurs => 11,
+        Why::DiskHeld(DiskHold::Full) => 10,
+        Why::DiskHeld(DiskHold::Silent) => 11,
+        Why::DiskHeld(DiskHold::Unread) => 12,
+        Why::NotOurs => 13,
     };
     assert!(all.iter().enumerate().all(|(i, w)| place(*w) == i));
     let words: std::collections::BTreeSet<_> = all.iter().map(|w| w.word()).collect();
     let reasons: std::collections::BTreeSet<_> = all.iter().map(|w| w.reason()).collect();
-    assert_eq!((words.len(), reasons.len()), (all.len(), all.len()));
+    // The three holds of the disk guard share their word.
+    assert_eq!((words.len(), reasons.len()), (all.len() - 2, all.len()));
     for w in all {
         assert!(!w.word().is_empty(), "{w:?}");
         assert!(w.reason().starts_with("industry: "), "{w:?}");

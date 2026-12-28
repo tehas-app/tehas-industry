@@ -2100,7 +2100,9 @@ fn another_settings_exit_from_the_copy_fails_the_run() {
     );
     let e = run_archive(&f, d.path()).unwrap_err();
     assert!(
-        e.contains("copy the analytics: exit 78: tehas: TEHAS_REPO: not owner/name"),
+        e.contains(
+            "copy the analytics: exit 78: the machine said \"tehas: TEHAS_REPO: not owner/name\""
+        ),
         "{e}"
     );
     assert!(e.contains("analytics are off"), "{e}");
@@ -2136,7 +2138,10 @@ fn a_failed_analytics_export_fails_the_run_after_the_cursor_moves() {
     analytics_steps(&f, "/var/tmp/industry-archive.exp");
     f.containing("tehas analytics copy", out(1, "", "disk full"));
     let e = run_archive(&f, d.path()).unwrap_err();
-    assert!(e.contains("copy the analytics: exit 1: disk full"), "{e}");
+    assert!(
+        e.contains("copy the analytics: exit 1: the machine said \"disk full\""),
+        "{e}"
+    );
     assert!(
         !f.ran("analytics export"),
         "no old form is asked: {:?}",

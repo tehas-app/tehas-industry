@@ -33,6 +33,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
+use bounded::{outside_quotes, quoted, word};
+
 use crate::bounds::guest_limit;
 use crate::bounds::{
     AFTER_INTERRUPT, APT_BOUND, BOOTSTRAP_BOUND, INSTALL_BOUND, PUT_BACK_BOUND, SETUP_BOUND,
@@ -1084,7 +1086,8 @@ pub(crate) fn last_error(
                 if said.is_empty() {
                     io::Error::new(f.kind, f.why)
                 } else {
-                    io::Error::new(f.kind, format!("{}: {said}", f.why))
+                    let said = quoted(&said);
+                    io::Error::new(f.kind, format!("{}: it said {said}", f.why))
                 }
             }
             None => io::Error::new(f.kind, f.why),
@@ -1457,7 +1460,8 @@ pub fn slice_check(memory_max: &str, memory_gib: u32) -> Result<(), String> {
     let have = memory_max.trim();
     let Ok(bytes) = have.parse::<u64>() else {
         return Err(format!(
-            "tehas.slice's MemoryMax is {have:?}, not {SLICE_SHARE}% of the size's {memory_gib} GiB ({})",
+            "tehas.slice's MemoryMax is {}, not {SLICE_SHARE}% of the size's {memory_gib} GiB ({})",
+            quoted(have),
             gib(want)
         ));
     };
@@ -1766,7 +1770,7 @@ pub fn boot_state(out: &Output) -> Boot {
     if state.is_empty() {
         return Boot::Waiting(format!("none, {}", out.failure()));
     }
-    Boot::Waiting(state)
+    Boot::Waiting(word(&state))
 }
 
 /// The user's numeric ids on the machine, for the files pushed to it.
@@ -2474,10 +2478,102 @@ fn aside_failed(m: &Machine<'_>, e: String) -> String {
     )
 }
 
-/// Where tehas keeps a factory's app key on the machine (tehas
-/// `docs/specs/2026-10-24-github-app.md`, "Settings").
+/// The names a factory's app key has in `~/.config/tehas`: the one of 2.1,
+/// which every release reads and industry writes, and the one of 2.2, which
+/// that line and later read first.
+const APP_KEYS: [&str; 2] = ["github-app.pem", "adapter-app.pem"];
+
+/// How the name of a copy of the key begins that `tehas setup` makes beside
+/// it from 2.3 on, while it puts the key in place.
+const KEY_COPY: &str = ".tehas-key.";
+
+/// The whole names a key of the app can have in `~/.config/tehas`: each of
+/// [`APP_KEYS`], the copy given to setup, the copy `tehas setup` makes before
+/// 2.3, and what a killed put of industry's leaves of the first two.
+fn app_key_names() -> Vec<String> {
+    let forms = |n: &str| {
+        [
+            n.to_owned(),
+            format!("{n}.setup"),
+            format!("{n}.new"),
+            format!(".{n}.new"),
+            format!(".{n}.setup.new"),
+        ]
+    };
+    APP_KEYS.into_iter().flat_map(forms).collect()
+}
+
+/// How many files whose names begin with [`KEY_COPY`] are named of a folder:
+/// the factory's user picks how many there are.
+const COPIES_NAMED: usize = 3;
+
+/// The keys of the adapter's app that [`app_keys_there`] finds.
+pub struct AppKeys {
+    /// Those in `~/.config/tehas`, by their paths as a person may be shown
+    /// them: what [`app_key_removal`] takes away.
+    pub there: Vec<String>,
+    /// Whether [`app_key_on_machine`] is among them, and no link.
+    pub given: bool,
+    /// Those in [`kept_on_machine`], which no create takes away.
+    pub kept: Vec<String>,
+    /// Whether the previous files are partly out of that folder, or not all in
+    /// place: a putting back was cut, and the key there may be the only one.
+    pub half_back: bool,
+}
+
+/// The keys of the adapter's app in the `~/.config/tehas` of machine `m` and in
+/// [`kept_on_machine`]. The factory's user lists the folders, so no file is
+/// opened and no link is followed.
+pub fn app_keys_there<R: Runner>(runner: &R, m: &Machine<'_>, ids: Ids) -> Result<AppKeys, String> {
+    let config = format!("{}/.config/tehas/", m.home());
+    let what = "list the factory's files";
+    let find = ["find", &config, "-mindepth", "1", "-maxdepth", "3"];
+    // A name may hold the end of a line, and never the byte between them.
+    let find = [&find[..], &["-printf", "%y%P\\0"]].concat();
+    let out = ask_as_user(runner, m, ids, &m.home(), what, &find)?;
+    let out = String::from_utf8_lossy(&out);
+    // The type of each file, a letter, and its path in the folder.
+    let files: Vec<(&str, &str)> = out
+        .split('\0')
+        .filter_map(|f| f.split_at_checked(1))
+        .collect();
+    let names = app_key_names();
+    let keys_in = |dir: &str| {
+        let under = files.iter().filter_map(|(_, p)| p.strip_prefix(dir));
+        let (copies, named): (Vec<&str>, Vec<&str>) = under
+            .filter(|n| n.starts_with(KEY_COPY) || names.iter().any(|k| k == n))
+            .filter(|n| !n.contains('/'))
+            .partition(|n| n.starts_with(KEY_COPY));
+        let shown = named.iter().chain(copies.iter().take(COPIES_NAMED));
+        // A person is shown it, and the factory's user names the files.
+        let mut keys: Vec<String> = shown.map(|n| word(&format!("{config}{dir}{n}"))).collect();
+        if let more @ 1.. = copies.len().saturating_sub(COPIES_NAMED) {
+            keys.push(format!("{more} more at {config}{dir}{KEY_COPY}*"));
+        }
+        keys
+    };
+    let is_there = |path: &str| files.iter().any(|(_, p)| *p == path);
+    let kept = kept_on_machine(m.user);
+    let kept = format!("{}/", kept.strip_prefix(&config).unwrap_or(&kept));
+    // The putting back takes them out of the folder in this order, the keys
+    // last, after it has removed what is in their place. A create that stops
+    // at the folder has made an empty instance directory by then.
+    let half_back = ["instance/instance.env", "env", "instance-dir"]
+        .iter()
+        .any(|n| !is_there(n) || !is_there(&format!("{kept}{n}")));
+    Ok(AppKeys {
+        there: keys_in(""),
+        given: files.contains(&("f", APP_KEYS[0])),
+        kept: keys_in(&kept),
+        half_back,
+    })
+}
+
+/// Where industry puts a factory's app key on the machine, the one name that
+/// every release of tehas reads (tehas `docs/specs/2026-10-24-github-app.md`,
+/// "Settings").
 pub fn app_key_on_machine(user: &str) -> String {
-    format!("/home/{user}/.config/tehas/github-app.pem")
+    format!("/home/{user}/.config/tehas/{}", APP_KEYS[0])
 }
 
 /// Where industry puts the app key for `tehas setup`, which checks it and
@@ -2489,7 +2585,8 @@ pub fn app_key_for_setup(user: &str) -> String {
 /// What a put of the app key that was killed can leave beside each of its two
 /// places.
 fn app_key_parts(user: &str) -> [String; 2] {
-    ["github-app.pem", "github-app.pem.setup"].map(|name| part(user, name))
+    let [key, _] = APP_KEYS;
+    [part(user, key), part(user, &format!("{key}.setup"))]
 }
 
 /// What a killed put of `~/.config/tehas/<name>` can leave beside it.
@@ -2498,31 +2595,30 @@ fn part(user: &str, name: &str) -> String {
 }
 
 /// The step that goes with every push that writes the adapter upstream's
-/// pair, the one place it is made: it removes, as the factory's user, both
-/// files of the App key an earlier setup can leave, the key it installed
-/// ([`app_key_on_machine`]) and the copy it was given
-/// ([`app_key_for_setup`]), and what a killed put can leave beside them,
+/// pair, the one place it is made: it removes, as the factory's user, the
+/// App key under each name it can have ([`app_key_names`], [`KEY_COPY`]),
 /// since a factory given the pair reaches GitHub through the gateway and its
-/// files carry no key.
+/// files carry no key. A link goes itself, and what it names stays. A key
+/// that the factory's own `instance.env` names elsewhere is not industry's.
 fn app_key_removal(m: &Machine<'_>, ids: Ids) -> Result<Step, String> {
-    let [key_part, setup_part] = app_key_parts(m.user);
+    let config = format!("{}/.config/tehas", m.home());
+    let copies = format!("{config}/{KEY_COPY}");
+    let mut rm = vec!["sh", "-c", KEYS_GONE_SH, "keys", &copies];
+    let names = app_key_names().into_iter().map(|n| format!("{config}/{n}"));
+    let names: Vec<String> = names.collect();
+    rm.extend(names.iter().map(String::as_str));
     as_user(
         m,
         ids,
         &m.home(),
         "remove the key of the adapter's app: the factory reaches the code host through the gateway",
-        &[
-            "rm",
-            "-f",
-            "--",
-            &app_key_on_machine(m.user),
-            &app_key_for_setup(m.user),
-            &key_part,
-            &setup_part,
-        ],
+        &rm,
     )
     .map(Step::alone)
 }
+
+/// Removes the files after `$1`, and each whose path begins with `$1`.
+pub const KEYS_GONE_SH: &str = "at=$1; shift; exec rm -f -- \"$@\" \"$at\"*";
 
 /// The directory the instance goes to on the machine.
 pub fn instance_on_machine(user: &str) -> String {
@@ -3359,10 +3455,10 @@ pub const FOLLOW_UPS_REFUSED: &str = "78 is the factory's refusal, such as a min
 const RESTART_MCP_SH: &str = "systemctl --user is-active --quiet tehas-mcp.service || exit 0; \
                               exec systemctl --user try-restart tehas-mcp.service";
 /// What of `~/.config/tehas` a create replaces: the instance, the tokens,
-/// the line naming the instance and the app's key, each as tehas reads it.
-/// The key `tehas setup` is given is removed too, but never kept: it is
-/// only ever this run's.
-pub const REPLACED: [&str; 4] = ["instance", "env", "instance-dir", "github-app.pem"];
+/// the line naming the instance and the app's key under both its names, each
+/// as tehas reads it. The key `tehas setup` is given is removed too, but never
+/// kept: it is only ever this run's.
+pub const REPLACED: [&str; 5] = ["instance", "env", "instance-dir", APP_KEYS[0], APP_KEYS[1]];
 
 /// Where a create keeps the factory's previous files until tehas has taken
 /// the new ones.
@@ -3774,7 +3870,8 @@ fn client_told(m: &Machine<'_>, back: &Result<(), Failed>) -> String {
 }
 
 /// What begins the last sentence of a failure, which names the one command that
-/// comes next.
+/// comes next. It is looked for in [`outside_quotes`] alone: words of a machine
+/// stand in quotes, and never name the next step.
 const NEXT: &str = ". Next: ";
 
 /// What begins it where something in the machine must end first.
@@ -3786,7 +3883,8 @@ pub(crate) const STILL: &str = "; a step may still be at work in the machine";
 /// `e` with `more` said before its last sentence ([`NEXT`]), or at its end where
 /// it has none.
 pub(crate) fn before_next(e: &str, more: &str) -> String {
-    let (e, next) = e.split_at(e.rfind(NEXT).unwrap_or(e.len()));
+    let at = outside_quotes(e).rfind(NEXT);
+    let (e, next) = e.split_at(at.unwrap_or(e.len()));
     format!("{e}{more}{next}")
 }
 
@@ -3795,7 +3893,7 @@ pub(crate) fn before_next(e: &str, more: &str) -> String {
 /// done, a person first sees that step end, and only then goes on: with what `e`
 /// names next, or with `again`.
 pub(crate) fn told_end<R: Runner>(runner: &R, name: &str, e: String, again: &str) -> String {
-    let e = if e.contains(STILL) {
+    let e = if outside_quotes(&e).contains(STILL) {
         e
     } else if runner.left().is_some_and(|left| left.is_zero()) {
         before_next(&e, STILL)
@@ -3803,8 +3901,8 @@ pub(crate) fn told_end<R: Runner>(runner: &R, name: &str, e: String, again: &str
         return e;
     };
     let see = at_work_in(runner.project(), name);
-    let (e, next) = match e.rsplit_once(NEXT) {
-        Some((e, next)) => (e.to_owned(), next),
+    let (e, next) = match outside_quotes(&e).rfind(NEXT) {
+        Some(at) => (e[..at].to_owned(), &e[at + NEXT.len()..]),
         None => (
             format!("{e}; what was done till then stays as it is"),
             again,
@@ -4198,7 +4296,7 @@ fn put_back<R: Runner>(
     };
     let left = Leaves {
         // Said once, also of the step that failed.
-        still: still && !e.contains(STILL),
+        still: still && !outside_quotes(&e).contains(STILL),
         setup,
         whole: &left,
         ..Leaves::default()
@@ -5957,7 +6055,7 @@ fn manager_pid<R: Runner>(runner: &R, m: &Machine<'_>, unit: &str) -> Result<Man
     let pid = std::str::from_utf8(pid)
         .map_err(|e| format!("{asked}: {unit} answered bytes that are no words: {e}"))?;
     if !pid.bytes().all(|b| b.is_ascii_digit()) {
-        return Err(format!("{asked}: {unit} answered {pid:?}"));
+        return Err(format!("{asked}: {unit} answered {}", quoted(pid)));
     }
     Ok(ManagerPid::Runs(pid.to_owned()))
 }
@@ -6255,8 +6353,8 @@ fn instance_ids<R: Runner>(runner: &R, m: &Machine<'_>) -> Result<Vec<String>, S
             match (id, std::str::from_utf8(name)) {
                 (true, Ok(name)) => Ok(name.to_owned()),
                 _ => Err(format!(
-                    "{asked}: {INSTANCE_RECORDS} holds {:?}",
-                    String::from_utf8_lossy(name)
+                    "{asked}: {INSTANCE_RECORDS} holds {}",
+                    quoted(&String::from_utf8_lossy(name))
                 )),
             }
         })
@@ -6291,7 +6389,7 @@ fn instance_gid<R: Runner>(runner: &R, m: &Machine<'_>, id: &str) -> Result<u32,
         .map_err(|e| format!("{asked}: the line is no words: {e}"))?;
     match line.split(':').nth(2).map(str::parse::<u32>) {
         Some(Ok(gid)) => Ok(gid),
-        _ => Err(format!("{asked}: the line holds no gid: {line:?}")),
+        _ => Err(format!("{asked}: the line holds no gid: {}", quoted(line))),
     }
 }
 
@@ -6674,7 +6772,7 @@ pub fn install<R: Runner>(
     let mut reads = if upgrade {
         FirstReads::once(runner)
     } else {
-        FirstReads::of_a_create(runner)
+        FirstReads::before_a_change(runner)
     };
     // The key is checked before anything is touched: a bad one would stop at
     // tehas setup, after the machine.
@@ -7377,7 +7475,7 @@ pub fn factory_settings_check<R: Runner>(
     let mut refused: Vec<String> = rules
         .unset_required(&values)
         .into_iter()
-        .map(|name| format!("{name} is not set"))
+        .map(|name| format!("{} is not set", word(name)))
         .collect();
     let trees = match factory_trees(m, &values) {
         Ok(trees) => trees,
@@ -7409,7 +7507,7 @@ pub fn factory_settings_check<R: Runner>(
     let answers = valid_answers(&out, pairs.len()).map_err(|e| format!("{checked}: {e}"))?;
     for ((name, _), why) in pairs.iter().zip(answers) {
         if let Some(why) = why {
-            refused.push(format!("{name}: {why}"));
+            refused.push(format!("{name}: {}", quoted(&why)));
         }
     }
     if !refused.is_empty() {

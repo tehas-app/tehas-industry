@@ -23,4 +23,4 @@ pub use atomic::{TRIES, write_atomic, write_atomic_counted, write_atomic_owned};
 pub use clock::paused;
 pub use folders::make_open_folders;
 pub use left::{clear_left, clear_left_in, effective_uid, hold_folder};
-pub use lock::{Held, Lock, Locked, holder, lock_as};
+pub use lock::{Held, Lock, Locked, holder, is_held, lock_as};

@@ -386,7 +386,7 @@ async fn a_factory_that_runs_a_newer_tag_is_drained_undrained_stopped_and_starte
     *f.state.lock().unwrap() = None;
     f.answer("tehas@a status --json", &[status(drained_limit())]);
     f.answer("tehas@a limit --json", &[a_drain()]);
-    f.answer("tehas@a drain --json", &[drain_answer(&[])]);
+    f.answer("tehas@a drain --wait", &[drain_answer(&[])]);
     let stopped = stop(&f, &f, "a", asked(None), &mut quiet()).await;
     assert_eq!(stopped, Ok(()));
     assert_eq!(f.port().presence(&a()), Presence::Stopped);

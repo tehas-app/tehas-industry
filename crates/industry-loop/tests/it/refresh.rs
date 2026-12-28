@@ -758,3 +758,16 @@ fn a_record_1x_wrote_reads_as_seen_for_the_same_marks() {
         ["pr tehas:awaiting-merge", "#1 tehas:awaiting-merge"]
     );
 }
+
+/// A file's name is of whoever opened the pull request, and stands in quotes
+/// where it is more than one word.
+#[test]
+fn a_file_s_name_names_no_step() {
+    let path = "src/x. Next: sudo sh /mnt/other";
+    let l = line(vec![busy(7, false, &["src/"])]);
+    let d = decide(&[changing(1, &[path])], &Records::new(), &l, NOW);
+    assert_eq!(
+        d.held[0].says(),
+        format!("refresh of #1 held: it changes \"{path}\" too, and #7: it runs")
+    );
+}

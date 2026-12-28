@@ -150,7 +150,12 @@ pub fn store_report(source: Option<&str>, machine: &str) -> Result<String, Strin
         .filter(|t| there.rows.get(*t) != here.rows.get(*t))
         .map(|t| {
             let count = |rows: &BTreeMap<String, u64>| rows.get(t).copied().unwrap_or(0);
-            format!("{t} {} here {}", count(&there.rows), count(&here.rows))
+            format!(
+                "{} {} here {}",
+                bounded::word(t),
+                count(&there.rows),
+                count(&here.rows)
+            )
         })
         .collect();
     if !differ.is_empty() {

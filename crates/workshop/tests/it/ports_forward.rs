@@ -243,6 +243,58 @@ pub(crate) struct PassWrites {
     said: Option<Outcome>,
     target_too: bool,
     names: Option<NoteName>,
+    stops: Stops,
+}
+
+/// The most writes the adapter takes in one step: `ticket-writes.apply` in the
+/// `routes.json` of the pinned program, which the gateway's bench reads. A step of
+/// more is refused with nothing sent.
+pub(crate) const WRITES_MAX: usize = 4;
+
+/// Where the writes of steps end, for the test that sets it.
+pub(crate) type Stops = std::sync::Arc<std::sync::Mutex<Option<Stop>>>;
+
+/// After `writes` more writes the next one is answered with `why`, once; it is
+/// made all the same where it `lands`.
+#[derive(Clone, Debug)]
+pub(crate) struct Stop {
+    pub writes: usize,
+    pub why: Outcome,
+    pub lands: bool,
+}
+
+/// The first `n` writes of `step`, in the adapter's order.
+fn first_of(step: &Step, n: usize) -> Step {
+    let noted = usize::from(step.note.is_some() || !step.markers.is_empty());
+    let mut left = n;
+    let mut take = |all: usize| {
+        let some = all.min(left);
+        left -= some;
+        some
+    };
+    let mut out = Step::default();
+    if take(noted) == 1 {
+        out.note.clone_from(&step.note);
+        out.markers.clone_from(&step.markers);
+    }
+    out.unmark = step.unmark[..take(step.unmark.len())].to_vec();
+    out.mark = step.mark[..take(step.mark.len())].to_vec();
+    if take(usize::from(step.close.is_some())) == 1 {
+        out.close.clone_from(&step.close);
+    }
+    out
+}
+
+/// The writes of `step`, in the adapter's order.
+fn parts_of(step: &Step) -> Vec<StepPart> {
+    let noted = step.note.is_some() || !step.markers.is_empty();
+    noted
+        .then_some(StepPart::Note)
+        .into_iter()
+        .chain(step.unmark.iter().cloned().map(StepPart::Unmark))
+        .chain(step.mark.iter().cloned().map(StepPart::Mark))
+        .chain(step.close.iter().map(|_| StepPart::Close))
+        .collect()
 }
 
 /// The id a note the World wrote is read by.
@@ -256,16 +308,23 @@ impl PassWrites {
             said: Some(said),
             target_too: false,
             names: None,
+            stops: Stops::default(),
         }
     }
 
     /// Over `inner`, with the id of each note it writes given by `names`.
-    pub(crate) fn naming(inner: Box<dyn TicketWrites + Send>, names: NoteName) -> PassWrites {
+    /// `stops` ends a step before its end.
+    pub(crate) fn naming(
+        inner: Box<dyn TicketWrites + Send>,
+        names: NoteName,
+        stops: Stops,
+    ) -> PassWrites {
         PassWrites {
             inner,
             said: None,
             target_too: false,
             names: Some(names),
+            stops,
         }
     }
 
@@ -285,6 +344,7 @@ impl PassWrites {
             said: Some(Outcome::Forbidden),
             target_too: true,
             names: None,
+            stops: Stops::default(),
         }
     }
 }
@@ -401,8 +461,42 @@ impl TicketWrites for PassWrites {
         key: &TicketKey,
         step: &Step,
     ) -> (Applied<StepPart>, Option<Posted<CommentId>>) {
-        let (applied, posted) = self.inner.apply(key, step);
-        (applied, posted.map(|p| self.named(p)))
+        let parts = parts_of(step);
+        let stopped = |done: Vec<StepPart>, at: usize, why| {
+            let mut applied = Applied::default();
+            applied.done = done;
+            applied.stopped = Some((parts[at].clone(), why));
+            applied
+        };
+        if parts.len() > WRITES_MAX {
+            let why = Outcome::Refused(tehas_ports::Refusal::Unsupported);
+            return (stopped(Vec::new(), 0, why), None);
+        }
+        let mut stops = self.stops.lock().unwrap();
+        let stop = match &mut *stops {
+            Some(stop) if stop.writes >= parts.len() => {
+                stop.writes -= parts.len();
+                None
+            }
+            stop => stop.take(),
+        };
+        drop(stops);
+        let made = stop
+            .as_ref()
+            .map_or(parts.len(), |s| s.writes + usize::from(s.lands));
+        let (applied, posted) = match made {
+            0 => (Applied::default(), None),
+            made => self.inner.apply(key, &first_of(step, made)),
+        };
+        let posted = posted.map(|p| self.named(p));
+        match stop {
+            Some(stop) if applied.stopped.is_none() => {
+                let done = applied.done.into_iter().take(stop.writes).collect();
+                let posted = posted.filter(|_| stop.writes > 0);
+                (stopped(done, stop.writes, stop.why), posted)
+            }
+            _ => (applied, posted),
+        }
     }
     fn prepare(&mut self) -> Result<(), Unprepared> {
         self.inner.prepare()

@@ -10,9 +10,11 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use files::{Held, Lock, Locked};
+use provision::create::Runner;
 use provision::layout::Layout;
 
-use super::Stop;
+use super::{APPLIED, ON, Stop};
+use crate::machine;
 
 /// The variable by which an upgrade has the `workshop create` it starts wait
 /// for its turn ([`in_turn`]). It says no more than that: a run that has it
@@ -96,6 +98,18 @@ fn take(l: &Layout, command: &str, wait: Option<Duration>) -> Result<Result<Alon
         })),
         Err(Locked::Failed(why)) => Err(Stop::Failed(why)),
     }
+}
+
+/// Whether the workshop's container runs with no record of a whole `workshop
+/// create` ([`APPLIED`]) while no run has the container: a run takes the record
+/// away before it changes the workshop, and leaves one as its last step. False
+/// where the container does not say, as one that is stopped does not, and where it
+/// is not known whether a run has the container. The lock is looked at on both
+/// sides of the question, so neither a run that ends nor one that begins at it
+/// counts.
+pub fn create_did_not_end<R: Runner>(r: &R, l: &Layout) -> bool {
+    let free = || matches!(files::is_held(&lock_file(l)), Ok(false));
+    free() && matches!(machine::read(r, ON, APPLIED), Ok(None)) && free()
 }
 
 /// Industry's keys for a container, as text, read when they are asked for: under

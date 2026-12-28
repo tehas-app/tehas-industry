@@ -103,7 +103,8 @@ use crate::machines::{
 pub const FINDING: &str = "disk.json";
 
 /// A finding older than this is stale: the timer runs every minute, so five
-/// missed turns is a guard that has stopped, not a quiet host.
+/// missed turns is a guard that has stopped, not a quiet host. The reason a
+/// factory is told of it (`decision::DiskHold::Silent`) has it in words.
 pub const STALE_AFTER: i64 = 300;
 
 /// What `timeout` gives one run of a factory's cleaner inside its machine. A
@@ -276,7 +277,10 @@ impl Factory {
                             None => c.name.clone(),
                         };
                         match &c.why {
-                            Some(why) => format!("what {what} wrote could not be read: {why}"),
+                            Some(why) => {
+                                let why = bounded::quoted(why);
+                                format!("what {what} wrote could not be read: {why}")
+                            }
                             None => format!("what {what} wrote could not be read"),
                         }
                     })
@@ -595,7 +599,10 @@ pub fn lines(disk: &Disk, finding: &Finding) -> Vec<String> {
                 None => c.name.clone(),
             };
             out.push(match &c.why {
-                Some(why) => format!("{}: the writable layer of {what} is unknown: {why}", f.name),
+                Some(why) => {
+                    let why = bounded::quoted(why);
+                    format!("{}: the writable layer of {what} is unknown: {why}", f.name)
+                }
                 None => format!("{}: the writable layer of {what} is unknown", f.name),
             });
         }
@@ -777,15 +784,17 @@ fn read_cycles<R: Runner>(r: &R, incus: &Incus, f: &mut Factory, unread: &mut Ve
         }
         Ok(Cycles::Unreadable { why }) => {
             unread.push(format!(
-                "{}: {shown}: the cycles are unreadable: {why}",
-                f.name
+                "{}: {shown}: the cycles are unreadable: {}",
+                f.name,
+                bounded::quoted(&why)
             ));
         }
         // A state industry does not know says nothing of who writes.
         Ok(Cycles::Unknown { state }) => {
             unread.push(format!(
-                "{}: {shown}: the cycles are in a state industry does not know: {state:?}",
-                f.name
+                "{}: {shown}: the cycles are in a state industry does not know: {}",
+                f.name,
+                bounded::quoted(&state)
             ));
         }
         Ok(_) => unread.push(format!(
@@ -1002,10 +1011,10 @@ fn clean<R: Runner>(r: &R, incus: &Incus, factory: &str) -> Outcome {
     };
     let said = String::from_utf8_lossy(&out.stdout);
     let last = said.lines().rev().find(|l| !l.trim().is_empty());
-    let last = bounded::plain(last.unwrap_or("").trim());
+    let last = last.map_or(String::new(), |l| bounded::quoted(l.trim()));
     match out.ended {
         Ended::Exit(0) if last.is_empty() => Outcome::Done("the cleaner said nothing".to_owned()),
-        Ended::Exit(0) => Outcome::Done(last),
+        Ended::Exit(0) => Outcome::Done(format!("the cleaner said {last}")),
         Ended::Exit(CLEAN_HELD) => Outcome::Done(
             "another run of the factory's cleaner holds its lock, so this one changed nothing"
                 .to_owned(),
@@ -1015,7 +1024,7 @@ fn clean<R: Runner>(r: &R, incus: &Incus, factory: &str) -> Outcome {
             STEP_TIMEOUT.as_secs()
         )),
         _ if last.is_empty() => Outcome::Failed(format!("{shown}: {}", out.failure())),
-        _ => Outcome::Failed(format!("{shown}: {}: {last}", out.failure())),
+        _ => Outcome::Failed(format!("{shown}: {}; its last line: {last}", out.failure())),
     }
 }
 

@@ -87,7 +87,7 @@ carries only what a run or a person needs to do the work:
 - a pseudonym for every product, organisation and project that is not the
   ticket's own component: `scripts/pseudonym "<real name>"` gives each a
   stable made-up name in the style of Ubuntu's petname ("project for
-  honky-donky"), the same every time, so tickets about one project stay
+  jolly-otter"), the same every time, so tickets about one project stay
   linkable. Its salt and its table stay on this machine; never write the
   table anywhere else;
 - placeholders for the rest that names an installation: the product's

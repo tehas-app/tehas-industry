@@ -555,6 +555,63 @@ fn an_index_below_the_version_is_emptied_and_read_again() {
     assert_eq!(version, 3, "the index carries the current version");
 }
 
+/// A row that an industry wrote with the sig of a comment edited after it was
+/// written holds no sig once the index is opened; its words, the other rows
+/// and the cursors stand, and the version stays.
+#[test]
+fn a_kept_row_of_an_edited_comment_holds_no_sig_once_opened() {
+    let dir = testing::TestDir::new("millwright-tickets-edited-row");
+    let path = dir.join("tickets.db");
+    let park = |number, id| {
+        let at = "2026-10-02T00:00:00Z";
+        comment(
+            number,
+            id,
+            "acme-bot",
+            at,
+            "Parked.",
+            &[park_marker(number)],
+        )
+    };
+    let mut i = Index::open(&path).unwrap();
+    let old = "2026-10-03T00:00:00Z";
+    let rows = [3, 4].map(|n| ticket(n, "Export", "closed", &[], old));
+    i.put_tickets("acme-web", &rows).unwrap();
+    i.put_comments("acme-web", &[park(3, 30), park(4, 40)])
+        .unwrap();
+    i.set_cursor("acme-web", "blueprints", "here").unwrap();
+    drop(i);
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute(
+            "UPDATE comments SET updated_at = '2026-10-02T01:00:00Z' WHERE id = '30'",
+            [],
+        )
+        .unwrap();
+    let i = Index::open(&path).unwrap();
+    let found = i
+        .precedent("acme-web", 7, Some(SIG), "", &machine(), 8)
+        .unwrap();
+    assert_eq!(found.iter().map(|f| f.issue).collect::<Vec<_>>(), [4]);
+    let none = i.precedent("acme-web", 7, Some(""), "", &machine(), 8);
+    assert_eq!(none.unwrap(), [], "a stop with no sig is like no other");
+    let sig: String = rusqlite::Connection::open(&path)
+        .unwrap()
+        .query_row("SELECT park_sig FROM comments WHERE id = '30'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(sig, "", "the row still says that it stopped");
+    assert!(i.holds("acme-web", 3, Some("30")).unwrap());
+    let cursor = i.cursor("acme-web", "blueprints").unwrap();
+    assert_eq!(cursor.as_deref(), Some("here"));
+    let version: i64 = rusqlite::Connection::open(&path)
+        .unwrap()
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(version, 3);
+}
+
 /// The millwright starts on the rows file the seam names: a test host's
 /// argument names its file, the child opens its sites there, and `held`
 /// reads the hold its served fake holds for the issue.

@@ -874,7 +874,9 @@ fn the_operator_words_of_a_failed_read_are_pinned() {
     ];
     want.extend(["GitHub could not be reached"; 8]);
     want.extend(["it changed meanwhile"; 4]);
-    want.extend(["GitHub refused it"; 7]);
+    want.extend(["GitHub refused it"; 4]);
+    want.extend(["the adapter does not do it, and GitHub was not asked"; 2]);
+    want.push("GitHub refused it");
     want.push("more than the read takes");
     want.extend(["GitHub's answer could not be read"; 4]);
     assert_eq!(said, want);

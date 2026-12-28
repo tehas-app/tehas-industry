@@ -331,35 +331,62 @@ const WHY_MAX: usize = 200;
 /// what the factory printed, so each character [`crate::view_list::hides_char`]
 /// refuses (a control character, a format character, a line or paragraph
 /// separator) is shown as its escape, and the line is cut to [`WHY_MAX`]
-/// characters, its last an ellipsis when cut. An escape is one unit: the
+/// characters, an ellipsis at the end when cut and a quote closed behind it. An escape is one unit: the
 /// cut falls between whole shown characters, never inside an escape. No
 /// byte of the factory's can then forge a line of `industry status`, of
 /// `status.json` or of a log, or make the row any longer.
 fn kept_reason(why: &str) -> String {
     let mut shown = String::with_capacity(why.len().min(WHY_MAX * 4));
     let mut count = 0;
-    // Where the line is cut if it must be: the end of the last whole
-    // shown character that leaves room for the ellipsis.
-    let mut cut = 0;
-    for ch in why.chars() {
+    // Where the line is cut if it must be: the end of the last whole shown
+    // character that leaves room for the ellipsis and the end of a quote, and
+    // whether a quote is open there.
+    let (mut cut, mut open) = (0, false);
+    let mut inside = false;
+    let mut rest = why;
+    while let Some(ch) = rest.chars().next() {
+        let unit = &rest[..unit_len(rest)];
+        rest = &rest[unit.len()..];
         let piece = if crate::view_list::hides_char(ch) {
             ch.escape_default().collect::<String>()
         } else {
-            ch.to_string()
+            unit.to_owned()
         };
         let n = piece.chars().count();
         if count + n > WHY_MAX {
             shown.truncate(cut);
             shown.push('\u{2026}');
+            if open {
+                shown.push('"');
+            }
             return shown;
         }
         shown.push_str(&piece);
         count += n;
-        if count < WHY_MAX {
-            cut = shown.len();
+        inside ^= unit == "\"";
+        if count + 1 + usize::from(inside) <= WHY_MAX {
+            (cut, open) = (shown.len(), inside);
         }
     }
     shown
+}
+
+/// How many bytes of `text` its first shown character takes: a backslash goes
+/// with what it stands before, as the words of a program come here in quotes
+/// with their escapes made.
+fn unit_len(text: &str) -> usize {
+    let one = |t: &str| t.chars().next().map_or(0, char::len_utf8);
+    let Some(after) = text.strip_prefix('\\') else {
+        return one(text);
+    };
+    let escape = after
+        .strip_prefix("u{")
+        .and_then(|hex| hex.find('}').filter(|end| *end <= 6))
+        .map(|end| "u{}".len() + end);
+    // One that hides is shown as an escape of its own.
+    let next = after.chars().next();
+    let plain = next.filter(|c| !crate::view_list::hides_char(*c));
+    1 + escape.unwrap_or_else(|| plain.map_or(0, char::len_utf8))
 }
 
 /// The events list, read and written one envelope at a time: an envelope

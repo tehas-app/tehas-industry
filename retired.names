@@ -2043,3 +2043,8 @@ quick-xml	#3129
 \bNoteText\b	#3478
 \btyped_as\b	#3478
 \bMenuItem\b	#3478
+
+# What 2.3.1 replaced.
+\bof_a_create\b	#3488
+\bkeeps_key\b	#3488
+\bedited_past_millwright\b	#3488
