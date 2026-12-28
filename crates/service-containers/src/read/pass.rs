@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 use chrono::Utc;
 use factory_api::factory::{ApiOutcome, Backend, Factory};
 use factory_read::{
-    Did, FEATURE, Fault, Host, Mark, PASS_TIME, PORT, Record, RecordError, Road, Writing, facts,
-    remove_keys,
+    Did, FEATURE, Fault, Host, Mark, PASS_TIME, PORT, Record, RecordError, Road, Unasked, Writing,
+    facts, remove_keys,
 };
 use provision::layout::Layout;
 use provision::{Machines, Target};
@@ -57,6 +57,7 @@ pub struct Pass {
 pub fn pass<'s, M: Machines + Sync, B: Backend + Sync>(
     l: &Layout,
     machines: &M,
+    project: Option<&str>,
     backend: &B,
     mark: &Mark,
     factories: impl IntoIterator<Item = &'s settings::Factory>,
@@ -71,7 +72,7 @@ pub fn pass<'s, M: Machines + Sync, B: Backend + Sync>(
                     let n = next.fetch_add(1, Ordering::Relaxed);
                     factories.get(n).map(|f| (n, f))
                 } {
-                    let visit = visited(l, machines, backend, mark, f);
+                    let visit = visited(l, (machines, project), backend, mark, f);
                     seen.lock().unwrap_or_else(PoisonError::into_inner)[n] = Some(visit);
                 }
             });
@@ -96,11 +97,14 @@ pub fn pass<'s, M: Machines + Sync, B: Backend + Sync>(
     pass
 }
 
+/// The machines, and the project they are in for what a person is told to run.
+type On<'a, M> = (&'a M, Option<&'a str>);
+
 /// One factory, on a runtime of this thread's own: a step in a machine holds the
 /// thread until it has ended.
 fn visited<M: Machines + Sync, B: Backend + Sync>(
     l: &Layout,
-    machines: &M,
+    (machines, project): On<'_, M>,
     backend: &B,
     mark: &Mark,
     f: &settings::Factory,
@@ -109,7 +113,7 @@ fn visited<M: Machines + Sync, B: Backend + Sync>(
         .enable_all()
         .build();
     match runtime {
-        Ok(runtime) => runtime.block_on(visit(l, machines, backend, mark, f)),
+        Ok(runtime) => runtime.block_on(visit(l, (machines, project), backend, mark, f)),
         Err(e) => Pass {
             wrong: vec![format!("factory {}: it was not looked at: {e}", f.name)],
             ..Pass::default()
@@ -119,7 +123,7 @@ fn visited<M: Machines + Sync, B: Backend + Sync>(
 
 async fn visit<M: Machines + Sync, B: Backend + Sync>(
     l: &Layout,
-    machines: &M,
+    (machines, project): On<'_, M>,
     backend: &B,
     mark: &Mark,
     f: &settings::Factory,
@@ -128,7 +132,7 @@ async fn visit<M: Machines + Sync, B: Backend + Sync>(
     let mut pass = Pass::default();
     match Record::read(&records, name, Utc::now()).map(|r| r.road().clone()) {
         Ok(Road::Mcp) => {
-            pass.said = left_over(l, machines, backend, mark, name).await;
+            pass.said = left_over(l, (machines, project), backend, mark, name).await;
             return pass;
         }
         Ok(Road::Https(_)) => {}
@@ -144,7 +148,7 @@ async fn visit<M: Machines + Sync, B: Backend + Sync>(
     // the factory's own word is what leads its reads back.
     let api = timeout(SAYS, Factory::new(backend, name).api_outcome()).await;
     if matches!(api, Ok(ApiOutcome::Named(api)) if !api.has(FEATURE)) {
-        match moved_back(l, machines, backend, name).await {
+        match moved_back(l, machines, project, backend, name).await {
             Ok(said) => pass.said.extend(said),
             Err(why) => {
                 pass.waits.push(line(
@@ -217,16 +221,17 @@ fn stopped_or_not(l: &Layout, name: &str, mut pass: Pass) -> Pass {
 /// command that is at work has the record, and is left alone.
 async fn left_over<M: Machines + Sync, B: Backend + Sync>(
     l: &Layout,
-    machines: &M,
+    (machines, project): On<'_, M>,
     backend: &B,
     mark: &Mark,
     name: &str,
 ) -> Vec<String> {
-    let keys = ContainerKeys(machines);
-    if !keys.has_any(name) {
+    let records = l.read_records();
+    let has_left = Record::has_first_step(&records, name) || ContainerKeys(machines).has_any(name);
+    if !has_left {
         return Vec::new();
     }
-    let Ok(held) = Writing::take_now(&l.read_records(), name) else {
+    let Ok(held) = Writing::take_now(&records, name) else {
         return Vec::new();
     };
     if !matches!(
@@ -248,7 +253,18 @@ async fn left_over<M: Machines + Sync, B: Backend + Sync>(
             )
         })
         .collect();
-    let left = files_out(machines, &[(name.to_owned(), true)], Instant::now);
+    let left = files_out(machines, project, &[(name.to_owned(), true)], Instant::now);
+    // Told once where the factory has said its last word on them. One that was silent
+    // is asked again by the next pass.
+    let is_silent = |why: &Fault| {
+        !matches!(
+            why,
+            Fault::Unasked(Unasked::Ended(_)) | Fault::StoreClosed(_)
+        )
+    };
+    if left.is_empty() && !there.iter().any(|(_, why)| is_silent(why)) {
+        Record::first_step_ended(&held);
+    }
     if left.is_empty() {
         said.push(format!(
             "factory {name}: the files with keys that were left in the workshop's container are \

@@ -24,8 +24,9 @@ use crate::record::{LOCK, OTHERS_WRITE, Record, RecordError, is_factory, sync};
 const WAIT: Duration = Duration::from_secs(30);
 /// The pause between two tries.
 const STEP: Duration = Duration::from_millis(100);
-/// The host's user alone opens the lock: whoever can open it can hold it.
-const MODE: u32 = 0o600;
+/// The host's user alone opens the lock: whoever can open it can hold it. It is
+/// not waited for with the file open: a destroy may remove that file.
+const HOLD: Lock = Lock::new().mode(0o600).refuse_links();
 /// Every program may read the record in a factory's folder.
 const FOLDER_MODE: u32 = 0o755;
 
@@ -56,7 +57,7 @@ impl Writing {
     ) -> Result<Writing, RecordError> {
         let end = Instant::now() + WAIT;
         loop {
-            match Writing::take_as(records, factory, owner) {
+            match Writing::take_as(records, factory, owner, HOLD) {
                 Err(RecordError::Busy) if Instant::now() < end => sleep(STEP).await,
                 taken => return taken,
             }
@@ -65,10 +66,15 @@ impl Writing {
 
     /// The same without a wait.
     pub fn take_now(records: &Path, factory: &str) -> Result<Writing, RecordError> {
-        Writing::take_as(records, factory, own_user())
+        Writing::take_as(records, factory, own_user(), HOLD)
     }
 
-    fn take_as(records: &Path, factory: &str, owner: Option<u32>) -> Result<Writing, RecordError> {
+    fn take_as(
+        records: &Path,
+        factory: &str,
+        owner: Option<u32>,
+        lock: Lock,
+    ) -> Result<Writing, RecordError> {
         if !is_factory(factory) {
             return Err(RecordError::Damaged("the factory's name"));
         }
@@ -78,7 +84,6 @@ impl Writing {
             Err(RecordError::Missing) => make(records, &own)?,
             there => there?,
         }
-        let lock = Lock::new().mode(MODE).refuse_links();
         let held = lock.take(&own.join(LOCK)).map_err(|e| match e {
             Locked::Held(_) => RecordError::Busy,
             // The folder of a factory that was just destroyed.
@@ -187,6 +192,32 @@ pub(crate) fn own_user() -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A destroy removes the lock while somebody waits with that file open. The
+    /// lock is free then, and gives no right: the next one locks another file.
+    #[test]
+    fn a_lock_that_was_removed_meanwhile_gives_no_right() {
+        let dir = testing::TestDir::new("factory-read-removed-lock");
+        fs::set_permissions(&*dir, PermissionsExt::from_mode(0o755)).unwrap();
+        let held = Writing::take_now(&dir, "acme").unwrap();
+        let path = Record::folder(&dir, "acme").join(LOCK);
+        let opened = || {
+            let open = fs::read_dir("/proc/self/fd").unwrap();
+            let of = open.filter_map(|fd| fs::read_link(fd.ok()?.path()).ok());
+            of.filter(|file| *file == path).count()
+        };
+        let waits = HOLD.wait(Duration::from_secs(60), Duration::from_millis(1));
+        let late = std::thread::scope(|s| {
+            let late = s.spawn(|| Writing::take_as(&dir, "acme", own_user(), waits));
+            while opened() < 2 && !late.is_finished() {
+                std::thread::yield_now();
+            }
+            Record::remove(held).unwrap();
+            late.join().unwrap()
+        });
+        assert_eq!(late.unwrap_err(), RecordError::Busy);
+        assert!(Writing::take_now(&dir, "acme").is_ok());
+    }
 
     /// No test can give a file to another user, so the user is another here.
     #[test]

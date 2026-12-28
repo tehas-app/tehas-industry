@@ -57,7 +57,7 @@ pub use mark::Mark;
 pub use notes::{Facts, KeyFacts, LastPass, facts};
 pub use pass::TIME as PASS_TIME;
 pub use person::{Answer, Offer, Port, Stood};
-pub use place::{KeyPlace, PlaceFault};
+pub use place::{KeyPlace, PlaceFault, STAGED};
 pub use probe::ProbeFault;
 
 /// How far a factory's clock and the host's may be apart.

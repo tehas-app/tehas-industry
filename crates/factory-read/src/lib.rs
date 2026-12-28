@@ -35,7 +35,8 @@ pub use commands::{
 };
 pub use host::{
     Answer, Asked, Did, Facts, Fault, First, Host, KeyFacts, KeyPlace, LastPass, Mark, Offer,
-    PASS_TIME, Passed, PlaceFault, Port, ProbeFault, REMOVALS, Stood, Unasked, facts, remove_keys,
+    PASS_TIME, Passed, PlaceFault, Port, ProbeFault, REMOVALS, STAGED, Stood, Unasked, facts,
+    remove_keys,
 };
 pub use pages::{EventsPage, FactoryStatus, Hold, LogPart, RunFound, RunsPage};
 pub use pin::{NotTaken, Pinned};

@@ -13,14 +13,12 @@ use std::os::fd::AsRawFd;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
-use factory_read::{Key, PlaceFault, Reader};
+use factory_read::{Key, PlaceFault, Reader, STAGED};
 
 /// More bytes than a key's file has.
 const KEY_MOST: u64 = 1 << 10;
 /// The most bytes of the names that `list` prints.
 const NAMES_MOST: usize = 64 << 10;
-/// What the name of a staged file begins with. No key's file is named so.
-const STAGED: &str = ".new-";
 const MODE: u32 = 0o600;
 
 fn failed(e: std::io::Error) -> PlaceFault {

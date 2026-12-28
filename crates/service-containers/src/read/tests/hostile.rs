@@ -105,6 +105,9 @@ async fn a_slow_factory_with_many_keys_holds_the_way_back_for_minutes_alone() {
         told.len() == 8 && told[0].starts_with("factory acme: "),
         "{said:#?}"
     );
+    // By this host's own mark: a second host has keys at the factory too.
+    let own = format!("whose name begins with {}", mark().names());
+    assert!(told.iter().all(|line| line.ends_with(&own)), "{told:?}");
     for part in ["took too long", "tehas read-key remove"] {
         assert!(told[0].contains(part), "{told:?}");
     }
@@ -157,7 +160,7 @@ fn slow_steps_in_the_container_end_in_time() {
     let from = Instant::now();
     let now = || from + Duration::from_secs(spent.load(Ordering::Relaxed));
     let factories: Vec<_> = names.iter().map(|n| (n.clone(), true)).collect();
-    let said = files_out(&host.machines, &factories, now);
+    let said = files_out(&host.machines, None, &factories, now);
     let most = crate::read::files::FILES.as_secs() + 24;
     assert!(spent.load(Ordering::Relaxed) <= most);
     assert_eq!(said.len(), 1, "{said:#?}");
@@ -166,7 +169,7 @@ fn slow_steps_in_the_container_end_in_time() {
         last.contains("acme-59") && !last.contains("acme-0,"),
         "{last}"
     );
-    assert!(said[0].contains("with -delete after"));
+    assert!(said[0].contains("acme-59.*"));
 }
 
 /// acme's session user writes names into its own folder.
@@ -240,9 +243,11 @@ async fn no_word_of_one_factory_turns_another() {
         let record = l.read_records().join("beta/record.json");
         let beta = fs::read(&record).unwrap();
         let line = "beta.incus 192.0.2.22:8083\n";
-        let mut said = moved_back(&l, &host.machines, &acme, "acme").await.unwrap();
+        let mut said = moved_back(&l, &host.machines, None, &acme, "acme")
+            .await
+            .unwrap();
         assert!(list(&l).contains(line), "{case}");
-        said.extend(gone(&l, &host.machines, "acme").await.unwrap());
+        said.extend(gone(&l, &host.machines, None, "acme").await.unwrap());
         assert_eq!(fs::read(&record).unwrap(), beta, "{case}");
         assert_eq!(list(&l), line, "{case}");
         assert_eq!(fs::read_to_string(l.read_known()).unwrap(), "beta\ngamma\n");
@@ -297,8 +302,6 @@ fn what_a_machine_says_is_in_no_line_of_industrys() {
     });
     let acme = Target::of("acme").unwrap();
     let why = provision::hold_address(&host, &acme, BRIDGE, "anew").unwrap_err();
-    assert!(
-        why.contains("ended with 1") && !why.contains("beta"),
-        "{why}"
-    );
+    assert!(why.contains("exit 1"), "{why}");
+    assert!(!bounded::outside_quotes(&why).contains("beta"), "{why}");
 }

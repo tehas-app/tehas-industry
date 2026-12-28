@@ -35,7 +35,7 @@ fn a_damaged_counts_error_names_the_kind_and_quotes_nothing() {
             let (of, count) = field.split_once('.').unwrap();
             let answer = json!({"status": "pass", of: {count: bad}});
             let read = Status::read(&answer).unwrap_err();
-            assert_eq!(read, format!("factory_status: {field} {says}"));
+            assert_eq!(read, format!("factory_status: \"{field} {says}\""));
         }
     }
 }

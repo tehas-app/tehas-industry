@@ -6,7 +6,7 @@
 use std::fs;
 
 use chrono::TimeDelta;
-use factory_read::{Facts, Fault, PORT, RecordError, Road, facts};
+use factory_read::{Facts, Fault, PORT, Record, RecordError, Road, facts};
 use provision::create::{Runner, takes_reads};
 use provision::layout::{Layout, READ_FORWARD, READ_FORWARD_PORT};
 use provision::{Machines, Service, Target};
@@ -16,6 +16,8 @@ use super::words::{NEXT, anew, line, long, time, told};
 use super::{ContainerKeys, SHOWN, is_here, known, over_https};
 use crate::fence;
 
+/// Has the hourly pass look now.
+const PASS_NOW: &str = "sudo systemctl start industry-read-pass.service";
 const CREATE: &str = "sudo industry workshop create";
 /// The hourly pass has not looked for so long that it does not run.
 const LATE: TimeDelta = TimeDelta::hours(3);
@@ -106,8 +108,7 @@ pub fn doctor<R: Runner>(
     let strays = strays.count();
     if strays > 0 {
         wrong.push(format!(
-            "{} leads to {strays} read port{} of no factory that is read over HTTPS. {NEXT}sudo \
-             industry read pass",
+            "{} leads to {strays} read port{} of no factory that is read over HTTPS. {NEXT}{PASS_NOW}",
             l.read_factories().display(),
             if strays == 1 { "" } else { "s" }
         ));
@@ -119,10 +120,14 @@ pub fn doctor<R: Runner>(
         let facts = facts(&l.read_records(), name);
         match &facts.road {
             Ok(Road::Mcp) => {
-                if has_keys && ContainerKeys(machines).has_any(name) {
-                    let what = "it is read by MCP, and keys to its read port are left in the \
-                                workshop's container";
-                    wrong.push(line(name, what, "sudo industry read pass"));
+                let has_left = || {
+                    Record::has_first_step(&l.read_records(), name)
+                        || ContainerKeys(machines).has_any(name)
+                };
+                if has_keys && has_left() {
+                    let what = "it is read by MCP, and keys to its read port were left by a \
+                                step that was cut off";
+                    wrong.push(line(name, what, PASS_NOW));
                 }
                 if shown.contains(name) && takes_reads(&f.tag, &r.kit_words()) {
                     let what = "it can be read over HTTPS, and is read by MCP";
@@ -211,14 +216,14 @@ fn of_https(l: &Layout, name: &str, facts: &Facts) -> Vec<String> {
                     .unwrap_or(&said);
                 format!("factory {name}: {stopped}. The last pass: {own}")
             }
-            None => line(name, &stopped, "sudo industry read pass"),
+            None => line(name, &stopped, PASS_NOW),
         }];
     }
     let mut out: Vec<String> = faults.iter().map(said).collect();
     let since = facts.now - last.map_or(road.compared, |last| last.at.max(road.compared));
     if since > LATE {
         let what = format!("no hourly pass has looked at its reads for {}", long(since));
-        out.push(line(name, &what, "sudo industry read pass"));
+        out.push(line(name, &what, PASS_NOW));
     }
     out
 }
@@ -231,7 +236,7 @@ fn of_the_way(machines: &impl Machines, name: &str, list: &str) -> Option<String
             let want = format!("{name}.incus {at}:{PORT}");
             (!list.lines().any(|have| have == want)).then(|| {
                 let what = "the way to its read port is not in the forwarder's list";
-                line(name, what, "sudo industry read pass")
+                line(name, what, PASS_NOW)
             })
         }
         Ok(None) => {

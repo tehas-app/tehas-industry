@@ -552,6 +552,7 @@ fn a_removed_factory_leaves_nothing() {
 fn a_removed_lock_gives_no_right() {
     use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
     let dir = TestDir::new("factory-read-record");
+    drop(hold(&dir, "acme"));
     let (inside, taken) = (AtomicUsize::new(0), AtomicUsize::new(0));
     let one = || {
         for _ in 0..3000 {

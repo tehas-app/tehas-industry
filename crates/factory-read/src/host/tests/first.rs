@@ -44,6 +44,11 @@ fn as_before(bench: &Bench, record: &[u8], when: &str) {
     assert_eq!(names_in(&bench.keys()), Vec::<String>::new(), "{when}");
 }
 
+/// The word that a first step is at work, or was cut off.
+fn step_word(bench: &Bench) -> std::path::PathBuf {
+    bench.records().join(NAME).join("first-step")
+}
+
 #[tokio::test]
 async fn a_yes_leads_the_reads_to_https() {
     let bench = before(&[(NAME, REPO)]).await;
@@ -56,6 +61,7 @@ async fn a_yes_leads_the_reads_to_https() {
     let passed = begun(&bench, &yes).await;
     assert_eq!(passed, only(&[Did::PinLearned(pin), Did::Compared], &[]));
     bench.is_settled("the first step").await;
+    assert!(!step_word(&bench).exists());
     let facts = bench.host().facts(NAME);
     assert!(facts.keys.iter().all(|k| k.ends.is_some()));
 
@@ -73,7 +79,7 @@ async fn a_yes_leads_the_reads_to_https() {
 /// with one key for each reader and nothing left over.
 #[tokio::test]
 async fn cut_anywhere_the_reads_stay_and_the_next_try_ends_it() {
-    let mut cuts = 0;
+    let (mut cuts, mut keys) = (0, 0);
     for at in 1.. {
         let bench = before(&[(NAME, REPO)]).await;
         let record = bench.written(NAME);
@@ -83,11 +89,21 @@ async fn cut_anywhere_the_reads_stay_and_the_next_try_ends_it() {
         }
         cuts += 1;
         assert_eq!(bench.written(NAME), record, "cut at {at}");
+        // A key that is left at the factory or in its place is known of.
+        let has_key = !bench.world().state().keys.is_empty() || !names_in(&bench.keys()).is_empty();
+        if has_key {
+            assert!(step_word(&bench).exists(), "cut at {at}");
+            assert!(Record::may_have_keys(&bench.records(), NAME, real_now()));
+        }
+        keys += usize::from(has_key);
         let yes = offered(&bench).await;
         assert_eq!(begun(&bench, &yes).await.faults, [], "cut at {at}");
         bench.is_settled(&format!("cut at {at}")).await;
     }
-    assert!(cuts > 20, "only {cuts} places");
+    assert!(
+        cuts > 20 && keys > 5,
+        "only {cuts} places, {keys} with a key"
+    );
 }
 
 /// The factory names a certificate that its port does not show: no pin is
@@ -123,6 +139,18 @@ async fn a_failed_try_leaves_no_key_behind() {
     assert_eq!(begun(&bench, &yes).await, only(&[], &[failed]));
     assert_eq!(bench.world().count("read-key make"), 2);
     as_before(&bench, &record, "a second key that is not made");
+    assert!(!step_word(&bench).exists());
+
+    // Nor is the first one removed: the word stays with it.
+    let bench = before(&[(NAME, REPO)]).await;
+    let yes = offered(&bench).await;
+    let make = format!("read-key make --name {}", world::names()[1]);
+    bench.world().state().lies = vec![
+        (make.leak(), Lie::Exits(1)),
+        ("read-key remove", Lie::Exits(1)),
+    ];
+    assert_eq!(begun(&bench, &yes).await.faults.len(), 1);
+    assert!(!bench.world().state().keys.is_empty() && step_word(&bench).exists());
 }
 
 #[tokio::test]

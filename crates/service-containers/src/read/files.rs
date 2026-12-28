@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
-use factory_read::Reader;
+use factory_read::{Reader, STAGED};
 use provision::{Machines, Service, Target};
 
 use super::ContainerKeys;
@@ -19,21 +19,26 @@ const ON: Target = Target::Service(Service::Workshop);
 /// session's is run as the session's own user, who can hold it up for as long.
 pub(super) const FILES: Duration = Duration::from_secs(8 * 60);
 
-/// A factory whose files go, and whether it may have been read over HTTPS by
-/// what the host kept of it.
+/// A factory whose files go, and whether it may have a key by what the host kept
+/// of it ([`Record::may_have_keys`](factory_read::Record::may_have_keys)).
 pub(super) type Left = (String, bool);
 
-/// The factories with a key in the folder of the watch and the console, or none
-/// where that is not known. The watch's is the first that is placed.
-pub(super) fn owners(machines: &impl Machines) -> BTreeSet<String> {
-    ContainerKeys(machines).factories().unwrap_or_default()
+/// The factories with a key in the folder of the watch and the console, or None
+/// where the container does not say. One that is not there has none. The watch's
+/// key is the first that is placed.
+pub(super) fn owners(machines: &impl Machines) -> Option<BTreeSet<String>> {
+    if machines.exists(&ON) == Ok(false) {
+        return Some(BTreeSet::new());
+    }
+    ContainerKeys(machines).factories().ok()
 }
 
 /// Removes each key file of `factories` in the container. What is not removed is
-/// said, with how a person ends it. A container that is not there has none.
-/// `clock` gives the time.
+/// said, with how a person ends it on the machines of `project`. A container that
+/// is not there has none. `clock` gives the time.
 pub(super) fn files_out(
     machines: &impl Machines,
+    project: Option<&str>,
     factories: &[Left],
     clock: impl Fn() -> Instant,
 ) -> Vec<String> {
@@ -41,7 +46,7 @@ pub(super) fn files_out(
         return Vec::new();
     }
     let Some(users) = users(machines) else {
-        return not_looked(factories);
+        return not_looked(project, factories);
     };
     let keys = ContainerKeys(machines);
     let end = clock() + FILES;
@@ -62,9 +67,10 @@ pub(super) fn files_out(
             if let Err(why) = keys.clear(reader, factory) {
                 said.push(format!(
                     "factory {factory}: a file with a key to its read port may be left in \
-                     {folder} of the workshop's container: it {why}. To remove it: sudo incus \
-                     exec {} -- runuser -u {user} -- find {folder} -name '{factory}.*' -delete",
-                    ON.name()
+                     {folder} of the workshop's container: it {why}. To remove it: {} runuser \
+                     -u {user} -- {}",
+                    in_it(project),
+                    removal(&[factory], &folder)
                 ));
             }
         }
@@ -75,46 +81,55 @@ pub(super) fn files_out(
             "{}: the files with the keys to their read ports took too long, and those of these \
              factories may be left in the workshop's container. {}",
             names.join(", "),
-            by_hand()
+            by_hand(project, &names)
         ));
     }
     said
 }
 
-/// What is said where nobody could look into the container.
-fn not_looked(factories: &[Left]) -> Vec<String> {
-    let of = |was: bool| -> Vec<&str> {
-        let of = factories.iter().filter(|(_, https)| *https == was);
-        of.map(|(name, _)| name.as_str()).collect()
-    };
-    let mut said = Vec::new();
-    let (read, never) = (of(true), of(false));
-    if !read.is_empty() {
-        said.push(format!(
-            "{}: files with the keys to their read ports may be left in the workshop's \
-             container, which does not run or does not answer. Once it runs: {}",
-            read.join(", "),
-            by_hand()
-        ));
+/// What is said of the files where nobody could look into the container. One that
+/// the host kept nothing of has none, or a way back of industry says of it what is
+/// not known.
+fn not_looked(project: Option<&str>, factories: &[Left]) -> Vec<String> {
+    let of = factories.iter().filter(|(_, may_have)| *may_have);
+    let names: Vec<&str> = of.map(|(name, _)| name.as_str()).collect();
+    if names.is_empty() {
+        return Vec::new();
     }
-    if !never.is_empty() {
-        said.push(format!(
-            "{}: not read over HTTPS as far as this host knows. Whether a first step to it that \
-             was cut off left a file was not looked at, since the workshop's container does not \
-             run or does not answer",
-            never.join(", ")
-        ));
-    }
-    said
+    vec![format!(
+        "{}: files with the keys to their read ports may be left in the workshop's container, \
+         which does not run or does not answer. Once it runs: {}",
+        names.join(", "),
+        by_hand(project, &names)
+    )]
 }
 
-fn by_hand() -> String {
+/// How a person removes the files of `factories`, and no others: the keys of the
+/// rest may be in use.
+fn by_hand(project: Option<&str>, factories: &[&str]) -> String {
+    let folders = format!("{} {MILLS_ROOT}/*/read-keys", super::keys_folder());
     format!(
-        "To see them: sudo incus exec {} -- sh -c 'find {} {MILLS_ROOT}/*/read-keys -type f'; \
-         with -delete after -type f it removes them",
-        ON.name(),
-        super::keys_folder()
+        "To remove them: {} sh -c '{}'",
+        in_it(project),
+        removal(factories, &folders)
     )
+}
+
+/// The beginning of a command that a person runs in the container.
+fn in_it(project: Option<&str>) -> String {
+    let project = project.map(|p| format!("--project {p} "));
+    let project = project.unwrap_or_default();
+    format!("sudo incus {project}exec {} --", ON.name())
+}
+
+/// The command that removes the key files of `factories` in `folders`, and what a
+/// cut step staged of them, as `read-keys clear` does. It can stand in single
+/// quotes.
+fn removal(factories: &[&str], folders: &str) -> String {
+    let of = |f: &&str| [format!("\"{f}.*\""), format!("\"{STAGED}{f}.*\"")];
+    let names: Vec<String> = factories.iter().flat_map(of).collect();
+    let names = names.join(" -o -name ");
+    format!("find {folders} -maxdepth 1 \\( -name {names} \\) -delete")
 }
 
 /// The users of the container by name, or none where it does not say.

@@ -34,6 +34,12 @@ impl Mark {
         Some(Mark(mark.map(|b| format!("{b:02x}")).collect()))
     }
 
+    /// What the names of all keys begin with that this host has at a factory. A
+    /// second host's begin otherwise.
+    pub fn names(&self) -> String {
+        format!("industry-{}-", self.0)
+    }
+
     pub fn as_str(&self) -> &str {
         &self.0
     }

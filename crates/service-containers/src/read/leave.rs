@@ -19,10 +19,11 @@ use crate::fence;
 /// After the move of `factory` to a release without the interface, done or not.
 /// Its reads go by MCP again once its own answer says that the interface is
 /// gone, and not before: until then they stop. What a person is to know comes
-/// back.
+/// back. `project` is that of `machines`, for what a person is told to run.
 pub async fn moved_back<B: Backend>(
     l: &Layout,
     machines: &(impl Machines + Sync),
+    project: Option<&str>,
     backend: &B,
     factory: &str,
 ) -> Result<Vec<String>, String> {
@@ -35,7 +36,27 @@ pub async fn moved_back<B: Backend>(
     match features {
         Features::Without => {
             let held = Writing::take(&l.read_records(), factory).await;
-            let held = held.map_err(|e| e.to_string())?;
+            let held = match held {
+                Ok(held) => held,
+                Err(RecordError::Busy) => {
+                    return Err(format!(
+                        "{factory} has moved, and its reads stand still: {}. Run the same command \
+                         again, which leads them to MCP and moves nothing",
+                        RecordError::Busy
+                    ));
+                }
+                // It would end so each time. The files go all the same, or are named:
+                // the port that they are for is gone.
+                Err(e) => {
+                    let left = [(factory.to_owned(), true)];
+                    let mut said = vec![format!(
+                        "{factory} has moved, and its reads stand still: {e}. To mend it: {}",
+                        mends(l, factory, &e)
+                    )];
+                    said.extend(files::files_out(machines, project, &left, Instant::now));
+                    return Err(said.join("\n"));
+                }
+            };
             match Record::back_to_mcp(&held, features, Utc::now()) {
                 Ok(()) => said.push(format!("{factory} is read by MCP again")),
                 Err(RecordError::Unchanged) => {}
@@ -46,7 +67,7 @@ pub async fn moved_back<B: Backend>(
                 )),
             }
             let left = [(factory.to_owned(), true)];
-            said.extend(files::files_out(machines, &left, Instant::now));
+            said.extend(files::files_out(machines, project, &left, Instant::now));
         }
         Features::With => said.push(format!(
             "{factory} has not moved, and is read over HTTPS as before once its read server runs. \
@@ -65,6 +86,23 @@ pub async fn moved_back<B: Backend>(
     };
     said.extend(write_list(l, machines, but, Utc::now())?);
     Ok(said)
+}
+
+/// The step out of `fault`, by which the record of a factory that has moved could not
+/// be held.
+fn mends(l: &Layout, factory: &str, fault: &RecordError) -> String {
+    let records = l.read_records();
+    match fault {
+        // The folder is made anew, and the record says MCP.
+        RecordError::Missing => format!("sudo industry read first {factory}"),
+        RecordError::Open | RecordError::NotOurs | RecordError::Unreadable => format!(
+            "make {} and {} folders of root's own that nobody else can write in, then run the \
+             same command again",
+            records.display(),
+            Record::folder(&records, factory).display()
+        ),
+        _ => "look whether the host's disk is full, then run the same command again".to_owned(),
+    }
 }
 
 /// The factories whose records say HTTPS.
@@ -125,16 +163,18 @@ pub async fn leave<R: Runner, B: Backend>(
     let known = known.unwrap_or_default();
     let records = l.read_records();
     let recorded = recorded(l)?;
-    // Before a record says MCP: which of them went over HTTPS.
-    let was_https = |name: &str| Record::may_have_been_https(&records, name, Utc::now());
-    let placed = files::owners(machines);
+    // Before a record says MCP: which of them may have a key.
+    let may_have = |name: &str| Record::may_have_keys(&records, name, Utc::now());
+    let looked = files::owners(machines);
+    let is_known = looked.is_some();
+    let placed = looked.unwrap_or_default();
     let mut names = known.clone();
     names.extend(listed(l));
     names.extend(recorded.iter().cloned());
     names.extend(placed.iter().cloned());
     let left: Vec<files::Left> = names
         .into_iter()
-        .map(|n| (n.clone(), was_https(&n)))
+        .map(|n| (n.clone(), may_have(&n)))
         .collect();
 
     for name in known.iter().filter(|name| !recorded.contains(name)) {
@@ -165,7 +205,7 @@ pub async fn leave<R: Runner, B: Backend>(
     // The files last: while one is there the next run asks the factory too.
     let asked = left
         .iter()
-        .filter(|(name, was)| *was || placed.contains(name));
+        .filter(|(name, may_have)| *may_have || placed.contains(name));
     let asked: Vec<String> = asked.map(|(name, _)| name.clone()).collect();
     match mark {
         _ if asked.is_empty() => {}
@@ -173,17 +213,31 @@ pub async fn leave<R: Runner, B: Backend>(
             for (name, why) in remove_keys(backend, &asked, mark).await {
                 say(&format!(
                     "factory {name}: its keys to the read port may be left there: {why}. {}",
-                    ENDED_THERE
+                    ended_there(Some(mark))
                 ));
             }
         }
         None => say(&format!(
             "{}: this host has no machine id, by which it knows its keys at a factory, so those \
-             to the read ports are left there. {ENDED_THERE}",
-            asked.join(", ")
+             to the read ports are left there. {}",
+            asked.join(", "),
+            ended_there(None)
         )),
     }
-    let files = files::files_out(machines, &left, Instant::now);
+    let never = left.iter().filter(|(_, may_have)| !may_have);
+    let never: Vec<&str> = never.map(|(name, _)| name.as_str()).collect();
+    if !is_known && !never.is_empty() {
+        // The host knows of no key of theirs. The container could name one all
+        // the same, where the host's own files were lost or put back.
+        say(&format!(
+            "{}: not read over HTTPS as far as this host knows, so they were not asked for keys. \
+             The workshop's container does not say whose keys it has. If one of them has a key of \
+             this host's: {}",
+            never.join(", "),
+            ended_there(mark)
+        ));
+    }
+    let files = files::files_out(machines, r.project(), &left, Instant::now);
     files.iter().for_each(|line| say(line));
     // Once more: a pull of the settings writes the units, and starts the pass
     // where a record still said HTTPS. By now none does that could be led.
@@ -208,10 +262,22 @@ pub async fn leave<R: Runner, B: Backend>(
     Ok(())
 }
 
-/// How a person ends the keys that stay at a factory.
-const ENDED_THERE: &str = "No reader uses them any more, and each ends by itself within 90 days. \
-                           To end them now, as the factory's user: tehas read-key list, then tehas \
-                           read-key remove ID for each whose name begins with industry-";
+/// How a person ends the keys that stay at a factory, of the host with `mark`. One
+/// without cannot tell its own from another host's, whose readers may need them.
+fn ended_there(mark: Option<&Mark>) -> String {
+    let (names, another) = match mark {
+        Some(mark) => (mark.names(), ""),
+        None => (
+            "industry-".to_owned(),
+            ". Those of a second industry host begin so too, and its readers need them",
+        ),
+    };
+    format!(
+        "No reader of this host uses them any more, and each ends by itself within 90 days. To \
+         end them now, as the factory's user: tehas read-key list, then tehas read-key remove ID \
+         for each whose name begins with {names}{another}"
+    )
+}
 
 /// Stops and disables the host's unit `unit` and removes its file. The file
 /// goes last, so a run that was cut off does it again.

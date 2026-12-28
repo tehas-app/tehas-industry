@@ -216,17 +216,20 @@ pub fn is_left_over(l: &Layout, factory: &str) -> Result<bool, String> {
 /// Forgets how `factory` was read, once its machine is destroyed. It goes by all
 /// that may be left: the name, the record, the line of the list and the files in
 /// the container. The name goes last: cut off before, the same command again
-/// does the rest. Names that were lost are not begun anew here.
+/// does the rest. Names that were lost are not begun anew here. `project` is that
+/// of `machines`, for what a person is told to run.
 pub async fn gone(
     l: &Layout,
     machines: &(impl Machines + Sync),
+    project: Option<&str>,
     factory: &str,
 ) -> Result<Vec<String>, String> {
     let records = l.read_records();
-    if known(l)?.is_none() && !records.exists() {
+    // The names and the records may both be lost while the rest is there.
+    if known(l)?.is_none() && !is_here(l) && !l.read_factories().exists() {
         return Ok(Vec::new());
     }
-    let left = Record::may_have_been_https(&records, factory, Utc::now());
+    let left = Record::may_have_keys(&records, factory, Utc::now());
     let left = [(factory.to_owned(), left)];
     let mut said = Vec::new();
     // The records' folder may be lost and the rest be there.
@@ -235,10 +238,11 @@ pub async fn gone(
         false => None,
     };
     let held = held.transpose().map_err(|e| e.to_string())?;
-    if l.read_factories().exists() {
-        said.extend(write_list(l, machines, But::Without(factory), Utc::now())?);
+    match held {
+        Some(_) => said.extend(write_list(l, machines, But::Without(factory), Utc::now())?),
+        None => line_out(l, factory)?,
     }
-    said.extend(files_out(machines, &left, Instant::now));
+    said.extend(files_out(machines, project, &left, Instant::now));
     if let Some(held) = held {
         Record::remove(held).map_err(|e| e.to_string())?;
     }
@@ -249,6 +253,24 @@ pub async fn gone(
         put_known(l, &names)?;
     }
     Ok(said)
+}
+
+/// Takes the line of `factory` out of the list, and leaves the others as they
+/// are. The records are lost where this is needed: a list made of them would be
+/// empty, and nothing would tell any more that factories were read over HTTPS.
+fn line_out(l: &Layout, factory: &str) -> Result<(), String> {
+    let _held = lock(l)?;
+    let path = l.read_factories();
+    let text = match fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(at(&path, e)),
+    };
+    let own = format!("{factory}.incus ");
+    let kept = text
+        .split_inclusive('\n')
+        .filter(|line| !line.starts_with(&own));
+    put(&path, &kept.collect::<String>())
 }
 
 /// Whether the record of `factory` says HTTPS.

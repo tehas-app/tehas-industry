@@ -9,7 +9,7 @@
 use std::net::Ipv4Addr;
 
 use crate::create::{ASK_BOUND, ISOLATED, Runner};
-use crate::machines::{Ended, Fault, Got, GuestCommand, Machines, Nic, Run, Service, Target, Who};
+use crate::machines::{Fault, Got, GuestCommand, Lease, Machines, Nic, Run, Service, Target, Who};
 
 /// The address that the machine `on` is held to, or none.
 pub fn held(machines: &impl Machines, on: &Target) -> Got<Option<Ipv4Addr>> {
@@ -104,14 +104,9 @@ fn anothers(
     let mut others = leases
         .iter()
         .filter(|lease| lease.at == at && lease.machine != on.name());
-    Ok(others.next().map(|other| {
-        // A name of the host's own list, and still no line of ours.
-        let is_plain = |c: char| c.is_ascii_alphanumeric() || "-._".contains(c);
-        match other.machine.chars().all(is_plain) && !other.machine.is_empty() {
-            true => format!("that of the machine {}", other.machine),
-            false => "that of another machine".to_owned(),
-        }
-    }))
+    // A name of the host's own list, and still no line of ours.
+    let whose = |other: &Lease| format!("that of the machine {}", bounded::word(&other.machine));
+    Ok(others.next().map(whose))
 }
 
 /// The one address on the bridge that the machine `on` says it has.
@@ -135,10 +130,6 @@ fn addresses(machines: &impl Machines, on: &Target) -> Result<Vec<u8>, String> {
     let ran = ran.map_err(|e| e.to_string())?;
     match ran.ended.ok() {
         true => Ok(ran.stdout),
-        // Its own words stay out of a line of ours.
-        false => Err(match ran.ended {
-            Ended::Exit(status) => format!("its answer ended with {status}"),
-            _ => "it gave no answer in time".to_owned(),
-        }),
+        false => Err(ran.failure()),
     }
 }

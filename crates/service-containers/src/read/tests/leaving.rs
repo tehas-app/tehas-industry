@@ -12,7 +12,7 @@ use provision::layout::{READ_FORWARD, READ_PASS};
 use provision::{Ended, GuestPath, Ran};
 
 use super::*;
-use crate::read::{gone, is_left_over, leave, led_back, moved_back, over_https};
+use crate::read::{files_out, gone, is_left_over, leave, led_back, moved_back, over_https};
 
 /// The host: its commands and the container of the workshop, whose key files
 /// are in `keys`. From the step `ends` on nothing is done any more.
@@ -444,7 +444,7 @@ async fn a_factory_is_led_back_only_when_it_says_that_it_moved() {
         let host = Host::new(&l);
         write_list(&l, &host.machines, But::Without("acme"), now()).unwrap();
         let factories = Factories::with(features);
-        let said = moved_back(&l, &host.machines, &factories, "acme").await;
+        let said = moved_back(&l, &host.machines, None, &factories, "acme").await;
         assert!(!said.unwrap().is_empty());
         assert_eq!(is_https(&l, "acme"), https, "{features:?}");
         assert_eq!(list(&l).contains("acme.incus"), listed, "{features:?}");
@@ -459,7 +459,7 @@ async fn a_factory_is_led_back_only_when_it_says_that_it_moved() {
 async fn a_destroyed_factory_leaves_nothing_and_its_name_is_free() {
     let (_dir, l) = self::host();
     let host = Host::new(&l);
-    let said = gone(&l, &host.machines, "acme").await.unwrap();
+    let said = gone(&l, &host.machines, None, "acme").await.unwrap();
     assert_eq!(said, Vec::<String>::new());
     assert_eq!(road(&l, "acme"), Err(RecordError::Missing));
     assert!(!list(&l).contains("acme") && list(&l).contains("beta"));
@@ -471,14 +471,17 @@ async fn a_destroyed_factory_leaves_nothing_and_its_name_is_free() {
             .iter()
             .any(|f| f.starts_with("acme"))
     );
-    assert_eq!(gone(&l, &host.machines, "acme").await.unwrap().len(), 0);
+    assert_eq!(
+        gone(&l, &host.machines, None, "acme").await.unwrap().len(),
+        0
+    );
     // Another of that name is a new one.
     assert_eq!(first(&l, &["acme"]), Vec::<String>::new());
     assert_eq!(road(&l, "acme"), Ok(Road::Mcp));
 
     // Ended before the name went: the same command does the rest.
     fs::remove_file(l.read_records().join("beta/record.json")).unwrap();
-    gone(&l, &host.machines, "beta").await.unwrap();
+    gone(&l, &host.machines, None, "beta").await.unwrap();
     assert_eq!(fs::read_to_string(l.read_known()).unwrap(), "acme\ngamma\n");
 }
 
@@ -504,9 +507,19 @@ async fn a_destroy_takes_the_key_files_whatever_the_record_says() {
         .lock()
         .unwrap()
         .insert("gamma.watch.00030001".to_owned());
-    let said = gone(&l, &host.machines, "gamma").await.unwrap();
+    let said = gone(&l, &host.machines, None, "gamma").await.unwrap();
     assert_eq!((keys_of(&host, "gamma"), said), (vec![], vec![]));
 
+    // One that is not there has no file. One that is stopped may have some.
+    {
+        let (_dir, l) = self::host();
+        let host = Host::new(&l);
+        host.machines.machine(&workshop(), Presence::Missing);
+        let (done, said) = left(&host, &l, &Factories::with(Some(""))).await;
+        assert_eq!(done, Ok(()));
+        let may = of(&said, "may be left in the workshop's container");
+        assert_eq!(may.len(), 0, "{said:#?}");
+    }
     host.machines.machine(&workshop(), Presence::Stopped);
     let (done, said) = left(&host, &l, &Factories::with(Some(""))).await;
     assert_eq!(done, Ok(()));
@@ -516,7 +529,7 @@ async fn a_destroy_takes_the_key_files_whatever_the_record_says() {
         "{said:#?}"
     );
     host.machines.machine(&workshop(), Presence::Running);
-    let said = gone(&l, &host.machines, "acme").await.unwrap();
+    let said = gone(&l, &host.machines, None, "acme").await.unwrap();
     assert_eq!((keys_of(&host, "acme"), said), (vec![], vec![]));
     assert!(!keys_of(&host, "beta").is_empty());
 }
@@ -529,7 +542,7 @@ async fn a_destroy_goes_by_each_trace_that_is_left() {
     let (_dir, l) = self::host();
     let host = Host::new(&l);
     fs::remove_file(l.read_known()).unwrap();
-    gone(&l, &host.machines, "acme").await.unwrap();
+    gone(&l, &host.machines, None, "acme").await.unwrap();
     assert_eq!(keys_of(&host, "acme"), Vec::<String>::new());
     assert_eq!(road(&l, "acme"), Err(RecordError::Missing));
     assert!(!list(&l).contains("acme") && list(&l).contains("beta"));
@@ -538,10 +551,30 @@ async fn a_destroy_goes_by_each_trace_that_is_left() {
     let (_dir, l) = self::host();
     let host = Host::new(&l);
     fs::remove_dir_all(l.read_records()).unwrap();
-    gone(&l, &host.machines, "acme").await.unwrap();
+    gone(&l, &host.machines, None, "acme").await.unwrap();
     assert_eq!(keys_of(&host, "acme"), Vec::<String>::new());
-    assert!(!list(&l).contains("acme") && !l.read_records().exists());
+    // The line of beta stays: it tells that factories were read over HTTPS.
+    let of_beta = "beta.incus 192.0.2.22:8083\n";
+    assert!(list(&l) == of_beta && !l.read_records().exists());
     assert_eq!(fs::read_to_string(l.read_known()).unwrap(), "beta\ngamma\n");
+
+    // Both are lost. No other factory is taken for a new one after it.
+    let (_dir, l) = self::host();
+    let host = Host::new(&l);
+    fs::remove_dir_all(l.read_records()).unwrap();
+    fs::remove_file(l.read_known()).unwrap();
+    gone(&l, &host.machines, None, "acme").await.unwrap();
+    assert_eq!(keys_of(&host, "acme"), Vec::<String>::new());
+    assert!(!keys_of(&host, "beta").is_empty());
+    assert_eq!(list(&l), of_beta);
+    assert_eq!(first(&l, &["beta"]).len(), 1);
+    assert_eq!(road(&l, "beta"), Err(RecordError::Missing));
+
+    // A host that never had any of it is not touched.
+    let (_dir, l) = self::host();
+    let host = FakeMachines::new();
+    assert_eq!(gone(&l, &host, None, "acme").await, Ok(Vec::new()));
+    assert_eq!(host.calls(), []);
 }
 
 /// The folder of a destroyed factory goes whole, with the lock in it.
@@ -550,7 +583,7 @@ async fn a_destroy_leaves_no_folder() {
     let (_dir, l) = self::host();
     let host = Host::new(&l);
     fs::write(l.read_records().join("acme/.record.json.tmp.1.1"), "").unwrap();
-    gone(&l, &host.machines, "acme").await.unwrap();
+    gone(&l, &host.machines, None, "acme").await.unwrap();
     assert!(!l.read_records().join("acme").exists());
     assert!(l.read_records().join("beta").exists());
 }
@@ -636,8 +669,8 @@ async fn a_way_back_where_nothing_went_over_https_raises_no_alarm() {
         assert_eq!(done, Ok(()));
         assert_eq!(of(&said, "may be left").len(), 0, "{said:#?}");
         // One line for both, and only where there is a place to look into.
-        let looked = of(&said, "was not looked at").len();
-        assert_eq!(looked, usize::from(presence == Presence::Stopped));
+        let unsaid = of(&said, "does not say whose keys it has").len();
+        assert_eq!(unsaid, usize::from(presence == Presence::Stopped));
     }
     assert_eq!(*factories.ran.lock().unwrap(), Vec::<String>::new());
 }
@@ -698,7 +731,7 @@ async fn a_moved_factory_with_a_damaged_record_is_told() {
     let (_dir, l) = self::host();
     let host = Host::new(&l);
     fs::write(l.read_records().join("acme/record.json"), "{").unwrap();
-    let said = moved_back(&l, &host.machines, &Factories::with(Some("")), "acme").await;
+    let said = moved_back(&l, &host.machines, None, &Factories::with(Some("")), "acme").await;
     let said = said.unwrap();
     assert_eq!(of(&said, "its reads stay stopped").len(), 1, "{said:#?}");
     assert!(matches!(road(&l, "acme"), Err(RecordError::Damaged(_))));
@@ -749,4 +782,207 @@ fn a_session_is_shown_a_folder_and_not_a_file() {
     let same = |at: &Path| fs::metadata(at).unwrap().ino() == before.metadata().unwrap().ino();
     assert!(own.is_dir() && same(&own));
     assert_eq!(mode(&own), 0o755);
+}
+
+/// The command that a person is told to run, run here: it takes the key files of
+/// the factories that it is for, those that a cut step staged too, and nothing
+/// else. It names the project of the machines.
+#[test]
+fn the_command_for_the_files_takes_what_is_left_and_no_more() {
+    let (acme, beta) = (("acme".to_owned(), true), ("beta".to_owned(), true));
+    let keys = [
+        "acme.watch.00010001",
+        ".new-acme.watch.00010002",
+        "beta.console.00020001",
+        ".new-beta.console.00020002",
+        "acme-web.watch.00030001",
+        ".new-acme-web.watch.00030002",
+    ];
+    let (_dir, l) = self::host();
+    let host = Host::new(&l);
+    // Each step fails: a command for each folder of a factory. Nobody could
+    // look: one for all.
+    host.machines.guest(|_, run, _, _| {
+        let first = run.cmd.args().first().map(String::as_str);
+        (first == Some("read-keys")).then(|| ended(74, String::new()))
+    });
+    let told = |of: &[(String, bool)]| {
+        let said = files_out(&host.machines, Some("made-up"), of, Instant::now);
+        let named = |line: &String| line.contains(" --project made-up exec workshop -- ");
+        assert!(said.iter().all(named), "{said:#?}");
+        said
+    };
+    let single = told(std::slice::from_ref(&acme));
+    assert_eq!(single.len(), 2, "{single:#?}");
+    host.machines.machine(&workshop(), Presence::Stopped);
+    let both = told(&[acme, beta]);
+    assert_eq!(both.len(), 1, "{both:#?}");
+
+    let mill = crate::workshop::Mill::of("acme").read_keys();
+    let shared = crate::read::keys_folder();
+    let of_both = [shared.as_str(), mill.as_str()];
+    for (line, folders, left) in [
+        (&single[0], &of_both[..1], 4),
+        (&single[1], &of_both[1..], 4),
+        (&both[0], &of_both[..], 2),
+    ] {
+        let dir = TestDir::new("industry-read-by-hand");
+        let here = |folder: &str| dir.join(folder.trim_start_matches('/'));
+        for folder in of_both {
+            fs::create_dir_all(here(folder)).unwrap();
+            for name in keys {
+                fs::write(here(folder).join(name), "").unwrap();
+            }
+        }
+        // What stands in the container is in a folder of the test's own here.
+        let from = line.find("find /").unwrap();
+        let to = line.find("-delete").unwrap() + "-delete".len();
+        let root = format!(" {}/var/lib/", dir.display());
+        let command = line[from..to].replace(" /var/lib/", &root);
+        let mut sh = std::process::Command::new("sh");
+        assert!(sh.args(["-c", &command]).status().unwrap().success());
+        for folder in folders {
+            let names = fs::read_dir(here(folder)).unwrap();
+            let names = names.map(|e| e.unwrap().file_name().into_string().unwrap());
+            let names: BTreeSet<String> = names.collect();
+            assert_eq!(names.len(), left, "{command}: {names:?}");
+            assert!(names.contains(keys[4]) && names.contains(keys[5]));
+            assert!(!names.contains(keys[0]) && !names.contains(keys[1]));
+        }
+    }
+}
+
+/// Another command has the record for longer than it is waited for, at the end of
+/// a move: it is said whose reads stand still, and what ends that.
+#[tokio::test(start_paused = true)]
+async fn a_record_that_is_held_at_the_end_of_a_move_is_told_with_the_next_step() {
+    let (_dir, l) = self::host();
+    let host = Host::new(&l);
+    let held = Writing::take_now(&l.read_records(), "acme").unwrap();
+    let factories = Factories::with(Some(""));
+    let back = || moved_back(&l, &host.machines, None, &factories, "acme");
+    let why = back().await.unwrap_err();
+    for part in [
+        "acme has moved",
+        "stand still",
+        "Run the same command again",
+    ] {
+        assert!(why.contains(part), "{part}: {why}");
+    }
+    drop(held);
+    back().await.unwrap();
+    assert_eq!(road(&l, "acme"), Ok(Road::Mcp));
+}
+
+/// The folder of the records is lost at the end of a move, or another user's: the same
+/// command would end so each time. It is said what is wrong and what mends it, and no
+/// key file of the factory stays unsaid.
+#[tokio::test]
+async fn a_move_whose_record_cannot_be_held_says_what_mends_it() {
+    for (is_lost, mends) in [
+        (true, "To mend it: sudo industry read first acme"),
+        (false, "To mend it: make "),
+    ] {
+        for is_down in [false, true] {
+            let (_dir, l) = self::host();
+            let host = Host::new(&l);
+            match is_lost {
+                true => fs::remove_dir_all(l.read_records()).unwrap(),
+                false => {
+                    let open = fs::Permissions::from_mode(0o777);
+                    fs::set_permissions(l.read_records(), open).unwrap();
+                }
+            }
+            if is_down {
+                host.machines.machine(&workshop(), Presence::Stopped);
+            }
+            let moved = Factories::with(Some(""));
+            let why = moved_back(&l, &host.machines, None, &moved, "acme")
+                .await
+                .unwrap_err();
+            assert!(why.contains(mends), "{why}");
+            assert!(!why.contains("which leads them to MCP"), "{why}");
+            let keys = host.keys.lock().unwrap().clone();
+            let has_files = keys.iter().any(|f| f.starts_with("acme."));
+            assert_eq!(has_files, is_down);
+            assert_eq!(why.contains("files with the keys"), is_down, "{why}");
+            assert!(keys.iter().any(|f| f.starts_with("beta.")));
+        }
+    }
+}
+
+/// Without a machine id this host cannot tell its keys from another's. Each line that
+/// has a person remove some says so, that on factories which were never read over HTTPS
+/// too.
+#[tokio::test]
+async fn each_word_on_keys_without_a_mark_warns_of_a_second_host() {
+    let (_dir, l) = self::host();
+    let host = Host::new(&l);
+    host.machines.machine(&workshop(), Presence::Stopped);
+    let (f, mut said) = (Factories::with(Some("")), Vec::new());
+    let mut say = |line: &str| said.push(line.to_owned());
+    let done = leave(&host, &host.machines, &l, true, &f, None, &mut say).await;
+    assert_eq!(done, Ok(()));
+    let removes = said.iter().filter(|l| l.contains("read-key remove"));
+    let removes: Vec<_> = removes.collect();
+    assert!(removes.len() >= 2, "{said:?}");
+    assert!(removes.iter().any(|l| l.starts_with("gamma: ")), "{said:?}");
+    let warns = |l: &&&String| l.contains("second industry host");
+    assert_eq!(
+        removes.iter().filter(warns).count(),
+        removes.len(),
+        "{said:?}"
+    );
+}
+
+/// A first step to HTTPS was cut off once gamma had a key: its record says MCP,
+/// and the word beside it that a step began. The factory is asked for its keys
+/// though the container does not say that it has one of gamma's.
+#[tokio::test]
+async fn a_key_of_a_cut_first_step_is_removed_at_the_factory() {
+    for is_down in [false, true] {
+        let (_dir, l) = self::host();
+        let host = Host::new(&l);
+        fs::write(l.read_records().join("gamma/first-step"), "").unwrap();
+        match is_down {
+            true => {
+                host.machines.machine(&workshop(), Presence::Stopped);
+            }
+            false => {
+                host.machines.guest(|_, run, _, _| {
+                    let step = run.cmd.args().get(1).map(String::as_str);
+                    (step == Some("factories")).then(|| ended(74, String::new()))
+                });
+            }
+        }
+        let f = Factories::with(Some(r#","read-interface""#));
+        let (done, said) = left(&host, &l, &f).await;
+        assert_eq!(done, Ok(()));
+        let ran = f.ran.lock().unwrap().clone();
+        let removed = "gamma: read-key remove 0a0a0a0a --json".to_owned();
+        assert!(ran.contains(&removed), "{is_down}: {ran:?}");
+        let files = of(&said, "may be left in the workshop's container");
+        assert_eq!(files.iter().any(|line| line.contains("gamma")), is_down);
+    }
+}
+
+/// Nothing on the host tells of a key of gamma's, and the container does not say
+/// whose it has: that is said, with how a key at the factory is ended.
+#[tokio::test]
+async fn a_container_that_does_not_name_its_keys_is_told() {
+    let (_dir, l) = self::host();
+    let host = Host::new(&l);
+    host.machines.guest(|_, run, _, _| {
+        let step = run.cmd.args().get(1).map(String::as_str);
+        (step == Some("factories")).then(|| ended(74, String::new()))
+    });
+    let (done, said) = left(&host, &l, &Factories::with(Some(""))).await;
+    assert_eq!(done, Ok(()));
+    let told = of(&said, "does not say whose keys it has");
+    assert!(
+        told.len() == 1 && told[0].starts_with("gamma: "),
+        "{said:#?}"
+    );
+    let own = mark().names();
+    assert!(told[0].contains("tehas read-key remove") && told[0].ends_with(&own));
 }

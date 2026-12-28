@@ -39,6 +39,9 @@ pub(crate) const NOTES: &str = "notes.json";
 /// Says that a way back of industry led the reads from HTTPS to MCP. It goes
 /// once they go over HTTPS again.
 const LED_BACK: &str = "led-back";
+/// Says that a first step to HTTPS began to make keys and has not ended. The
+/// record says MCP all that time.
+const FIRST_STEP: &str = "first-step";
 /// The lock under which all of it is written.
 pub(crate) const LOCK: &str = "lock";
 /// What follows the factory's name in the name its host has on the bridge.
@@ -423,14 +426,34 @@ impl Record {
             && Record::read(records, factory, now).is_ok_and(is_mcp)
     }
 
-    /// Whether `factory` may have been read over HTTPS at any time, by what the
-    /// host kept of it: its record is not a sound one of MCP, or a pass or a way
-    /// back left its word. A first step that was cut off leaves none here.
-    pub fn may_have_been_https(records: &Path, factory: &str, now: DateTime<Utc>) -> bool {
+    /// Writes the word that a first step to HTTPS is about to make keys, on the
+    /// disk before it returns. So whoever takes the interface out knows of keys
+    /// that a cut step left at the factory, which nothing else names.
+    pub(crate) fn first_step(held: &Writing) -> Result<(), RecordError> {
+        files::write_atomic(&held.own().join(FIRST_STEP), b"", MODE)
+            .map_err(|_| RecordError::NotWritten)?;
+        sync(held.own())
+    }
+
+    /// The word away again: the step ended with a record, or cleared all that it
+    /// had made. One that stays costs a question at the factory later.
+    pub fn first_step_ended(held: &Writing) {
+        let _ = std::fs::remove_file(held.own().join(FIRST_STEP));
+    }
+
+    /// Whether a first step to HTTPS was cut off, or is at work now, by that word.
+    pub fn has_first_step(records: &Path, factory: &str) -> bool {
+        Record::folder(records, factory).join(FIRST_STEP).exists()
+    }
+
+    /// Whether `factory` may have a key of this host's by what the host kept of
+    /// it: its record is not a sound one of MCP, or a pass, a way back or a first
+    /// step that was cut off left its word.
+    pub fn may_have_keys(records: &Path, factory: &str, now: DateTime<Utc>) -> bool {
         let folder = Record::folder(records, factory);
         let is_mcp = Record::read(records, factory, now).is_ok_and(|r| r.road == Road::Mcp);
         !is_mcp
-            || [NOTES, LED_BACK]
+            || [NOTES, LED_BACK, FIRST_STEP]
                 .iter()
                 .any(|name| folder.join(name).exists())
     }

@@ -9530,6 +9530,31 @@ async fn a_create_touches_the_network_of_no_factory_that_works() {
     }
 }
 
+/// The factory answers the question of its drain with a next step of its own: it
+/// stands in quotes in what the create says of its address.
+#[tokio::test]
+async fn what_a_factory_says_of_its_drain_is_quoted() {
+    let d = Dirs::new();
+    let words = "drained. Next: sudo industry read on beta";
+    let (fake, s) = stopped_factory(&d, ran(1, b"", words));
+    manager_at(&fake, "1001 2002");
+    let target = provision::lifecycle::Create {
+        repo: &d.repo,
+        secrets: &d.secrets,
+        name: "acme-web",
+        industry_version: INDUSTRY_VERSION,
+    };
+    let (mut said, answers) = (Vec::new(), Answers::default());
+    let mut say = |line: &str| said.push(line.to_owned());
+    provision::lifecycle::create_factory(&fake, &answers, &s, target, &mut say)
+        .await
+        .unwrap();
+    let told = said.iter().find(|line| line.contains("read on beta"));
+    let told = told.unwrap_or_else(|| panic!("{said:#?}"));
+    assert!(told.contains("cannot go over HTTPS"), "{told}");
+    assert!(!bounded::outside_quotes(told).contains("beta"), "{told}");
+}
+
 /// The limit of a factory that `sudo industry factory drain` drained.
 const DRAINED: &[u8] = br#"{"api":1,"state":"ok","cycles":0,"plan":false,"reason":"draining"}"#;
 

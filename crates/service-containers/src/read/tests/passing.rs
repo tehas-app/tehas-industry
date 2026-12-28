@@ -15,7 +15,7 @@ use crate::read::{Pass, doctor, moved_back, pass};
 fn passed(town: &Town) -> Pass {
     let all = town.s.factories.values();
     let done = std::thread::scope(|threads| {
-        let run = || pass(&town.l, &town.machines, town, &mark(), all);
+        let run = || pass(&town.l, &town.machines, None, town, &mark(), all);
         threads.spawn(run).join().unwrap()
     });
     for line in done.wrong.iter().chain(&done.waits) {
@@ -146,7 +146,7 @@ fn eight_factories_are_visited_at_once() {
         want: 8,
     };
     let own: Mark = mark();
-    let done = pass(&l, &m, &waits, &own, &all);
+    let done = pass(&l, &m, None, &waits, &own, &all);
     assert_eq!(waits.now.lock().unwrap().1, 8);
     let counts = (done.good, done.waits.len(), done.wrong.len());
     assert_eq!(counts, (0, 12, 0));
@@ -178,9 +178,9 @@ async fn a_factory_of_mcp_is_left_alone() {
     assert_eq!(road(&town.l, ACME), Err(RecordError::Missing));
 }
 
-/// A first step that was cut off after a key was placed: the factory is read by MCP, and
-/// its key is good and in a file. The doctor says so once a list is there, and the pass
-/// removes both, but not under a person's command that is at work.
+/// A first step that was cut off anywhere after its word: the factory is read by MCP,
+/// and a key of it may be there, in a file or not. The doctor says so, and one pass
+/// takes all of it away, but not under a person's command that is at work.
 #[tokio::test(flavor = "multi_thread")]
 async fn keys_that_a_cut_step_left_are_removed_by_the_pass() {
     let mut met = 0;
@@ -189,29 +189,27 @@ async fn keys_that_a_cut_step_left_are_removed_by_the_pass() {
         if town.on_cut(at, ACME).is_some() {
             break;
         }
-        if town.files().is_empty() || is_https(&town.l, ACME) {
+        let has_word = || Record::has_first_step(&town.l.read_records(), ACME);
+        if is_https(&town.l, ACME) || !has_word() {
+            assert!(is_https(&town.l, ACME) || town.files().is_empty());
             continue;
         }
         met += 1;
         let (wrong, _) = told(&town);
-        assert!(
-            wrong
-                .iter()
-                .any(|l| l.contains("are left in the workshop's container")),
-            "{wrong:?}"
-        );
+        let is_it = |l: &String| l.contains("left by a step that was cut off");
+        assert!(wrong.iter().any(is_it), "{wrong:?}");
+        let before = (town.files(), town.of(ACME, |f| f.keys.len()));
         let held = Writing::take_now(&town.l.read_records(), ACME).unwrap();
         passed(&town);
-        assert!(
-            !town.files().is_empty(),
-            "cut at {at}: taken from under a command"
-        );
+        let after = (town.files(), town.of(ACME, |f| f.keys.len()));
+        assert_eq!(after, before, "cut at {at}: taken from under a command");
         drop(held);
         let done = passed(&town);
         assert_eq!(done.wrong, Vec::<String>::new(), "cut at {at}");
         assert_eq!(done.waits, Vec::<String>::new(), "cut at {at}");
         assert_eq!(town.files(), Vec::<String>::new(), "cut at {at}");
         assert_eq!(town.of(ACME, |f| f.keys.len()), 0, "cut at {at}");
+        assert!(!has_word(), "cut at {at}");
         assert_eq!(told(&town).0, Vec::<String>::new(), "cut at {at}");
     }
     assert!(met > 5, "{met}");
@@ -268,7 +266,7 @@ async fn a_pass_that_meets_a_move_back_goes_by_the_factorys_word() {
     assert!(!list(&town.l).contains(ACME) && list(&town.l).contains(BETA));
     assert!(town.files().iter().all(|f| f.starts_with(BETA)));
     // The upgrade's own last step finds it done.
-    let said = moved_back(&town.l, &town.machines, &town, ACME)
+    let said = moved_back(&town.l, &town.machines, None, &town, ACME)
         .await
         .unwrap();
     assert_eq!(said, Vec::<String>::new());
@@ -321,7 +319,7 @@ async fn the_doctor_has_one_line_and_one_step_for_each_state() {
                 fs::write(t.l.read_factories(), more).unwrap();
             },
             "leads to 1 read port of no factory",
-            "sudo industry read pass",
+            "sudo systemctl start industry-read-pass.service",
         ),
         (
             "a lost record",
@@ -426,7 +424,7 @@ async fn the_doctor_has_one_line_and_one_step_for_each_state() {
                 age(t, ACME, 1);
             },
             "no hourly pass has looked at its reads for 1 day and 0 hours",
-            "sudo industry read pass",
+            "sudo systemctl start industry-read-pass.service",
         ),
         (
             "no line",
@@ -434,7 +432,7 @@ async fn the_doctor_has_one_line_and_one_step_for_each_state() {
                 write_list(&t.l, &t.machines, But::Without(ACME), now()).unwrap();
             },
             "is not in the forwarder's list",
-            "sudo industry read pass",
+            "sudo systemctl start industry-read-pass.service",
         ),
         (
             "no address",
