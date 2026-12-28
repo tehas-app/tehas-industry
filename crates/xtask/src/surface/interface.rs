@@ -30,7 +30,7 @@ const METHODS: [&str; 8] = [
 ];
 
 /// The folder of the Interface that the tree at `root` is built with.
-pub(super) fn checkout(root: &Path) -> Result<PathBuf, String> {
+pub fn checkout(root: &Path) -> Result<PathBuf, String> {
     let version = cargo(root, &["-vV"])?;
     let version = String::from_utf8_lossy(&version);
     let host = version

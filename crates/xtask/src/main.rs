@@ -63,6 +63,9 @@
 //! tree pins holds the newest published patch of the line before it, asked
 //! of the pinned repositories' own history ([`pins`]). It needs the network.
 //! `cargo xtask pins <checkout>` asks it of another checkout.
+//! `cargo xtask pairs check` is a check before a release is tagged too: what
+//! moved from industry to the Interface is offered by exactly one of them, by
+//! this tree's feature record and that of the pinned Interface ([`pairs`]).
 //! `cargo xtask quick [base]` is the light check for while a change is made:
 //! the format, clippy, and the tests of the crates changed since `base`
 //! (origin/main when not named). `scripts/verify.sh` stays the gate.
@@ -90,6 +93,9 @@ mod api_versions;
 /// The check of the pins before a tag, binary-only like the ones above.
 mod pins;
 
+/// The check of what moved to the Interface, binary-only like the ones above.
+mod pairs;
+
 use xtask::{
     ADAPTER_PIN, Commit, FRONT_PIN, KEY, MANIFEST, Mode, Pin, VENDOR, adapter_pin_refused,
     check_folder, check_mode, differences, kit_pin_refused, pin_refused, pull, pull_adapter,
@@ -110,6 +116,7 @@ const USAGE: &str = "usage: cargo xtask tehas pull <tag> [--key <file>]
        cargo xtask config-check --settings <path> [--render <out>]
        cargo xtask hop [2.0] [2.1] [2.2]
        cargo xtask pins [<checkout>]
+       cargo xtask pairs check
        cargo xtask quick [base]
        cargo xtask changed <base>
        cargo xtask oracle-fixture <scratch-dir>";
@@ -141,6 +148,7 @@ fn main() -> ExitCode {
         ["hop", from @ ..] if from.iter().all(|f| hop::HOPS.contains(f)) => hop::run(from),
         ["pins"] => pins::run(&root()),
         ["pins", checkout] => pins::run(std::path::Path::new(checkout)),
+        ["pairs", "check"] => pairs::run(&root()),
         ["quick"] => quick("origin/main"),
         ["quick", base] => quick(base),
         ["changed", base] => changed(base),
