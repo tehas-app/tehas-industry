@@ -41,7 +41,7 @@ fn machine(nic: Option<Nic>, says: &str) -> (Port, Target) {
 #[test]
 fn a_machine_is_held_to_the_address_it_has() {
     for nic in [None, Some(ISOLATED)] {
-        let (p, t) = machine(nic, "192.0.2.21 172.17.0.1 2001:db8::1 \n");
+        let (p, t) = machine(nic, "192.0.2.21 198.51.100.1 2001:db8::1 \n");
         assert_eq!(address::hold(&p, &t, BRIDGE), Ok(at(21)));
         assert_eq!(p.0.nic(&t), Ok(Some(held(21))));
     }
@@ -64,7 +64,7 @@ fn a_machine_is_held_to_the_address_it_has() {
 fn an_address_that_is_not_clear_or_is_anothers_is_refused() {
     for says in [
         "",
-        "172.17.0.1",
+        "198.51.100.1",
         "198.51.100.21",
         "192.0.2.21 192.0.2.22",
         "192.0.2.1",
