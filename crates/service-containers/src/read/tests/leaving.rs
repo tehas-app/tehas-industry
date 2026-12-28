@@ -20,6 +20,8 @@ struct Host {
     machines: FakeMachines,
     keys: Arc<Mutex<BTreeSet<String>>>,
     ran: RefCell<Vec<String>>,
+    /// Those of `ran` that went through.
+    done: RefCell<Vec<String>>,
     ends: Cell<usize>,
 }
 
@@ -100,6 +102,7 @@ impl Host {
             machines,
             keys,
             ran: RefCell::default(),
+            done: RefCell::default(),
             ends: Cell::new(usize::MAX),
         };
         write_list(l, &host.machines, But::None, now()).unwrap();
@@ -107,11 +110,14 @@ impl Host {
     }
 
     fn step(&self, line: String) -> io::Result<Output> {
-        self.ran.borrow_mut().push(line);
+        self.ran.borrow_mut().push(line.clone());
         let status = match self.ran.borrow().len() >= self.ends.get() {
             true => 1,
             false => 0,
         };
+        if status == 0 {
+            self.done.borrow_mut().push(line);
+        }
         Ok(Output {
             status: Some(status),
             stdout: Vec::new(),
@@ -216,6 +222,8 @@ fn is_out(host: &Host, l: &Layout, when: &str) {
     assert!(!l.read_factories().exists(), "{when}");
     for unit in READ_PASS.into_iter().chain([READ_FORWARD]) {
         assert!(!l.units().join(unit).exists(), "{when}: {unit}");
+        let off = format!("systemctl disable --now {unit}");
+        assert!(host.done.borrow().contains(&off), "{when}: {unit} is on");
     }
     let (file, loaded) = host.fence();
     for rules in [file, loaded] {
