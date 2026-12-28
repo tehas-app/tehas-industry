@@ -2,6 +2,7 @@
 //! fake: what it runs and pushes, what it skips on a second run and where it
 //! stops.
 
+mod machine_words;
 mod put_back;
 
 use std::cell::RefCell;
@@ -2031,7 +2032,6 @@ impl Dirs {
         s.notes = Vec::new();
         s.github = Some(settings::AdapterApp { app_id: APP_ID });
         s.archive = None;
-        s.warehouse = None;
         s.disk = Default::default();
         s.developers = Default::default();
         s.skills = Default::default();
@@ -3353,7 +3353,7 @@ fn a_value_the_factorys_rules_refuse_stops_the_create_with_its_reason_before_the
     fake.valid(refuses_repo);
     let e = run_create(&fake, &d, &d.release()).unwrap_err();
     assert!(
-        e.ends_with("instance.env: tehas v2.0.0 refuses: TEHAS_REPO: expected owner/name"),
+        e.ends_with("instance.env: tehas v2.0.0 refuses: TEHAS_REPO: \"expected owner/name\""),
         "{e}"
     );
     assert!(!the_instance_env_was_pushed(&fake), "{:#?}", fake.calls());
@@ -3458,7 +3458,7 @@ fn a_low_gate_under_a_factory_tree_stops_the_create_with_the_factorys_reason_bef
         let e = run_create(&fake, &d, &d.release()).unwrap_err();
         assert!(
             e.ends_with(
-                "tehas v2.0.0 refuses: TEHAS_LOW_GATE: expected a command outside the tehas home, the instance directory and the work repository"
+                "tehas v2.0.0 refuses: TEHAS_LOW_GATE: \"expected a command outside the tehas home, the instance directory and the work repository\""
             ),
             "{tree}: {e}"
         );
@@ -5318,7 +5318,9 @@ fn a_refused_setup_puts_the_previous_files_back_byte_for_byte() {
     )
     .unwrap_err();
     assert!(
-        e.starts_with(&format!("tehas setup: exit 78: {REFUSED}")),
+        e.starts_with(&format!(
+            "tehas setup: exit 78: the machine said \"{REFUSED}\""
+        )),
         "{e}"
     );
     assert!(e.contains("previous files are back"), "{e}");
@@ -5445,7 +5447,9 @@ fn a_setup_past_its_limit_in_the_machine_puts_the_previous_files_back() {
     );
     let e = run_create(&fake, &d, &d.release()).unwrap_err();
     assert!(
-        e.starts_with("tehas setup: ended by its limit: building the sandbox image; "),
+        e.starts_with(
+            "tehas setup: ended by its limit: the machine said \"building the sandbox image\"; "
+        ),
         "{e}"
     );
     assert!(e.contains("previous files are back"), "{e}");
@@ -5512,7 +5516,9 @@ fn a_refused_setup_of_a_first_create_leaves_no_instance_files() {
     fake.exits(SETUP, 78, REFUSED);
     let e = run_create(&fake, &d, &d.release()).unwrap_err();
     assert!(
-        e.starts_with(&format!("tehas setup: exit 78: {REFUSED}")),
+        e.starts_with(&format!(
+            "tehas setup: exit 78: the machine said \"{REFUSED}\""
+        )),
         "{e}"
     );
     assert!(e.contains("nothing was there before"), "{e}");
@@ -5559,7 +5565,7 @@ fn a_refused_setup_removes_the_instance_home_the_create_made() {
     let e = run_create(&fake, &d, &d.release()).unwrap_err();
     assert!(
         e.ends_with(&format!(
-            "tehas setup: exit 78: {REFUSED}; nothing was there before, so the files \
+            "tehas setup: exit 78: the machine said \"{REFUSED}\"; nothing was there before, so the files \
              pushed and ~/.config/tehas are removed{again}"
         )),
         "{e}"
@@ -5626,7 +5632,7 @@ fn an_instance_home_still_listed_after_its_removal_is_a_failure() {
     let e = run_create(&fake, &d, &d.release()).unwrap_err();
     assert!(
         e.ends_with(&format!(
-            "tehas setup: exit 78: {REFUSED}; removing the files pushed failed too \
+            "tehas setup: exit 78: the machine said \"{REFUSED}\"; removing the files pushed failed too \
              ({CONFIG} on acme-web is still there after its removal){again}"
         )),
         "{e}"
@@ -5644,7 +5650,7 @@ fn an_instance_home_that_cannot_be_listed_after_its_removal_is_a_failure() {
     assert!(
         e.ends_with(&format!(
             "removing the files pushed failed too (list ~/.config after the removal: \
-             exit 1: find: permission denied){again}"
+             exit 1: the machine said \"find: permission denied\"){again}"
         )),
         "{e}"
     );
@@ -6311,7 +6317,7 @@ fn only_running_and_degraded_end_a_boot() {
     }
     assert_eq!(
         boot_state(&state(1, "", "Error: Instance is not running")),
-        Boot::Waiting("none, exit 1: Error: Instance is not running".to_owned())
+        Boot::Waiting("none, exit 1: it said \"Error: Instance is not running\"".to_owned())
     );
     let killed = Output {
         status: None,
@@ -6839,7 +6845,7 @@ fn running_anywhere(args: &str) -> usize {
 
 /// `input_within` waits its own bound, not [`ASK_BOUND`]: a shorter one ends
 /// the command sooner, and a longer one lets it run past the bound on a
-/// question. The warehouse post is the command that needs the longer one.
+/// question.
 #[test]
 fn input_within_waits_its_own_bound() {
     let short = Duration::from_secs(1);
@@ -7310,7 +7316,10 @@ fn a_follow_up_that_fails_stops_the_create_with_its_reason() {
     ] {
         fake.exits(PENDING, 1, WHY);
         let e = run_create(&fake, &d, &settings).unwrap_err();
-        assert_eq!(e, format!("{FOLLOW_UPS}: exit 1: {WHY}"));
+        assert_eq!(
+            e,
+            format!("{FOLLOW_UPS}: exit 1: the machine said \"{WHY}\"")
+        );
         let calls = fake.calls();
         assert!(calls.last().unwrap().ends_with(PENDING), "{calls:#?}");
     }
@@ -7341,7 +7350,10 @@ fn a_follow_up_that_ends_78_is_a_refusal_to_fix_and_75_a_word_to_run_again() {
         let fake = fresh_release_machine();
         fake.exits(PENDING, code, why);
         let e = run_create(&fake, &d, &d.release()).unwrap_err();
-        assert_eq!(e, format!("{FOLLOW_UPS}: exit {code}: {why}; {means}"));
+        assert_eq!(
+            e,
+            format!("{FOLLOW_UPS}: exit {code}: the machine said \"{why}\"; {means}")
+        );
         let calls = fake.calls();
         assert!(calls.last().unwrap().ends_with(PENDING), "{calls:#?}");
     }
@@ -13812,12 +13824,12 @@ fn a_create_whose_labels_are_not_pinned_stops_with_the_command_to_run() {
         (
             78,
             "console labels: no tickets handle",
-            "exit 78: console labels: no tickets handle",
+            "exit 78: the machine said \"console labels: no tickets handle\"",
         ),
         (
             1,
             "tehas labels: not pinned",
-            "exit 1: tehas labels: not pinned",
+            "exit 1: the machine said \"tehas labels: not pinned\"",
         ),
     ] {
         let d = Dirs::new();

@@ -281,7 +281,6 @@ fn input(
         "comments": comments,
         "parks": x.parks,
         "allowed": {"actions": x.actions, "starts": x.starts, "max": x.max, "outage": x.outage},
-        "approval": x.approval,
         "only_person": x.only_person,
         "asked_before": x.asked,
         "answer": x.answer,

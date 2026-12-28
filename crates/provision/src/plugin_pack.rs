@@ -140,7 +140,7 @@ pub(crate) fn heard(words: &str) -> String {
     const LONGEST: usize = 500;
     let mut plain = crate::releases::plain(words);
     if plain.len() > LONGEST {
-        plain.truncate(LONGEST);
+        plain = bounded::cut(&plain, LONGEST);
         plain.push_str("...");
     }
     plain

@@ -145,9 +145,14 @@ const ASKED: [(&str, &str); 14] = [
 ];
 
 /// What this tree's `settings check` says of the settings and 2.2's does not.
-const NEW_LINE: &str = "industry: industry.toml: [workshop] vision_model is ignored, since 2.3 has \
-     no chat about a ticket; take it out of the settings repository once no host that shares it \
-     runs industry 2.2.x";
+/// The order is the one the notes are said in.
+const NEW_LINES: [&str; 2] = [
+    "industry: industry.toml: [fleet] is ignored, since 2.4 has no industry-fleet; take it out of \
+     the settings repository once no host that shares it runs industry 2.3.x",
+    "industry: industry.toml: [workshop] vision_model is ignored, since 2.3 has no chat about a \
+     ticket; take it out of the settings repository once no host that shares it runs industry \
+     2.2.x",
+];
 
 /// The tables of this tree's store that 2.2's does not have.
 const NEW_TABLES: [&str; 3] = ["not_answered", "said_keys", "sent_keys"];
@@ -271,21 +276,24 @@ impl Factory {
 }
 
 /// `settings check` of both programs takes the settings, and this tree's says
-/// [`NEW_LINE`] beside what 2.2's does and nothing else.
+/// [`NEW_LINES`] beside what 2.2's does and nothing else.
 fn settings_read(host: &Host, old: &Programs, new: &Programs) -> Result<(), String> {
     let settings = host.settings().display().to_string();
     let ask = ["settings", "check", "--repo", &settings];
     let (was, before) = host.industry(old, &ask)?;
     let (now, says) = host.industry(new, &ask)?;
-    if (was, now) != (0, 0) || new_lines(&before, &says) != [NEW_LINE] {
+    if (was, now) != (0, 0) || new_lines(&before, &says) != NEW_LINES {
         return Err(format!(
             "settings check of {} exits {was} and says:\n{before}\nand of this tree {now}:\n{says}\n\
-             where this line is known to be new: {NEW_LINE}",
-            old.name
+             where these lines are known to be new:\n{}",
+            old.name,
+            NEW_LINES.join("\n")
         ));
     }
     host.said
-        .ok("the settings of 2.2: settings check passes and says one new line that is known");
+        .ok("the settings of 2.2: settings check passes and says the two new lines that are known");
+    host.said
+        .line("     [fleet] is ignored: docs/contract.md, \"industry-fleet is removed\"");
     host.said.line(
         "     [workshop] vision_model is ignored: docs/contract.md, \"The chat about a ticket is \
          removed\"",
@@ -1019,6 +1027,16 @@ fn store_files(from: &Path, to: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The notes of the hop's settings are the known new lines, in their order,
+    /// read here with no release and no network.
+    #[test]
+    fn the_known_lines_are_the_notes_of_the_settings() {
+        let dir = xtask::root().join(FIXTURE);
+        let notes = settings::load(&dir).unwrap().notes;
+        let said: Vec<String> = notes.iter().map(|n| format!("industry: {n}")).collect();
+        assert_eq!(said, NEW_LINES);
+    }
 
     /// Each way in which a chat can lose, double, move or mix its lines is
     /// named, also where the store numbers a line anew.

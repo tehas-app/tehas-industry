@@ -1985,16 +1985,11 @@ async fn two_edited_stops_of_one_sig_are_a_persons() {
 /// is not one without a marker.
 #[tokio::test(flavor = "current_thread")]
 async fn the_question_about_an_edited_stop_says_it_was_edited() {
-    for (approval, markers, says) in [
-        (facts::APPROVE, vec![park(7)], facts::EDITED_PARK_QUESTION),
-        (
-            facts::ASK_REFINE,
-            vec![park(7)],
-            facts::EDITED_PARK_REFINE_QUESTION,
-        ),
-        (facts::APPROVE, Vec::new(), facts::NO_PARK_QUESTION),
+    for (markers, says) in [
+        (vec![park(7)], facts::EDITED_PARK_QUESTION),
+        (Vec::new(), facts::NO_PARK_QUESTION),
     ] {
-        let w = told(approval, &[], &[(APP, markers, Some(Some("dave")))]);
+        let w = told(facts::APPROVE, &[], &[(APP, markers, Some(Some("dave")))]);
         let (_, _, report) = run_of(&w, APP, RETRY).await;
         assert_eq!(report.done, [(7, Action::Ask)]);
         let writes = writes(&w);

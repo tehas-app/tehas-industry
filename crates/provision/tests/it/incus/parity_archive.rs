@@ -113,11 +113,11 @@ fn pull_cycles(d: &Path) -> String {
 }
 
 fn part(d: &Path) -> std::path::PathBuf {
-    provision::pending_dir(d).join(format!("{}.part", provision::pending_name("a", NOW)))
+    provision::copies_dir(d).join(format!("{}.part", provision::copy_name("a", NOW)))
 }
 
 fn whole(d: &Path) -> std::path::PathBuf {
-    provision::pending_dir(d).join(provision::pending_name("a", NOW))
+    provision::copies_dir(d).join(provision::copy_name("a", NOW))
 }
 
 fn pull_analytics(d: &Path) -> String {
@@ -167,15 +167,17 @@ fn machine() -> Rec {
 
 fn run(r: &Rec, d: &Path) -> (Result<(), String>, Vec<String>) {
     let mut said = Vec::new();
-    let done = provision::archive(r, &m(), d, NOW, None, &mut |l: &str| {
-        said.push(l.to_owned())
-    });
+    let job = provision::Job {
+        dir: d.to_owned(),
+        factories: ["a".to_owned()].into(),
+    };
+    let done = provision::archive(r, &m(), &job, NOW, &mut |l: &str| said.push(l.to_owned()));
     (done, said)
 }
 
 /// The pull of one file the fake runs no `incus` for: what it would make.
 fn pulled(d: &Path) {
-    std::fs::create_dir_all(provision::pending_dir(d)).unwrap();
+    std::fs::create_dir_all(provision::copies_dir(d)).unwrap();
     std::fs::write(part(d), b"SQLite format 3\0").unwrap();
 }
 
@@ -194,7 +196,7 @@ fn the_run(d: &Path) -> Vec<Asked> {
         (PULL, &pull_cycles(d)),
         ("ask", &copy()),
         ("ask_within 1800s", &size("analytics.db")),
-        ("ask", &free(&provision::pending_dir(d))),
+        ("ask", &free(&provision::copies_dir(d))),
         (PULL, &pull_analytics(d)),
         ("run_env_within 1800s", &remove()),
     ])
@@ -219,10 +221,6 @@ fn an_archive_asks_and_says_as_at_a5044f55() {
             format!("copy the analytics to {}", whole(d.path()).display()),
             format!("analytics: copied to {}", whole(d.path()).display()),
             "cursor 1-2-3".to_owned(),
-            format!(
-                "analytics: 1 copy waits in {}; no [warehouse] takes them",
-                provision::pending_dir(d.path()).display()
-            ),
         ]
     );
 }
@@ -238,7 +236,7 @@ fn the_copy_of_the_cycles_fails_as_at_a5044f55() {
     for (r, e) in [
         (
             machine().with(&pull, 1, "", BOOM),
-            format!("copy the cycles to {to}: exit 1: {BOOM}"),
+            format!("copy the cycles to {to}: exit 1: it said \"{BOOM}\""),
         ),
         (
             machine().with(&pull, 124, "", ""),
@@ -285,7 +283,7 @@ fn the_copy_of_the_analytics_fails_as_at_a5044f55() {
         let failure = if stderr.is_empty() {
             format!("exit {status}")
         } else {
-            format!("exit {status}: {stderr}")
+            format!("exit {status}: it said \"{stderr}\"")
         };
         assert_eq!(
             done.unwrap_err(),
@@ -307,7 +305,7 @@ fn the_copy_of_the_analytics_fails_as_at_a5044f55() {
     let (done, _) = run(&failed, d.path());
     assert_eq!(
         done.unwrap_err(),
-        format!("copy the analytics: exit 2: {BOOM}")
+        format!("copy the analytics: exit 2: the machine said \"{BOOM}\"")
     );
     let d = fresh();
     let broken = machine().failing(&copy(), io::ErrorKind::BrokenPipe, "incus: broken");
@@ -353,11 +351,11 @@ fn the_questions_fail_as_at_a5044f55() {
     for (r, e) in [
         (
             machine().with(&mktemp(), 1, "", BOOM),
-            format!("make a directory for the export: exit 1: {BOOM}"),
+            format!("make a directory for the export: exit 1: the machine said \"{BOOM}\""),
         ),
         (
             machine().with(&export(), 1, "", "Error: Instance not found"),
-            "export the cycles: exit 1: Error: Instance not found".to_owned(),
+            "export the cycles: exit 1: it said \"Error: Instance not found\"".to_owned(),
         ),
         (
             machine().failing(&export(), io::ErrorKind::BrokenPipe, "incus: broken"),
@@ -365,7 +363,7 @@ fn the_questions_fail_as_at_a5044f55() {
         ),
         (
             machine().with(&api(), 1, "", BOOM),
-            format!("ask what the factory speaks: exit 1: {BOOM}"),
+            format!("ask what the factory speaks: exit 1: the machine said \"{BOOM}\""),
         ),
     ] {
         let d = TestDir::new("parity-archive-ask");
@@ -378,7 +376,9 @@ fn the_questions_fail_as_at_a5044f55() {
     let (done, said) = run(&gone, d.path());
     done.unwrap();
     assert!(
-        said.contains(&format!("remove the export's directory: exit 1: {BOOM}")),
+        said.contains(&format!(
+            "remove the export's directory: exit 1: the machine said \"{BOOM}\""
+        )),
         "{said:?}"
     );
 }
@@ -530,13 +530,13 @@ fn an_adopt_fails_as_at_a5044f55() {
     let failed = source().with(&pipe(), 1, "", "unpack: refused");
     assert_eq!(
         adopt_saying(&failed).0.unwrap_err(),
-        "move the state of tehas@old: exit 1: unpack: refused"
+        "move the state of tehas@old: exit 1: it said \"unpack: refused\""
     );
     let probe = probe();
     for (r, e) in [
         (
             source().with(&probe, 1, "", BOOM),
-            format!("tehas api: exit 1: {BOOM}"),
+            format!("tehas api: exit 1: the machine said \"{BOOM}\""),
         ),
         (
             source().failing(&probe, io::ErrorKind::BrokenPipe, "incus: broken"),
@@ -545,7 +545,7 @@ fn an_adopt_fails_as_at_a5044f55() {
         (
             source().with(ID_U, 1, "", "Error: Instance not found"),
             "no running machine (run industry factory create first): \
-             id -u tehas: exit 1: Error: Instance not found"
+             id -u tehas: exit 1: it said \"Error: Instance not found\""
                 .to_owned(),
         ),
     ] {

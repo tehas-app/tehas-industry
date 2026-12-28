@@ -1098,8 +1098,11 @@ fn a_run_that_cannot_ask_for_the_sockets_stops_before_caddy() {
                 let asks = asked.iter().enumerate();
                 let asks = asks.filter(|(_, line)| line.ends_with(&question));
                 let asks: Vec<usize> = asks.map(|(at, _)| at).collect();
-                assert!(asks.len() > 1, "{asked:#?}");
-                let nth = if last { asks.len() - 1 } else { 0 };
+                // Where Caddy leads to the annexes' port, the question before
+                // these is for what a person is told, and stops nothing.
+                let told = usize::from(before.ends_with(&[ON]));
+                assert!(asks.len() > told + 1, "{asked:#?}");
+                let nth = if last { asks.len() - 1 } else { told };
                 put_back(&w.l.root, &was);
 
                 let f = host_of(&state, &w);

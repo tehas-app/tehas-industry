@@ -168,9 +168,9 @@ enum LastRun {
 
 /// The text of the shared layer, None when it cannot be read. Each secret
 /// the settings ask a person for and it lacks is told with the command that
-/// sets it, the warehouse's key among them, and so is the key of a factory's
-/// own App that the factory's layer lacks. Those two stand here and not in
-/// [`settings::secrets::unset`], since the gateway reads neither. Any layer
+/// sets it, and so is the key of a factory's own App that the factory's layer
+/// lacks. That one stands here and not in [`settings::secrets::unset`], since
+/// the gateway does not read it. Any layer
 /// that cannot be read is told as that, whatever it is asked for.
 fn secrets<R: Runner>(
     r: &R,
@@ -183,12 +183,7 @@ fn secrets<R: Runner>(
         .ok();
     if let Some(have) = text.as_deref().map(creds::names) {
         let has = |n: &str| have.iter().any(|h| h == n);
-        let mut lacks = settings::secrets::unset(s, has);
-        let archive = settings::view::WAREHOUSE_ARCHIVE_KEY;
-        if s.warehouse.is_some() && !has(archive) {
-            lacks.push(archive.to_owned());
-        }
-        for n in lacks {
+        for n in settings::secrets::unset(s, has) {
             tell(format!(
                 "{n} is not set: printf '%s' \"$VALUE\" | sudo industry secrets set {n}"
             ));

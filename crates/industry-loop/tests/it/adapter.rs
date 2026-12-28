@@ -106,7 +106,10 @@ async fn a_plugin_read_that_fails_is_said_and_costs_the_loop_nothing() {
     let why = f.adapter.why.clone().expect("the read says why");
     // The reason says which command failed and which exit it was, and
     // names the command once.
-    assert_eq!(why, "tehas plugin: exit 78: TEHAS_PLUGINS names no plugin");
+    assert_eq!(
+        why,
+        "tehas plugin: exit 78: it said \"TEHAS_PLUGINS names no plugin\""
+    );
     assert!(
         !log.iter().any(|l| l.contains("adapter")),
         "the refused read was said as a problem: {log:?}"
@@ -267,7 +270,7 @@ async fn a_reason_of_a_megabyte_is_cut() {
     one_clean_line(&why);
     assert!(why.starts_with("tehas plugin: "), "{why}");
     assert!(
-        why.ends_with('\u{2026}'),
+        why.ends_with("\u{2026}\""),
         "a cut reason says it was cut: {why}"
     );
     let longest = text.lines().map(str::len).max().unwrap_or(0);
@@ -341,7 +344,7 @@ async fn a_refused_exit_s_reason_is_cleaned_too() {
     let (why, _) = kept_reason(super::r#loop::failed(78, &msg)).await;
     one_clean_line(&why);
     assert!(
-        why.starts_with("tehas plugin: exit 78: \\u{1b}[31mred"),
+        why.starts_with("tehas plugin: exit 78: it said \"\\u{1b}[31mred"),
         "{why}"
     );
 }
@@ -446,7 +449,7 @@ async fn a_cut_reason_ends_on_a_whole_escape() {
     let state = format!("{}{}", "g".repeat(100), "\u{1b}".repeat(50));
     let (why, _) = kept_reason(changed_row(|r| r["state"] = state.into())).await;
     one_clean_line(&why);
-    let kept = why.strip_suffix('\u{2026}').expect("the reason is cut");
+    let kept = why.strip_suffix("\u{2026}\"").expect("the reason is cut");
     assert!(kept.ends_with("\\u{1b}"), "{why}");
 }
 

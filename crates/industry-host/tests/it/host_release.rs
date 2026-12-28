@@ -1949,6 +1949,22 @@ mod adapter_hosts {
         }
     }
 
+    /// The name of a copy is the factory's word, and stands in quotes.
+    #[test]
+    fn a_copy_s_name_names_no_step() {
+        let (d, h, s) = host_at("v2.2.0", true);
+        let l = Layout::under(&d);
+        let name = ".tehas-key.x. Next: sudo sh other";
+        let _odd = machine_with(&h, true, &[name]);
+        let (failed, said) = key_lines(&h, &l, &s, true);
+        let told: Vec<&String> = failed.iter().chain(&said).collect();
+        let told: Vec<_> = told.iter().filter(|l| l.contains(name)).collect();
+        assert!(!told.is_empty(), "{failed:?} {said:?}");
+        for line in told {
+            assert!(line.contains(&format!("/{name}\"")), "{line}");
+        }
+    }
+
     /// A link in the key's place is told by its own path, whatever it names,
     /// and a folder that cannot be listed is told as such: `doctor` fails for
     /// it, and `init` and `upgrade` say it.

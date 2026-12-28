@@ -4,8 +4,8 @@
 //! environment and the time bound. It also keeps what `tee <file>` was given
 //! and hands it back to `cat <file>`, as a host would.
 //!
-//! fleet and industry each have a runner trait of their own, so this fake
-//! knows neither: a crate's test wraps it and turns a [`Reply`] into its
+//! industry has a runner trait of its own, which this fake does not know: a
+//! crate's test wraps it and turns a [`Reply`] into its
 //! `Output`. That keeps `testing` free of the crates it serves.
 
 use std::cell::RefCell;

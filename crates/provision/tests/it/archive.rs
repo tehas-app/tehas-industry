@@ -9,6 +9,7 @@ use std::io;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -343,23 +344,20 @@ fn dir() -> TestDir {
 /// is the `Runner` method that records a step, so a helper called `run` here
 /// would be the same word for two things.
 fn run_archive(f: &Fake, dir: &Path) -> Result<(), String> {
-    run_archive_at(f, dir, NOW, None)
+    run_archive_at(f, dir, NOW)
 }
 
 /// The clock of a run: the analytics copy is named for it.
 const NOW: u64 = 1_792_800_000;
-/// The key of the tests' warehouse: a test asserts it is never printed.
-const KEY: &str = "whk-SECRET-archive-key";
 
-/// A run at `now`, posting to `post` when it is given.
-fn run_archive_at(
-    f: &Fake,
-    dir: &Path,
-    now: u64,
-    post: Option<&provision::Post<'_>>,
-) -> Result<(), String> {
+/// A run at `now`.
+fn run_archive_at(f: &Fake, dir: &Path, now: u64) -> Result<(), String> {
     let mut said = f.said.borrow_mut();
-    archive(f, &machine(), dir, now, post, &mut |line: &str| {
+    let job = provision::Job {
+        dir: dir.to_owned(),
+        factories: ["acme-web", "acme-site"].map(str::to_owned).into(),
+    };
+    archive(f, &machine(), &job, now, &mut |line: &str| {
         said.push(line.to_owned());
     })
 }
@@ -1882,15 +1880,6 @@ fn analytics_steps(f: &Fake, tmp: &str) {
     }
 }
 
-/// A waiting copy of `project` fetched at `at`, put there by hand.
-fn waiting(dir: &Path, project: &str, at: u64) -> PathBuf {
-    let pending = provision::pending_dir(dir);
-    std::fs::create_dir_all(&pending).unwrap();
-    let path = pending.join(provision::pending_name(project, at));
-    std::fs::write(&path, b"SQLite format 3\0").unwrap();
-    path
-}
-
 /// A group this process may give a file it owns, other than `not`: one of
 /// its own other groups, or any group as root. None when it has no other.
 fn another_group(not: u32) -> Option<u32> {
@@ -1951,7 +1940,7 @@ fn what_a_run_brings_belongs_to_the_owner_of_the_archive() {
         run_archive(&f, dir).unwrap();
         let state = provision::read_state(dir, "acme-web").unwrap();
         assert_eq!(state.fetched, Some(NOW));
-        assert_eq!(provision::pending(dir, "acme-web").unwrap().len(), 1);
+        assert_eq!(provision::copies(dir, "acme-web").unwrap().len(), 1);
     };
     let give = |at: &Path| std::os::unix::fs::chown(at, None, Some(group)).unwrap();
 
@@ -1970,20 +1959,8 @@ fn what_a_run_brings_belongs_to_the_owner_of_the_archive() {
     assert_eq!(of_others(&one.join("analytics"), own), Vec::<String>::new());
 }
 
-/// curl's answer for a post: the body, then the status `-w` adds.
-fn warehouse(code: u16, body: &str) -> Output {
-    out(0, &format!("{body}\n{code}"), "")
-}
-
-fn post() -> provision::Post<'static> {
-    provision::Post {
-        url: "http://192.0.2.1:7480",
-        key: KEY,
-    }
-}
-
 #[test]
-fn the_analytics_are_fetched_into_pending_after_the_export() {
+fn the_analytics_are_fetched_into_the_archive_after_the_export() {
     let d = dir();
     let f = Fake::new();
     analytics_steps(&f, "/var/tmp/industry-archive.exp");
@@ -2023,11 +2000,11 @@ fn the_analytics_are_fetched_into_pending_after_the_export() {
     );
 
     let name = "acme-web-1792800000.db";
-    assert_eq!(provision::pending_name("acme-web", NOW), name);
-    let copy = provision::pending_dir(d.path()).join(name);
-    assert!(copy.is_file(), "the copy waits in the archive");
+    assert_eq!(provision::copy_name("acme-web", NOW), name);
+    let copy = provision::copies_dir(d.path()).join(name);
+    assert!(copy.is_file(), "the copy is in the archive");
     assert!(
-        !provision::pending_dir(d.path())
+        !provision::copies_dir(d.path())
             .join(format!("{name}.part"))
             .exists(),
         "no partial copy is left"
@@ -2035,15 +2012,9 @@ fn the_analytics_are_fetched_into_pending_after_the_export() {
     let state = provision::read_state(d.path(), "acme-web").unwrap();
     assert_eq!(state.fetched, Some(NOW));
     assert_eq!(cursor_file(d.path(), "acme-web").unwrap(), "5-1-1");
-    // No warehouse: nothing is posted and that is said.
-    assert!(!f.ran("curl"), "{calls:#?}");
-    assert!(
-        f.said()
-            .iter()
-            .any(|l| l.contains("1 copy waits in") && l.contains("no [warehouse] takes them")),
-        "{:?}",
-        f.said()
-    );
+    let mode = std::fs::metadata(&copy).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o640, "the folder's group reads it");
+    assert!(!f.ran("curl"), "it is sent nowhere: {calls:#?}");
 }
 
 #[test]
@@ -2054,7 +2025,7 @@ fn a_factory_without_the_analytics_feature_is_skipped() {
     run_archive(&f, d.path()).unwrap();
     assert!(!f.ran("analytics copy"), "{:?}", f.calls());
     assert!(!f.ran("analytics export"), "{:?}", f.calls());
-    assert!(provision::pending(d.path(), "acme-web").unwrap().is_empty());
+    assert!(provision::copies(d.path(), "acme-web").unwrap().is_empty());
     assert_eq!(
         provision::read_state(d.path(), "acme-web").unwrap().fetched,
         None
@@ -2066,12 +2037,25 @@ fn a_factory_without_the_analytics_feature_is_skipped() {
 const SAYS_OFF: &str =
     "tehas analytics: analytics is off on this host (TEHAS_ANALYTICS=off); nothing is recorded";
 
+/// Two copies of one month, the first of them past the bound at [`NOW`]: a run
+/// that brings no new copy deletes neither.
+fn two_old_copies(dir: &Path) -> [PathBuf; 2] {
+    let at = provision::copies_dir(dir);
+    std::fs::create_dir_all(&at).unwrap();
+    [53, 52].map(|days| {
+        let file = at.join(provision::copy_name("acme-web", NOW - days * DAY));
+        std::fs::write(&file, "x").unwrap();
+        file
+    })
+}
+
 /// The runner may keep a line that tehas said before it, too.
 #[test]
 fn analytics_switched_off_is_not_a_failure() {
     let behind = format!("tehas: TEHAS_ENERGY is no longer read: it left core / {SAYS_OFF}");
     for said in [SAYS_OFF, &behind] {
         let d = dir();
+        let old = two_old_copies(d.path());
         let f = Fake::new();
         analytics_steps(&f, "/var/tmp/industry-archive.exp");
         f.containing("tehas analytics copy", out(78, "", said));
@@ -2081,7 +2065,8 @@ fn analytics_switched_off_is_not_a_failure() {
             "nothing is pulled: {:?}",
             f.calls()
         );
-        assert!(provision::pending(d.path(), "acme-web").unwrap().is_empty());
+        let kept = provision::copies(d.path(), "acme-web").unwrap();
+        assert!(kept.iter().map(|(_, file)| file).eq(&old), "{kept:?}");
         assert!(f.said().iter().any(|l| l.contains("off on the factory")));
     }
 }
@@ -2100,7 +2085,9 @@ fn another_settings_exit_from_the_copy_fails_the_run() {
     );
     let e = run_archive(&f, d.path()).unwrap_err();
     assert!(
-        e.contains("copy the analytics: exit 78: tehas: TEHAS_REPO: not owner/name"),
+        e.contains(
+            "copy the analytics: exit 78: the machine said \"tehas: TEHAS_REPO: not owner/name\""
+        ),
         "{e}"
     );
     assert!(e.contains("analytics are off"), "{e}");
@@ -2110,7 +2097,7 @@ fn another_settings_exit_from_the_copy_fails_the_run() {
         "nothing is pulled: {:?}",
         f.calls()
     );
-    assert!(provision::pending(d.path(), "acme-web").unwrap().is_empty());
+    assert!(provision::copies(d.path(), "acme-web").unwrap().is_empty());
     assert!(!f.said().iter().any(|l| l.contains("off on the factory")));
     assert_eq!(cursor_file(d.path(), "acme-web").unwrap(), "5-1-1");
 }
@@ -2124,7 +2111,7 @@ fn the_old_exit_for_analytics_off_fails_the_run() {
     f.containing("tehas analytics copy", out(69, "", SAYS_OFF));
     let e = run_archive(&f, d.path()).unwrap_err();
     assert!(e.contains("copy the analytics: exit 69"), "{e}");
-    assert!(provision::pending(d.path(), "acme-web").unwrap().is_empty());
+    assert!(provision::copies(d.path(), "acme-web").unwrap().is_empty());
 }
 
 /// `upgrade` stops on a fetch that fails, so the run fails; the cycles are
@@ -2136,7 +2123,10 @@ fn a_failed_analytics_export_fails_the_run_after_the_cursor_moves() {
     analytics_steps(&f, "/var/tmp/industry-archive.exp");
     f.containing("tehas analytics copy", out(1, "", "disk full"));
     let e = run_archive(&f, d.path()).unwrap_err();
-    assert!(e.contains("copy the analytics: exit 1: disk full"), "{e}");
+    assert!(
+        e.contains("copy the analytics: exit 1: the machine said \"disk full\""),
+        "{e}"
+    );
     assert!(
         !f.ran("analytics export"),
         "no old form is asked: {:?}",
@@ -2180,20 +2170,51 @@ fn a_tehas_api_that_does_not_answer_fails_the_run() {
 #[test]
 fn a_failed_analytics_pull_leaves_no_copy() {
     let d = dir();
+    let old = two_old_copies(d.path());
     let f = Fake::new();
     analytics_steps(&f, "/var/tmp/industry-archive.exp");
     // The copy of the cycles comes down; the analytics' does not.
     f.refuse_pull(Times::After(1));
     let e = run_archive(&f, d.path()).unwrap_err();
     assert!(e.contains("copy the analytics"), "{e}");
-    let left: Vec<_> = std::fs::read_dir(provision::pending_dir(d.path()))
+    let mut left: Vec<_> = std::fs::read_dir(provision::copies_dir(d.path()))
         .unwrap()
+        .map(|e| e.unwrap().path())
         .collect();
-    assert!(left.is_empty(), "{left:?}");
+    left.sort();
+    assert_eq!(left, old);
     assert_eq!(
         provision::read_state(d.path(), "acme-web").unwrap().fetched,
         None
     );
+}
+
+/// A copy whose sync to the disk fails gets no copy's name and deletes none: older
+/// ones go only once the new one is safe. One that its owner may not open stands in
+/// for the failing sync; root opens it all the same, so root has nothing to show.
+#[test]
+fn a_copy_that_is_not_synced_gets_no_name() {
+    let d = dir();
+    let old = two_old_copies(d.path());
+    let f = Fake::new();
+    analytics_steps(&f, "/var/tmp/industry-archive.exp");
+    let file = GuestPath::new("/var/tmp/industry-archive.exp/analytics.db").unwrap();
+    let opened = Arc::new(AtomicBool::new(false));
+    let seen = Arc::clone(&opened);
+    f.port.lays(&file, move |to| {
+        std::fs::write(to, "x").unwrap();
+        std::fs::set_permissions(to, std::fs::Permissions::from_mode(0o000)).unwrap();
+        seen.store(std::fs::File::open(to).is_ok(), Ordering::Relaxed);
+    });
+    let done = run_archive(&f, d.path());
+    if opened.load(Ordering::Relaxed) {
+        return eprintln!("run as root: nothing to show");
+    }
+    let e = done.unwrap_err();
+    assert!(e.contains("copy the analytics to"), "{e}");
+    let left = provision::copies(d.path(), "acme-web").unwrap();
+    let left: Vec<_> = left.into_iter().map(|(_, file)| file).collect();
+    assert_eq!(left, old);
 }
 
 /// The analytics come down as a plain file or not at all, and a waiting copy
@@ -2208,181 +2229,217 @@ fn a_copy_of_the_analytics_is_a_plain_file() {
     let kept = other.join("kept");
     f.port
         .lays(&file, move |to| lay(to, &Holds::Link(kept.clone())));
-    let pending = provision::pending_dir(d.path());
+    let pending = provision::copies_dir(d.path());
     std::fs::create_dir_all(&pending).unwrap();
-    let older = pending.join(provision::pending_name("acme-web", 1_792_000_000));
+    let older = pending.join(provision::copy_name("acme-web", 1_792_000_000));
     lay(&older, &Holds::Link(other.join("kept")));
     let before = tree(&pending);
-    f.containing("curl", warehouse(200, "{}"));
 
-    let done = run_archive_at(&f, d.path(), NOW, Some(&post()));
-    assert!(!f.ran("curl"), "nothing is posted: {:?}", f.calls());
+    let done = run_archive_at(&f, d.path(), NOW);
     let e = done.unwrap_err();
     assert!(e.contains("what arrived is a link, not a file"), "{e}");
     assert_eq!(tree(&pending), before);
     assert_eq!(tree(&other), ["kept = as it was"]);
 }
 
-/// A copy of 256 MB over a slow link takes minutes. The post is not a
-/// question, whose bound is seconds: the runner waits past curl's own
-/// `--max-time`, so curl ends a post that is too slow and says why.
-#[test]
-fn a_post_waits_as_long_as_curl_does_not_the_bound_on_a_question() {
-    let d = dir();
-    let f = Fake::new();
-    analytics_steps(&f, "/var/tmp/industry-archive.exp");
-    f.containing("curl", warehouse(200, "{}"));
-    run_archive_at(&f, d.path(), NOW, Some(&post())).unwrap();
-
-    let posts = f.lines("curl");
-    assert_eq!(posts.len(), 1, "{posts:#?}");
-    let max_time = provision::POST_MAX_TIME.as_secs();
-    assert!(
-        posts[0].contains(&format!("--max-time {max_time} ")),
-        "{posts:#?}"
-    );
-    let bounds = f.bounds.borrow();
-    assert_eq!(bounds.len(), 1, "every post goes through input_within");
-    assert!(
-        bounds[0] > provision::POST_MAX_TIME,
-        "the runner kills the post before curl's --max-time: {:?}",
-        bounds[0]
-    );
+/// What 2.3 left for its post, one copy of `project` fetched at `at`.
+fn left_by_2_3(dir: &Path, project: &str, at: u64) -> PathBuf {
+    let from = dir.join("analytics/pending");
+    std::fs::create_dir_all(&from).unwrap();
+    let file = from.join(provision::copy_name(project, at));
+    std::fs::write(&file, format!("{project} {at}")).unwrap();
+    file
 }
 
-/// AC1: the post goes to the warehouse with the archive key, and the key
-/// reaches curl only on its standard input: never a command line, never a
-/// line the run says.
+/// A good fetch deletes what is past the bound, of a project that is no longer
+/// in the settings too, and nothing but a copy by its exact name: no folder, no
+/// link, no other file and none in another folder. A copy that is being written
+/// is neither deleted nor taken for the last one of its month. The copies of
+/// another factory of the settings wait for that one's own run.
 #[test]
-fn waiting_copies_are_posted_oldest_first_and_deleted_on_200() {
+fn a_good_fetch_deletes_the_copies_past_the_bound_and_nothing_else() {
     let d = dir();
-    let older = waiting(d.path(), "acme-web", 1_792_000_000);
-    let old = waiting(d.path(), "acme-web", 1_792_400_000);
-    let f = Fake::new();
-    analytics_steps(&f, "/var/tmp/industry-archive.exp");
-    f.containing("curl", warehouse(200, r#"{"runs":42}"#));
-    run_archive_at(&f, d.path(), NOW, Some(&post())).unwrap();
-
-    let posts = f.lines("curl");
-    assert_eq!(posts.len(), 3, "{posts:#?}");
-    assert!(posts[0].contains("acme-web-1792000000.db"), "{posts:#?}");
-    assert!(posts[1].contains("acme-web-1792400000.db"), "{posts:#?}");
-    assert!(posts[2].contains("acme-web-1792800000.db"), "{posts:#?}");
-    for p in &posts {
-        assert!(
-            p.ends_with("http://192.0.2.1:7480/v1/analytics/acme-web"),
-            "{p}"
-        );
-        assert!(
-            p.contains("-X POST -H @- "),
-            "the key header from stdin: {p}"
-        );
-        assert!(p.contains("Content-Type: application/octet-stream"), "{p}");
+    let at = provision::copies_dir(d.path());
+    std::fs::create_dir_all(&at).unwrap();
+    // The 1st, the 2nd and the 3rd of September, NOW being the 24th of October.
+    let [first, second, third] = [53, 52, 51].map(|days| NOW - days * DAY);
+    let put = |name: &str| std::fs::write(at.join(name), name).unwrap();
+    for project in ["acme-web", "acme-gone", "acme-site"] {
+        put(&provision::copy_name(project, first));
+        put(&provision::copy_name(project, second));
     }
-    assert!(!older.exists() && !old.exists());
-    assert!(provision::pending(d.path(), "acme-web").unwrap().is_empty());
+    put(&provision::copy_name("acme-web", NOW - DAY));
+    // Names a copy has, on things that are none.
+    let folder = provision::copy_name("gone-folder", first);
+    std::fs::create_dir(at.join(&folder)).unwrap();
+    std::fs::write(at.join(&folder).join("kept"), "x").unwrap();
+    put(&provision::copy_name("gone-folder", second));
+    std::fs::create_dir(at.join(provision::copy_name("gone-folder", third))).unwrap();
+    let link = provision::copy_name("gone-link", first);
+    std::os::unix::fs::symlink(d.path().join("outside.db"), at.join(link)).unwrap();
+    std::fs::write(d.path().join("outside.db"), "x").unwrap();
+    put(&provision::copy_name("gone-link", second));
+    // Written now, and left by a run that was cut.
+    put(&format!("{}.part", provision::copy_name("acme-web", third)));
+    let odd = [
+        "acme-web-1.db",
+        "acme-web-17882208000.db",
+        "acme-web-1788220800.db.bak",
+        "Acme-1788220800.db",
+        "1788220800.db",
+        "notes.txt",
+    ];
+    odd.iter().for_each(|name| put(name));
+    let elsewhere = at.join("old");
+    std::fs::create_dir(&elsewhere).unwrap();
+    std::fs::write(elsewhere.join(provision::copy_name("acme-web", first)), "x").unwrap();
+    let mut left = tree(d.path().join("analytics").as_path());
 
-    let stdin = f.stdin.borrow();
-    assert!(
-        stdin
-            .iter()
-            .all(|s| s == format!("Authorization: Bearer {KEY}\n").as_bytes())
-    );
-    assert!(
-        f.calls().iter().all(|c| !c.contains(KEY)),
-        "{:?}",
-        f.calls()
-    );
-    assert!(f.said().iter().all(|l| !l.contains(KEY)), "{:?}", f.said());
-}
-
-#[test]
-fn a_refused_copy_stays_with_the_warehouses_reason_and_the_rest_go() {
-    let d = dir();
-    let bad = waiting(d.path(), "acme-web", 1_792_000_000);
     let f = Fake::new();
     analytics_steps(&f, "/var/tmp/industry-archive.exp");
-    f.containing("curl", warehouse(200, "{}"));
-    f.containing(
-        "acme-web-1792000000.db",
-        warehouse(422, "unknown schema version 9\nmore"),
-    );
-    run_archive_at(&f, d.path(), NOW, Some(&post())).unwrap();
+    run_archive(&f, d.path()).unwrap();
 
-    assert!(bad.exists(), "the refused copy stays");
-    let left = provision::pending(d.path(), "acme-web").unwrap();
-    assert_eq!(left.len(), 1, "the new copy went: {left:?}");
-    let state = provision::read_state(d.path(), "acme-web").unwrap();
-    assert_eq!(
-        state.refused,
-        Some(provision::AnalyticsRefusal {
-            file: "acme-web-1792000000.db".to_owned(),
-            reason: "422: unknown schema version 9".to_owned(),
-        })
-    );
-    let note = provision::read_note(d.path(), "acme-web", true, NOW).unwrap();
-    assert!(
-        note.contains(
-            "the warehouse refused acme-web-1792000000.db: 422: unknown schema version 9"
-        ),
-        "{note}"
-    );
+    let gone = ["acme-web", "acme-gone"].map(|p| provision::copy_name(p, first));
+    left.retain(|line| !gone.iter().any(|g| *line == format!("copies/{g} = {g}")));
+    let mut now = tree(d.path().join("analytics").as_path());
+    let new = format!("copies/{} = ", provision::copy_name("acme-web", NOW));
+    assert!(now.iter().any(|line| line.starts_with(&new)), "{now:#?}");
+    now.retain(|line| !line.starts_with(&new) && !line.starts_with("acme-web.json = "));
+    assert_eq!(now, left);
+    assert!(d.path().join("outside.db").exists());
+    for name in gone {
+        let said = format!("analytics: deleted {name}: ");
+        assert!(f.said().iter().any(|l| l.starts_with(&said)), "{name}");
+    }
 }
 
-/// A warehouse that is down makes the copy late and never fails the run.
+/// A run that moved copies which waited for a post deletes none, so that their
+/// reader finds each of them: the bound begins with that factory's next run.
 #[test]
-fn a_warehouse_that_is_down_leaves_the_copies_waiting() {
+fn the_run_that_moves_the_waiting_copies_deletes_none() {
     let d = dir();
-    waiting(d.path(), "acme-web", 1_792_000_000);
+    let [first, second] = [NOW - 53 * DAY, NOW - 52 * DAY];
+    left_by_2_3(d.path(), "acme-web", first);
+    left_by_2_3(d.path(), "acme-web", second);
+    let times = || -> Vec<u64> {
+        let kept = provision::copies(d.path(), "acme-web").unwrap();
+        kept.iter().map(|(t, _)| *t).collect()
+    };
+    let run = |now| {
+        let f = Fake::new();
+        analytics_steps(&f, "/var/tmp/industry-archive.exp");
+        run_archive_at(&f, d.path(), now).unwrap();
+    };
+    run(NOW);
+    assert_eq!(times(), [first, second, NOW], "each one is there");
+    run(NOW + DAY);
+    assert_eq!(times(), [second, NOW, NOW + DAY], "the bound holds");
+}
+
+/// The copies that waited for a project which is no longer in the settings stay
+/// where they are, and each run names their folder, once. Those of a factory of
+/// the settings wait for its own run and are not named.
+#[test]
+fn a_run_names_the_folder_of_the_copies_that_no_factory_moves() {
+    let d = dir();
+    let left = [
+        left_by_2_3(d.path(), "acme-gone", NOW - 53 * DAY),
+        left_by_2_3(d.path(), "acme-gone", NOW - 52 * DAY),
+        left_by_2_3(d.path(), "acme-old", NOW - DAY),
+    ];
+    left_by_2_3(d.path(), "acme-site", NOW - DAY);
+    let from = d.path().join("analytics/pending");
+    let line = format!("no longer in the settings stay in {}: 3", from.display());
+    for now in [NOW, NOW + DAY] {
+        let f = Fake::new();
+        analytics_steps(&f, "/var/tmp/industry-archive.exp");
+        run_archive_at(&f, d.path(), now).unwrap();
+        let said = f.said();
+        let named = said.iter().filter(|l| l.ends_with(&line)).count();
+        assert_eq!(named, 1, "{said:#?}");
+        assert!(left.iter().all(|file| file.exists()));
+    }
+}
+
+/// A factory that is refused for its own files is still one of the settings, so
+/// no other factory's run holds its copies to the bound.
+#[test]
+fn the_job_knows_the_factories_of_the_settings_with_the_refused_ones() {
+    let d = dir();
+    let mut s = crate::common::loaded();
+    s.archive = Some(settings::view::ArchiveSection {
+        dir: d.path().to_owned(),
+    });
+    s.refused = [("acme-refused".to_owned(), Vec::new())].into();
+    let job = provision::Job::new(&s).unwrap().unwrap();
+    assert!(job.factories.contains("acme-refused"));
+    assert!(!s.factories.is_empty() && s.factories.keys().all(|f| job.factories.contains(f)));
+    assert_eq!(job.factories.len(), s.factories.len() + 1);
+}
+
+/// A copy whose name is taken, as after a clock that went back, gets the name
+/// of the next second: a copy with its name is never changed.
+#[test]
+fn a_new_copy_is_written_over_none() {
+    let d = dir();
+    let at = provision::copies_dir(d.path());
+    std::fs::create_dir_all(&at).unwrap();
+    let taken = at.join(provision::copy_name("acme-web", NOW));
+    std::fs::write(&taken, "kept").unwrap();
     let f = Fake::new();
     analytics_steps(&f, "/var/tmp/industry-archive.exp");
-    f.containing("curl", out(7, "", "curl: (7) Failed to connect"));
-    run_archive_at(&f, d.path(), NOW, Some(&post())).unwrap();
+    run_archive(&f, d.path()).unwrap();
+    assert_eq!(std::fs::read_to_string(&taken).unwrap(), "kept");
+    let kept = provision::copies(d.path(), "acme-web").unwrap();
+    let times: Vec<u64> = kept.iter().map(|(t, _)| *t).collect();
+    assert_eq!(times, [NOW, NOW + 1]);
+}
 
-    assert_eq!(
-        f.lines("curl").len(),
-        1,
-        "it stops at the first: {:?}",
-        f.calls()
-    );
-    assert_eq!(provision::pending(d.path(), "acme-web").unwrap().len(), 2);
+/// What waited for a post that no longer comes is kept, as it was, beside the
+/// new copies: also when this run's own copy fails.
+#[test]
+fn the_copies_that_waited_for_a_post_are_kept() {
+    let d = dir();
+    let old = [NOW - 9 * DAY, NOW - DAY];
+    for t in old {
+        left_by_2_3(d.path(), "acme-web", t);
+    }
+    let f = Fake::new();
+    mktemp_answers(&f, "");
+    run_archive(&f, d.path()).unwrap_err();
+    let kept = provision::copies(d.path(), "acme-web").unwrap();
+    assert_eq!(kept.len(), 2);
+    for ((t, file), was) in kept.iter().zip(old) {
+        assert_eq!(*t, was);
+        assert_eq!(
+            std::fs::read_to_string(file).unwrap(),
+            format!("acme-web {was}")
+        );
+    }
+    assert!(!d.path().join("analytics/pending").exists());
     assert!(
         f.said()
             .iter()
-            .any(|l| l.contains("did not take") && l.contains("2 copies wait")),
+            .any(|l| l.ends_with("copies from before: 2")),
         "{:?}",
         f.said()
     );
-    assert_eq!(
-        provision::read_state(d.path(), "acme-web").unwrap().refused,
-        None
-    );
 }
 
-/// An interrupt that meets one copy on its way to the warehouse begins no other:
-/// the rest waits for the next run.
+/// A waiting copy whose name is taken moves under the next second that is free,
+/// so none is dropped and none written over. Nothing but a copy of this project
+/// moves.
 #[test]
-fn an_interrupt_sends_no_further_copy() {
+fn a_waiting_copy_whose_name_is_taken_moves_beside_the_one_that_is_there() {
     let d = dir();
-    waiting(d.path(), "acme-web", 1_792_000_000);
-    waiting(d.path(), "acme-web", 1_792_000_001);
-    let f = Fake::new();
-    analytics_steps(&f, "/var/tmp/industry-archive.exp");
-    f.containing("curl", warehouse(200, "{}"));
-    *f.cut_at.borrow_mut() = Some("curl");
-    run_archive_at(&f, d.path(), NOW, Some(&post())).unwrap();
-    assert_eq!(f.lines("curl").len(), 1, "{:?}", f.calls());
-    assert_eq!(provision::pending(d.path(), "acme-web").unwrap().len(), 2);
-    let words = "analytics: interrupted; 2 copies wait for the next run";
-    assert!(f.said().iter().any(|l| l == words), "{:?}", f.said());
-}
-
-/// Only this factory's copies, by their exact name, are posted or deleted.
-#[test]
-fn other_files_in_pending_are_left_alone() {
-    let d = dir();
-    let other = waiting(d.path(), "acme-site", 1_792_000_000);
-    let pending = provision::pending_dir(d.path());
+    let at = 1_792_000_000;
+    let twin = left_by_2_3(d.path(), "acme-web", at);
+    left_by_2_3(d.path(), "acme-web", at + 1);
+    let other = left_by_2_3(d.path(), "acme-site", at);
+    let kept = provision::copies_dir(d.path()).join("acme-web-1792000000.db");
+    std::fs::create_dir_all(kept.parent().unwrap()).unwrap();
+    std::fs::write(&kept, "kept").unwrap();
+    let from = d.path().join("analytics/pending");
     let junk = [
         "acme-web-123.db",
         "acme-web-1792000000.db.part",
@@ -2390,72 +2447,62 @@ fn other_files_in_pending_are_left_alone() {
         "notes.txt",
     ];
     for j in junk {
-        std::fs::write(pending.join(j), b"x").unwrap();
+        std::fs::write(from.join(j), b"x").unwrap();
     }
-    let f = Fake::new();
-    steps(&f, "/var/tmp/industry-archive.exp", "5-1-1");
-    f.containing("curl", warehouse(200, "{}"));
-    run_archive_at(&f, d.path(), NOW, Some(&post())).unwrap();
-    assert!(!f.ran("curl"), "{:?}", f.calls());
-    assert!(other.exists());
+    std::os::unix::fs::symlink("notes.txt", from.join("acme-web-1792000009.db")).unwrap();
+    let keep = |project| provision::keep_waiting(d.path(), project, &mut |l: &str| panic!("{l}"));
+    assert_eq!(keep("acme-web"), Ok(2));
+    let held: Vec<(u64, String)> = provision::copies(d.path(), "acme-web")
+        .unwrap()
+        .into_iter()
+        .map(|(t, file)| (t, std::fs::read_to_string(file).unwrap()))
+        .collect();
+    let of = |t: u64| format!("acme-web {t}");
+    assert_eq!(
+        held,
+        [
+            (at, "kept".to_owned()),
+            (at + 1, of(at)),
+            (at + 2, of(at + 1))
+        ]
+    );
+    assert!(!twin.exists() && other.exists());
     for j in junk {
-        assert!(pending.join(j).exists(), "{j}");
+        assert!(from.join(j).exists(), "{j}");
     }
+    assert_eq!(keep("acme-site"), Ok(1));
+    assert_eq!(keep("acme-api"), Ok(0));
+}
+
+/// The state 2.3 wrote, with the refusal of a post in it, still reads.
+#[test]
+fn a_state_with_a_refusal_of_2_3_reads() {
+    let d = dir();
+    let at = provision::state_path(d.path(), "acme-web");
+    std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+    std::fs::write(
+        &at,
+        r#"{"fetched":5,"refused":{"file":"a","reason":"422"},"archived":7}"#,
+    )
+    .unwrap();
+    let state = provision::read_state(d.path(), "acme-web").unwrap();
+    assert_eq!((state.fetched, state.archived), (Some(5), Some(7)));
 }
 
 #[test]
-fn a_warehouse_answer_is_read_from_its_status_line() {
-    use provision::{Answer, analytics_answer_of};
-    assert_eq!(analytics_answer_of(b"{}\n200", KEY), Answer::Taken);
-    assert_eq!(analytics_answer_of(b"\n200", KEY), Answer::Taken);
+fn a_copys_name_is_the_project_and_ten_digits() {
     assert_eq!(
-        analytics_answer_of(b"bad\n422", KEY),
-        Answer::Refused("422: bad".to_owned())
-    );
-    assert_eq!(
-        analytics_answer_of(b"not a key here\n\n401", KEY),
-        Answer::Refused("401: not a key here".to_owned())
-    );
-    assert_eq!(
-        analytics_answer_of(b"busy; try again\n503", KEY),
-        Answer::Down("503: busy; try again".to_owned())
-    );
-    assert!(matches!(analytics_answer_of(b"", KEY), Answer::Down(_)));
-    // A reason that echoes the key never carries it on.
-    let echoed = format!("no {KEY}\n403");
-    let Answer::Refused(r) = analytics_answer_of(echoed.as_bytes(), KEY) else {
-        panic!()
-    };
-    assert!(!r.contains(KEY), "{r}");
-    // Bounded, as a command's answer is.
-    let long = format!("{}\n422", "x".repeat(1000));
-    let Answer::Refused(r) = analytics_answer_of(long.as_bytes(), KEY) else {
-        panic!()
-    };
-    assert!(
-        r.len() <= provision::ANALYTICS_REASON_MAX + 5,
-        "{}",
-        r.len()
-    );
-}
-
-#[test]
-fn a_pending_name_is_the_project_and_ten_digits() {
-    assert_eq!(
-        provision::pending_name("acme-web", 5),
+        provision::copy_name("acme-web", 5),
         "acme-web-0000000005.db"
     );
     assert_eq!(
-        provision::pending_at("acme-web", "acme-web-0000000005.db"),
+        provision::copy_at("acme-web", "acme-web-0000000005.db"),
         Some(5)
     );
+    assert_eq!(provision::copy_at("acme", "acme-web-0000000005.db"), None);
+    assert_eq!(provision::copy_at("acme-web", "acme-web-5.db"), None);
     assert_eq!(
-        provision::pending_at("acme", "acme-web-0000000005.db"),
-        None
-    );
-    assert_eq!(provision::pending_at("acme-web", "acme-web-5.db"), None);
-    assert_eq!(
-        provision::pending_at("acme-web", "acme-web-000000000x.db"),
+        provision::copy_at("acme-web", "acme-web-000000000x.db"),
         None
     );
 }
@@ -2465,91 +2512,20 @@ fn a_pending_name_is_the_project_and_ten_digits() {
 const DAY: u64 = 24 * 60 * 60;
 
 #[test]
-fn status_says_nothing_while_the_copies_are_fresh() {
+fn status_says_nothing_while_the_last_copy_is_fresh() {
     use provision::note;
-    assert_eq!(note(None, None, &[], true, NOW), None, "never copied");
-    assert_eq!(note(Some(NOW - DAY), None, &[], true, NOW), None);
-    let fresh = [(NOW - DAY, "acme-web-x.db".to_owned())];
-    assert_eq!(note(Some(NOW - DAY), None, &fresh, true, NOW), None);
+    assert_eq!(note(None, NOW), None, "never copied");
+    assert_eq!(note(Some(NOW - DAY), NOW), None);
+    assert_eq!(note(Some(NOW + DAY), NOW), None, "a clock that went back");
 }
 
 #[test]
 fn status_shows_a_copy_older_than_seven_days() {
-    let n = provision::note(Some(NOW - 8 * DAY), None, &[], true, NOW).unwrap();
-    assert_eq!(n, "analytics: last copied 8 days ago");
     assert_eq!(
-        provision::note(Some(NOW - 7 * DAY), None, &[], true, NOW),
-        None
+        provision::note(Some(NOW - 8 * DAY), NOW).unwrap(),
+        "analytics: last copied 8 days ago"
     );
-}
-
-#[test]
-fn status_shows_copies_that_wait_longer_than_seven_days() {
-    let w = [(NOW - 9 * DAY, "a".to_owned()), (NOW - DAY, "b".to_owned())];
-    let n = provision::note(Some(NOW - DAY), None, &w, true, NOW).unwrap();
-    assert_eq!(
-        n,
-        "analytics: 2 copies have waited 9 days for the warehouse"
-    );
-}
-
-#[test]
-fn status_shows_that_nothing_takes_the_copies_without_a_warehouse() {
-    let w = [(NOW - DAY, "a".to_owned())];
-    let n = provision::note(Some(NOW - DAY), None, &w, false, NOW).unwrap();
-    assert_eq!(
-        n,
-        "analytics: 1 copy waits in the archive; no [warehouse] takes them"
-    );
-}
-
-#[test]
-fn status_shows_a_refusal_only_while_its_file_waits() {
-    let r = provision::AnalyticsRefusal {
-        file: "a".to_owned(),
-        reason: "422: unknown schema version 9".to_owned(),
-    };
-    let w = [(NOW - DAY, "a".to_owned())];
-    assert_eq!(
-        provision::note(Some(NOW), Some(&r), &w, true, NOW).unwrap(),
-        "analytics: the warehouse refused a: 422: unknown schema version 9"
-    );
-    assert_eq!(provision::note(Some(NOW), Some(&r), &[], true, NOW), None);
-}
-
-// --- The key ----------------------------------------------------------------
-
-fn secrets(d: &Path, text: &str, mode: u32) -> PathBuf {
-    let s = d.join("secrets");
-    std::fs::create_dir_all(&s).unwrap();
-    let f = s.join("industry.env");
-    std::fs::write(&f, text).unwrap();
-    std::fs::set_permissions(&f, std::fs::Permissions::from_mode(mode)).unwrap();
-    s
-}
-
-#[test]
-fn the_key_comes_from_industrys_secrets() {
-    let d = dir();
-    let s = secrets(
-        d.path(),
-        &format!("OTHER=1\n{}={KEY}\n", provision::KEY_ENV),
-        0o600,
-    );
-    assert_eq!(provision::key(Some(&s)).unwrap(), KEY);
-}
-
-#[test]
-fn a_missing_or_open_key_is_refused_without_its_value() {
-    let d = dir();
-    assert!(provision::key(None).unwrap_err().contains("--secrets"));
-    let s = secrets(d.path(), "OTHER=1\n", 0o600);
-    let e = provision::key(Some(&s)).unwrap_err();
-    assert!(e.contains("has no INDUSTRY_WAREHOUSE_ARCHIVE_KEY"), "{e}");
-    let s = secrets(d.path(), &format!("{}={KEY}\n", provision::KEY_ENV), 0o644);
-    let e = provision::key(Some(&s)).unwrap_err();
-    assert!(e.contains("readable by others"), "{e}");
-    assert!(!e.contains(KEY), "{e}");
+    assert_eq!(provision::note(Some(NOW - 7 * DAY), NOW), None);
 }
 
 /// A factory's store of history lines: each its seconds, its issue and its
@@ -3520,20 +3496,20 @@ fn the_first_try_is_kept_once() {
     std::fs::write(&record, r#"{"fetched":7,"refused":null}"#).unwrap();
     let down = Fake::new();
     down.no_machine();
-    run_archive_at(&down, d.path(), NOW, None).unwrap_err();
+    run_archive_at(&down, d.path(), NOW).unwrap_err();
     assert_eq!(first_try(d.path()), Some(NOW));
     assert_eq!(last_run(d.path()), (None, Vec::new()));
     let state = provision::read_state(d.path(), "acme-web").unwrap();
     assert_eq!(state.fetched, Some(7));
 
-    run_archive_at(&down, d.path(), NOW + 86_400, None).unwrap_err();
+    run_archive_at(&down, d.path(), NOW + 86_400).unwrap_err();
     assert_eq!(first_try(d.path()), Some(NOW));
     let first = factory_of(Some(ID), &STORE, "old");
-    run_archive_at(&first, d.path(), NOW + 90_000, None).unwrap();
+    run_archive_at(&first, d.path(), NOW + 90_000).unwrap();
     assert_eq!(first_try(d.path()), Some(NOW));
     assert_eq!(last_run(d.path()).0, Some(NOW + 90_000));
     let again = factory_of(Some(OTHER_ID), &LATER, "new");
-    run_archive_at(&again, d.path(), NOW + 180_000, None).unwrap();
+    run_archive_at(&again, d.path(), NOW + 180_000).unwrap();
     assert!(says(&again, ".until-"), "{:?}", again.said());
     assert_eq!(first_try(d.path()), Some(NOW));
 }
