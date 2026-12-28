@@ -678,6 +678,21 @@ pub fn run<R: HostRunner>(
             dir.display()
         ));
     }
+    // It would leave the way to the factories' read interface too, with its port
+    // open and the readers' keys in the container.
+    if let Err(e) = &loaded
+        && older
+        && leaves_the_reads(current, &tag)?
+        && service_containers::reads_are_here(l)
+    {
+        return Err(format!(
+            "v{current} cannot read the settings in {}, so it cannot take out how it reads the \
+             factories over HTTPS, which {tag} does not know: correct them so that both read \
+             them, merge that, wait for the settings pull (systemctl status \
+             industry-pull.service), then run the upgrade again; nothing was changed\n{e}",
+            dir.display()
+        ));
+    }
     // Said and no more: most hosts that ran such a release have a folder of
     // this kind, and a stop for each would hold the way back up on all of
     // them. Two stop it, where adapter_spki of a factory whose files that

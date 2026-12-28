@@ -736,6 +736,31 @@ fn a_container_in_the_project_of_the_settings_refuses_the_hand_over() {
     }
 }
 
+/// Settings that the program in place cannot read: a release without the read
+/// interface would finish the way back and leave it. It is refused with nothing
+/// changed, and handed over where there is nothing of it.
+#[test]
+fn a_way_back_that_would_be_handed_over_is_refused_beside_the_reads() {
+    for (is_here, tag, refused) in [(true, NEW, true), (false, NEW, false)] {
+        let mut way = Way::on(READS);
+        with_an_unknown_table(&way.l);
+        if is_here {
+            std::fs::create_dir_all(way.l.read_records()).unwrap();
+        }
+        way.h.answer_containing("settings check", 0, "");
+        let done = way.upgrade(tag, true, None);
+        let calls = way.h.calls.borrow().clone();
+        let handed = calls.iter().any(|c| c.contains(" upgrade --continue "));
+        assert_eq!(handed, !refused, "{is_here}: {done:?}");
+        assert_eq!(done.is_err(), refused, "{is_here}: {done:?}");
+        if let Err(e) = done {
+            assert!(e.starts_with("v2.4.0 cannot read the settings"), "{e}");
+            assert!(e.contains("nothing was changed"), "{e}");
+        }
+        way.all_are(READS);
+    }
+}
+
 /// Settings that 2.3 cannot read: 2.2's program would finish the way back and
 /// leave the sockets, so it is refused before anything is fetched, with what is
 /// wrong in them. Where there is no container it is handed over, and so is any
