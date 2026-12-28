@@ -205,6 +205,15 @@ pub struct Refused {
     /// blocker, with the cycle last said. Nothing is written for them, so
     /// nothing is held back: the link is added once the cycle is gone.
     cycles: std::collections::BTreeMap<(u64, u64), Vec<u64>>,
+    /// The App's links GitHub refused to take back, by issue and blocker.
+    removals: std::collections::BTreeMap<(u64, u64), Refusal>,
+}
+
+impl Refusal {
+    /// Whether it still holds at `now`, the issues seen as `seen`.
+    fn holds(&self, seen: &str, now: i64) -> bool {
+        self.seen == seen && now < self.at.saturating_add(REFUSED_HOLD_SECS)
+    }
 }
 
 impl Refused {
@@ -214,7 +223,7 @@ impl Refused {
     pub fn holds(&self, issue: u64, blocker: u64, seen: &str, now: i64) -> bool {
         self.by
             .get(&(issue, blocker))
-            .is_some_and(|r| r.seen == seen && now < r.at.saturating_add(REFUSED_HOLD_SECS))
+            .is_some_and(|r| r.holds(seen, now))
     }
 
     /// Remembers that GitHub refused the link of `issue` to `blocker` at
@@ -233,6 +242,34 @@ impl Refused {
         self.by.retain(|(issue, blocker), r| {
             wanted(*issue, *blocker) && now < r.at.saturating_add(REFUSED_HOLD_SECS)
         });
+    }
+
+    /// The same as [`Refused::holds`], for taking the link back.
+    pub fn removal_holds(&self, issue: u64, blocker: u64, seen: &str, now: i64) -> bool {
+        self.removals
+            .get(&(issue, blocker))
+            .is_some_and(|r| r.holds(seen, now))
+    }
+
+    /// The same as [`Refused::refused`], for taking the link back.
+    pub fn removal_refused(&mut self, issue: u64, blocker: u64, seen: String, now: i64) -> bool {
+        let news = !self.removal_holds(issue, blocker, &seen, now);
+        self.removals
+            .insert((issue, blocker), Refusal { seen, at: now });
+        news
+    }
+
+    /// Forgets the removals that the caller no longer wants. One it wants
+    /// stays also past the hold: the link is there until a try succeeds.
+    pub fn forget_removals(&mut self, wanted: impl Fn(u64, u64) -> bool) {
+        self.removals
+            .retain(|(issue, blocker), _| wanted(*issue, *blocker));
+    }
+
+    /// The links that stay since GitHub refused to take them back, by issue
+    /// and blocker.
+    pub fn removals(&self) -> std::collections::BTreeSet<(u64, u64)> {
+        self.removals.keys().copied().collect()
     }
 
     /// Remembers the cycles this pass found, each the cycle a link of
@@ -257,10 +294,10 @@ impl Refused {
 
     /// How many refusals and cycles are held.
     pub fn len(&self) -> usize {
-        self.by.len() + self.cycles.len()
+        self.by.len() + self.cycles.len() + self.removals.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.by.is_empty() && self.cycles.is_empty()
+        self.len() == 0
     }
 }

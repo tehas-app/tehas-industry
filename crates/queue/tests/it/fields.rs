@@ -300,6 +300,28 @@ fn a_change_to_either_issue_lets_the_link_be_tried_again() {
     );
 }
 
+/// The same rule, in a memory of its own: a link and its removal are two
+/// writes.
+#[test]
+fn a_refused_removal_is_held_and_stays_until_it_is_not_wanted() {
+    let mut r = Refused::default();
+    assert!(r.removal_refused(72, 70, "a".into(), NOW), "it is news");
+    assert!(!r.removal_refused(72, 70, "a".into(), NOW + 1), "it is not");
+    let day = NOW + 1 + REFUSED_HOLD_SECS;
+    assert!(r.removal_holds(72, 70, "a", day - 1));
+    assert!(!r.removal_holds(72, 70, "a", day));
+    assert!(!r.removal_holds(72, 70, "b", NOW + 2));
+    assert!(!r.removal_holds(70, 72, "a", NOW + 2));
+    assert!(!r.holds(72, 70, "a", NOW + 2));
+    // Past the day too the link is there.
+    r.forget(|_, _| false, day);
+    r.forget_removals(|_, _| true);
+    assert_eq!(r.removals(), [(72, 70)].into());
+    assert_eq!((r.len(), r.is_empty()), (1, false));
+    r.forget_removals(|issue, _| issue != 72);
+    assert!(r.is_empty());
+}
+
 #[test]
 fn a_clock_that_went_back_still_holds() {
     let mut r = Refused::default();

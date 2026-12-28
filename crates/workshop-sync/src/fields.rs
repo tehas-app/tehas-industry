@@ -254,9 +254,9 @@ pub fn seen(issue: &WorkItem, blocker: &WorkItem, repo: &str) -> String {
     format!("{}\n{}", one(issue), one(blocker))
 }
 
-/// `plan` without the links `refused` holds at `now`, and without a write
-/// left with nothing to do, so a refused link costs no write of the budget
-/// again. `items` are what the plan was made from. Pure.
+/// `plan` without the links and the removals `refused` holds at `now`, and
+/// without a write left with nothing to do, so a refused one costs no write
+/// of the budget again. `items` are what the plan was made from. Pure.
 pub fn held_back(
     plan: Vec<Write>,
     items: &[WorkItem],
@@ -267,12 +267,14 @@ pub fn held_back(
     let by_number = numbered(items);
     plan.into_iter()
         .filter_map(|mut w| {
-            w.changes.add_blocked_by.retain(|b| {
-                let (Some(i), Some(bl)) = (by_number.get(&w.issue), by_number.get(b)) else {
-                    return true;
-                };
-                !refused.holds(w.issue, *b, &seen(i, bl, repo), now)
-            });
+            let issue = w.issue;
+            let seen_of = |b: &u64| Some(seen(by_number.get(&issue)?, by_number.get(b)?, repo));
+            w.changes
+                .add_blocked_by
+                .retain(|b| !seen_of(b).is_some_and(|s| refused.holds(issue, *b, &s, now)));
+            w.changes
+                .remove_blocked_by
+                .retain(|b| !seen_of(b).is_some_and(|s| refused.removal_holds(issue, *b, &s, now)));
             (!w.changes.is_empty()).then_some(w)
         })
         .collect()
@@ -283,9 +285,9 @@ pub fn held_back(
 pub struct Report {
     /// The tickets something was written to.
     pub written: Vec<u64>,
-    /// A line for each link GitHub refused that was not held as refused
-    /// already, and for each link not written because it would close a
-    /// cycle that was not said already, to be logged once.
+    /// A line for each link GitHub refused to add or to take back that was
+    /// not held as refused already, and for each link not written because it
+    /// would close a cycle that was not said already, to be logged once.
     pub refused: Vec<String>,
 }
 
@@ -315,11 +317,11 @@ pub fn cost(w: &Write, org: &Org) -> usize {
 /// Reads the project's kinds, and writes what `plan` says of `work`,
 /// the sync's answer, as the factory's account. `view` is what the queue's
 /// sync just saw of it. A failed write stops the pass; what was written
-/// stays, and the next pass sees it. A link GitHub refuses for good is kept
-/// in `refused`, one factory's, and not tried again while neither ticket
-/// changes; the pass goes on past it. A link that would close a cycle is
-/// not written, and is said once while the cycle stands. `now` is seconds
-/// since the epoch.
+/// stays, and the next pass sees it. A link GitHub refuses for good, or
+/// refuses to take back, is kept in `refused`, one factory's, and not tried
+/// again while neither ticket changes, for a day at most; the pass goes on
+/// past it. A link that would close a cycle is not written, and is said once
+/// while the cycle stands. `now` is seconds since the epoch.
 pub async fn keep(
     q: &QueueSite,
     work: &OpenWork,
@@ -352,6 +354,11 @@ pub async fn keep(
         },
         now,
     );
+    refused.forget_removals(|issue, blocker| {
+        planned
+            .iter()
+            .any(|w| w.issue == issue && w.changes.remove_blocked_by.contains(&blocker))
+    });
     // A few at a time: the App's rate limit is shared by every factory, and
     // a project newly managed would type and link all its tickets at once.
     // The next pass reads the fields again and writes more.
@@ -363,7 +370,11 @@ pub async fn keep(
     let by_number = numbered(&items);
     let seen_of: BTreeMap<(u64, u64), String> = writes
         .iter()
-        .flat_map(|w| w.changes.add_blocked_by.iter().map(move |b| (w.issue, *b)))
+        .flat_map(|w| {
+            let c = &w.changes;
+            let links = c.add_blocked_by.iter().chain(&c.remove_blocked_by);
+            links.map(move |b| (w.issue, *b))
+        })
         .filter_map(|(i, b)| Some(((i, b), seen(by_number.get(&i)?, by_number.get(&b)?, repo))))
         .collect();
     let types = org.types.clone();
@@ -393,9 +404,12 @@ pub async fn keep(
             }
         }
         for b in wrote.kept_links {
-            report.refused.push(format!(
-                "The code host refused retracting the link of #{n} to #{b}; the link of #{n} to #{b} stays"
-            ));
+            let s = seen_of.get(&(n, b)).cloned().unwrap_or_default();
+            if refused.removal_refused(n, b, s, now) {
+                report.refused.push(format!(
+                    "The code host refused to take back industry's link that says #{n} waits on #{b}. A person removes it on #{n}."
+                ));
+            }
         }
         if wrote.any {
             report.written.push(n);
