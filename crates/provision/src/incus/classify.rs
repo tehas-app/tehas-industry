@@ -672,22 +672,18 @@ mod tests {
         assert_eq!(version("7\n"), None);
     }
 
-    /// The marked row of a `project list` table: its name, and nothing else.
+    /// Today no project reads from what Incus 7.8 prints: it says `(current)`
+    /// after the name and has other borders than are looked for. So the
+    /// preflight's warning of the client's project stays silent on such a host,
+    /// until every command goes by one project.
     #[test]
-    fn the_selected_project_reads_from_the_marked_row() {
-        let table = "+------------+-------------+---------+\n\
-             |    NAME    | DESCRIPTION | USED BY |\n\
-             +------------+-------------+---------+\n\
-             |* default   |             |    10   |\n\
-             |  lab       | a tenant    |     2   |\n\
-             +------------+-------------+---------+\n";
-        assert_eq!(current_project(table), Some("default".to_owned()));
-        let two = table
-            .replace("|* default", "|  default")
-            .replace("|  lab", "|* lab");
-        assert_eq!(current_project(&two), Some("lab".to_owned()));
-        // No mark, no answer: the preflight says nothing rather than guess.
-        assert_eq!(current_project(&two.replace('*', " ")), None);
+    fn no_project_reads_from_the_table_of_incus_7_8() {
+        let floor = include_str!("../../tests/samples/incus/floor.json");
+        let samples = crate::Replay::parse(floor).unwrap();
+        let list = ["incus", "project", "list"];
+        let table = samples.iter().find(|s| s.argv == list).unwrap();
+        assert!(table.stdout.contains(" default (current) "));
+        assert_eq!(current_project(&table.stdout), None);
         assert_eq!(current_project(""), None);
         assert_eq!(current_project("|  |\n"), None);
     }
