@@ -123,9 +123,24 @@ pub(crate) fn fake() -> Fake {
 const ON: Service = Service::Workshop;
 
 /// The workshop's container as a first run leaves it: running, on its own
-/// isolated device.
+/// isolated device, held to its address.
 pub(crate) fn made(f: &Fake) {
-    f.made(ON, provision::create::ISOLATED);
+    let held = provision::Nic {
+        ipv4: Some([192, 0, 2, 9].into()),
+        ipv4_filtered: true,
+        ..provision::create::ISOLATED
+    };
+    f.made(ON, held);
+}
+
+/// A container that a whole run of `w` left is shown how the factories are read.
+pub(crate) fn as_it_was_left(f: &Fake, w: &World) {
+    let on = Target::Service(ON);
+    if f.port().files(&on).keys().any(|p| p.as_str() == APPLIED) {
+        let from = provision::HostPath::new(&w.l.read_records()).unwrap();
+        let at = provision::GuestPath::new(service_containers::read::SHOWN).unwrap();
+        f.port().with_shown(&on, from, at);
+    }
 }
 
 /// The digest the container says it has applied, as a whole run leaves it.
@@ -243,6 +258,7 @@ pub(crate) fn fresh(f: &Fake) {
     f.answer_after(&clone_in_place(), &[&checkout_head()], "aaaa\n");
     f.answer(&["for f; do if [ -e"], 0, "");
     f.answer(&["for d; do if [ -d"], 0, "");
+    f.answer(&["exec workshop: hostname -I"], 0, "192.0.2.9 \n");
     host_answers(f);
 }
 
@@ -365,6 +381,7 @@ fn create(
         skills,
         new_gate_key: w.new_gate_key.get(),
     };
+    as_it_was_left(f, w);
     workshop::create(f, &host, say)
 }
 
@@ -6072,7 +6089,7 @@ mod rows {
         ];
         for id in ["96de3724", "e3ac557f"] {
             let own = |name| format!("/var/lib/industry-mills/{id}/{name}");
-            want.extend(["home", "tmp", "keys", "memory"].map(own));
+            want.extend(["home", "tmp", "keys", "memory", "read-keys"].map(own));
         }
         want.extend(socks);
         want.extend(agents);

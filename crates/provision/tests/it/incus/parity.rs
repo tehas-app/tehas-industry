@@ -1604,26 +1604,26 @@ fn a_folder_of_the_host_is_shown_read_only() {
     let remove = "incus config device remove workshop shown";
     let add = "incus config device add workshop shown disk source=/var/lib/made-up path=/shown \
                readonly=true required=false";
-    let none = Rec::answering(&[(add, 0, "")]).with(source, 1, "", "Error: Device doesn't exist");
-    assert_eq!(over_runner(&none).show(&on, &from, &at), Ok(true));
-    assert_eq!(words(&none), [source, add]);
-    let same = Rec::answering(&[(source, 0, "/var/lib/made-up\n"), (path, 0, "/shown\n")]);
-    assert_eq!(over_runner(&same).show(&on, &from, &at), Ok(false));
-    assert_eq!(words(&same), [source, path]);
-    for (was, where_to) in [
-        ("/var/lib/other\n", "/shown\n"),
-        ("/var/lib/made-up\n", "/else\n"),
-    ] {
-        let other = Rec::answering(&[
-            (source, 0, was),
-            (path, 0, where_to),
-            (remove, 0, ""),
-            (add, 0, ""),
-        ]);
-        assert_eq!(over_runner(&other).show(&on, &from, &at), Ok(true));
-        let ran = words(&other);
-        assert_eq!(ran[ran.len() - 2..], [remove, add], "{was}");
-    }
+    let gone = "Error: Device doesn't exist";
+    let none = Rec::answering(&[(add, 0, "")])
+        .with(source, 1, "", gone)
+        .with(path, 1, "", gone);
+    assert_eq!(over_runner(&none).shown(&on), Ok(None));
+    words(&none);
+    assert_eq!(over_runner(&none).show(&on, &from, &at), Ok(()));
+    assert_eq!(words(&none).last().unwrap(), add);
+    let other = Rec::answering(&[
+        (source, 0, "/var/lib/made-up\n"),
+        (path, 0, "/else\n"),
+        (remove, 0, ""),
+        (add, 0, ""),
+    ]);
+    let elsewhere = GuestPath::new("/else").unwrap();
+    let shown = over_runner(&other).shown(&on);
+    assert_eq!(shown, Ok(Some((from.clone(), elsewhere))));
+    words(&other);
+    assert_eq!(over_runner(&other).show(&on, &from, &at), Ok(()));
+    assert_eq!(words(&other), [source, path, remove, add]);
     let unread = Rec::answering(&[]).with(source, 1, "", "Error: boom");
     over_runner(&unread).show(&on, &from, &at).unwrap_err();
     assert_eq!(words(&unread), [source]);

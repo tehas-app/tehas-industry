@@ -23,12 +23,13 @@ pub(crate) mod guest;
 pub(crate) mod transport;
 
 use std::net::Ipv4Addr;
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use crate::create::{BOOT_PAUSE, Boot as BootSeen, Runner, TIMED_OUT, boot_state};
 use crate::machines::{
     Boot, Bound, Bridge, BridgeProbe, BridgeSpec, CpuLimit, Did, Ended, Fault, Force,
-    GUEST_KILL_AFTER, Got, GuestFile, GuestPath, HostCommand, HostPath, Ids, Keep, Limits,
+    GUEST_KILL_AFTER, Got, GuestFile, GuestPath, HostCommand, HostPath, Ids, Invalid, Keep, Limits,
     MachineHost, MachineName, MachineSpec, MachineState, Machines, MemoryLimit, NameSuffix, Nic,
     Note, Op, OwnNic, Pool, Presence, ProgramName, PutFile, Ran, Reach, Refusal, RootDisk, Run,
     Said, Secret, Sent, Service, Size, Status, Target, UserName, Version,
@@ -590,22 +591,26 @@ impl<T: Transport> Machines for IncusMachines<T> {
         Ok(was)
     }
 
-    fn show(&self, t: &Target, from: &HostPath, at: &GuestPath) -> Got<bool> {
+    fn show(&self, t: &Target, from: &HostPath, at: &GuestPath) -> Did {
         let (p, n) = (&self.project, t.name());
-        let has = |key| self.setting(Op::Show, &argv::shown_get(p, n, key));
-        let before = has(argv::SHOWN_FROM)?;
-        if before.as_deref() == Some(from.as_str())
-            && has(argv::SHOWN_AT)?.as_deref() == Some(at.as_str())
-        {
-            return Ok(false);
-        }
-        // Another folder, or at another place. One that was cut off here is
-        // finished by the next call.
-        if before.is_some() {
+        // One that was cut off here is finished by the next call.
+        if self.shown(t)?.is_some() {
             self.write(Op::Show, &argv::shown_remove(p, n), SHOW_BOUND)?;
         }
-        self.write(Op::Show, &argv::shown_add(p, n, from, at), SHOW_BOUND)?;
-        Ok(true)
+        self.write(Op::Show, &argv::shown_add(p, n, from, at), SHOW_BOUND)
+    }
+
+    fn shown(&self, t: &Target) -> Got<Option<(HostPath, GuestPath)>> {
+        let has = |key| self.setting(Op::Shown, &argv::shown_get(&self.project, t.name(), key));
+        let (Some(from), Some(at)) = (has(argv::SHOWN_FROM)?, has(argv::SHOWN_AT)?) else {
+            return Ok(None);
+        };
+        let unread = |e: Invalid| Fault::Unread {
+            op: Op::Shown,
+            why: Said::new(&e.to_string()),
+        };
+        let from = HostPath::new(Path::new(&from)).map_err(unread)?;
+        Ok(Some((from, GuestPath::new(&at).map_err(unread)?)))
     }
 
     fn stop_hard(&self, t: &Target) -> Did {

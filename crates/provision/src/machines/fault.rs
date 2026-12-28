@@ -22,6 +22,8 @@ pub enum Op {
     Resize,
     Nic,
     SetNic,
+    /// The folder of the host that a machine is shown.
+    Shown,
     /// A folder of the host shown in a machine, read only.
     Show,
     Note,
@@ -63,6 +65,7 @@ impl Op {
                 | Op::WaitBooted
                 | Op::Size
                 | Op::Nic
+                | Op::Shown
                 | Op::Note
                 | Op::Read
                 | Op::Ids

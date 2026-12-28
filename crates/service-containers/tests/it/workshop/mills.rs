@@ -728,10 +728,10 @@ fn each_factorys_queue_has_a_socket_for_its_own_user() {
     assert_eq!(handed.len(), MILLS.len(), "{handed:?}");
 }
 
-/// Over the network a session reaches the model's relay and the host's front,
-/// and not the people's address. The user of before reaches nothing.
+/// Over the network a session reaches the model's relay, the host's front and the
+/// way to the factories' read ports, and not the people's address. The user of before reaches nothing.
 #[test]
-fn a_session_reaches_the_relay_and_the_front_and_no_other_port() {
+fn a_session_reaches_the_relay_the_front_and_the_read_ports_and_no_other() {
     let w = rows_world();
     let f = made_anew(&w);
     assert_eq!(chain(&f, 991), ["counter reject"]);
@@ -741,6 +741,7 @@ fn a_session_reaches_the_relay_and_the_front_and_no_other_port() {
             [
                 "ip daddr 127.0.0.1 tcp dport 47810 accept",
                 "ip daddr 192.0.2.1 tcp dport 80 accept",
+                "ip daddr 192.0.2.1 tcp dport 8483 accept",
                 "counter reject",
             ]
         );

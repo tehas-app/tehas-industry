@@ -340,7 +340,7 @@ async fn a_create_makes_the_way_in_and_starts_nothing() {
     let unit = fs::read_to_string(l.units().join(READ_FORWARD)).unwrap();
     let words = "--listen 192.0.2.1:8483 --workshop 192.0.2.9 ";
     assert!(unit.contains(words), "{unit}");
-    let (from, to) = host.machines.shown(&workshop()).unwrap();
+    let (from, to) = host.machines.shown(&workshop()).unwrap().unwrap();
     assert_eq!(from.as_path(), l.read_records());
     assert_eq!(to.as_str(), crate::read::SHOWN);
     assert_eq!(way_in(&host, &l).1, Vec::<String>::new());
@@ -367,7 +367,7 @@ async fn a_create_makes_the_way_in_and_starts_nothing() {
     );
     assert_eq!(ran, Vec::<String>::new());
     assert!(!l.units().join(READ_FORWARD).exists());
-    assert!(host.machines.shown(&workshop()).is_some());
+    assert!(host.machines.shown(&workshop()).unwrap().is_some());
 }
 
 /// A factory is led to MCP by its own word alone. Until it says so its line is

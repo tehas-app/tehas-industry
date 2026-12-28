@@ -9556,18 +9556,18 @@ async fn a_create_on_a_stopped_machine_asks_for_the_drain_once_it_started_it() {
 
 /// A stopped machine whose factory holds its drain, as `sudo industry
 /// factory stop` leaves it, is created with the restart. One whose manager
-/// holds the group already, or that has no instance yet, restarts nothing
-/// and is asked nothing. One whose program is gone can hold no drain and has
+/// holds the group already, or that has no instance yet, restarts nothing,
+/// and its limit is asked only before its network is touched. One whose program is gone can hold no drain and has
 /// run no cycle since the start: the create puts the program back.
 #[tokio::test]
 async fn a_create_on_a_stopped_machine_goes_on_when_drained_or_with_no_restart() {
     for (case, set, asks) in [
         ("drained", (|_: &Fake| {}) as fn(&Fake), true),
-        ("holds the group", |f| manager_at(f, "1001 2002"), false),
+        ("holds the group", |f| manager_at(f, "1001 2002"), true),
         (
             "no instance yet",
             |f| f.exits(&format!("test -e {}", instance_on_machine("tehas")), 1, ""),
-            false,
+            true,
         ),
         (
             "its program is gone",

@@ -78,7 +78,11 @@ fn known(l: &Layout) -> Result<Option<BTreeSet<String>>, String> {
 
 fn put_known(l: &Layout, names: &BTreeSet<String>) -> Result<(), String> {
     let text: String = names.iter().map(|name| format!("{name}\n")).collect();
-    put(&l.read_known(), &text)
+    let path = l.read_known();
+    if let Some(folder) = path.parent() {
+        fs::create_dir_all(folder).map_err(|e| at(folder, e))?;
+    }
+    put(&path, &text)
 }
 
 /// The names of the factories whose records are in the folder.

@@ -290,7 +290,7 @@ pub(super) fn user_steps(user: &str, folder: &str) -> Built<Vec<Step>> {
         ),
         dir_of("root", folder, "0755")?,
     ];
-    for own in ["home", "tmp", READ_KEYS] {
+    for own in ["home", "tmp"] {
         steps.push(dir_of(user, &format!("{folder}/{own}"), "0700")?);
     }
     for own in [
@@ -339,6 +339,7 @@ pub(super) fn ground(mills: &[Mill]) -> Built<Vec<Step>> {
         let user = mill.user();
         steps.extend(user_steps(&user, &mill.folder())?);
         steps.push(dir_of(&user, &mill.keys(), "0700")?);
+        steps.push(dir_of(&user, &mill.read_keys(), "0700")?);
         steps.push(dir_of("root", &dropin(mill), "0755")?);
         let shown = format!("{SHOWN}/{}", mill.id);
         steps.push(dir_of("root", &shown, "0700")?);

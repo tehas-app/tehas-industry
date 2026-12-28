@@ -804,7 +804,9 @@ fn a_removal_at_work_ends_before_the_files_go_back() {
 }
 
 /// A create and an upgrade that nothing stops ask the machine as often as they
-/// have steps and questions.
+/// have steps and questions. Where there is a bridge the machine is held to its
+/// address on it: its device is read, the program and the address are asked for,
+/// and the device is set.
 #[test]
 fn an_ordinary_create_or_upgrade_makes_no_call_more_or_less() {
     let d = Dirs::new();
@@ -817,7 +819,7 @@ fn an_ordinary_create_or_upgrade_makes_no_call_more_or_less() {
     run_create(&fake, &d, &s).unwrap();
     assert_eq!(
         [count(false), count(true), fake.port.calls().len()],
-        [47, 31, 63]
+        [47, 31, 67]
     );
 }
 

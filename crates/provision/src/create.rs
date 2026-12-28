@@ -4752,8 +4752,13 @@ fn on_machine(
             port.set_nic(&t, nic).map_err(failed)?;
         }
         MachineAct::Show { from, at } => {
-            let changed = port.show(&t, from, at).map_err(&failed)?;
-            say(if changed { what } else { &done });
+            let has = port.shown(&t).map_err(&failed)?;
+            if has.is_some_and(|(f, a)| (&f, &a) == (from, at)) {
+                say(&done);
+            } else {
+                say(what);
+                port.show(&t, from, at).map_err(&failed)?;
+            }
         }
         MachineAct::Exec(run) => {
             say(what);

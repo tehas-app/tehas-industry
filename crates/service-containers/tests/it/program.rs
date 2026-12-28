@@ -87,6 +87,7 @@ pub(crate) fn run_renewing(
         skills,
         new_gate_key: false,
     };
+    crate::workshop::as_it_was_left(f, w);
     workshop::create_served_by(by, f, &host, say)
 }
 

@@ -272,6 +272,7 @@ fn the_read_interface_is_out_before_the_first_program_without_it() {
     };
     let with_it = || {
         let way = Way::on(READS);
+        std::fs::create_dir_all(way.l.units()).unwrap();
         let unit = way.l.units().join(provision::layout::READ_FORWARD);
         std::fs::write(unit, "[Unit]\n").unwrap();
         way

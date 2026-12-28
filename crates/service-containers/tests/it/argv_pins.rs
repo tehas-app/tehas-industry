@@ -540,6 +540,9 @@ exec workshop: install -d -m 0750 -o millwright -g millwright /var/lib/industry-
 exec workshop: test -d /var/lib/industry-workshop/secrets [ask, within 25s]
 say make /var/lib/industry-workshop/secrets
 exec workshop as millwright in /home/millwright with HOME=/home/millwright with USER=millwright: install -d -m 0700 -- /var/lib/industry-workshop/secrets [stream, within 1800s, limit 1710s]
+exec workshop: test -d /var/lib/industry-workshop/read-keys [ask, within 25s]
+say make /var/lib/industry-workshop/read-keys
+exec workshop as millwright in /home/millwright with HOME=/home/millwright with USER=millwright: install -d -m 0700 -- /var/lib/industry-workshop/read-keys [stream, within 1800s, limit 1710s]
 exec workshop: test -d /var/lib/industry-workshop/pull-adapter [ask, within 25s]
 say make /var/lib/industry-workshop/pull-adapter
 exec workshop as millwright in /home/millwright with HOME=/home/millwright with USER=millwright: install -d -m 0700 -- /var/lib/industry-workshop/pull-adapter [stream, within 1800s, limit 1710s]
@@ -645,6 +648,9 @@ exec workshop: install -d -m 2750 -o mill-96de3724 -g millwright /var/lib/indust
 exec workshop: test -d /var/lib/industry-mills/96de3724/keys [ask, within 25s]
 say make /var/lib/industry-mills/96de3724/keys
 exec workshop: install -d -m 0700 -o mill-96de3724 -g mill-96de3724 /var/lib/industry-mills/96de3724/keys [stream, within 1800s, limit 1710s]
+exec workshop: test -d /var/lib/industry-mills/96de3724/read-keys [ask, within 25s]
+say make /var/lib/industry-mills/96de3724/read-keys
+exec workshop: install -d -m 0700 -o mill-96de3724 -g mill-96de3724 /var/lib/industry-mills/96de3724/read-keys [stream, within 1800s, limit 1710s]
 exec workshop: test -d /etc/systemd/system/industry-agent-96de3724@.service.d [ask, within 25s]
 say make /etc/systemd/system/industry-agent-96de3724@.service.d
 exec workshop: install -d -m 0755 -o root -g root /etc/systemd/system/industry-agent-96de3724@.service.d [stream, within 1800s, limit 1710s]
@@ -1003,6 +1009,9 @@ exec workshop: install -d -m 0750 -o millwright -g millwright /var/lib/industry-
 exec workshop: test -d /var/lib/industry-workshop/secrets [ask, within 25s]
 say make /var/lib/industry-workshop/secrets
 exec workshop as millwright in /home/millwright with HOME=/home/millwright with USER=millwright: install -d -m 0700 -- /var/lib/industry-workshop/secrets [stream, within 1800s, limit 1710s]
+exec workshop: test -d /var/lib/industry-workshop/read-keys [ask, within 25s]
+say make /var/lib/industry-workshop/read-keys
+exec workshop as millwright in /home/millwright with HOME=/home/millwright with USER=millwright: install -d -m 0700 -- /var/lib/industry-workshop/read-keys [stream, within 1800s, limit 1710s]
 exec workshop: test -d /var/lib/industry-workshop/pull-adapter [ask, within 25s]
 say make /var/lib/industry-workshop/pull-adapter
 exec workshop as millwright in /home/millwright with HOME=/home/millwright with USER=millwright: install -d -m 0700 -- /var/lib/industry-workshop/pull-adapter [stream, within 1800s, limit 1710s]
@@ -1108,6 +1117,9 @@ exec workshop: install -d -m 2750 -o mill-96de3724 -g millwright /var/lib/indust
 exec workshop: test -d /var/lib/industry-mills/96de3724/keys [ask, within 25s]
 say make /var/lib/industry-mills/96de3724/keys
 exec workshop: install -d -m 0700 -o mill-96de3724 -g mill-96de3724 /var/lib/industry-mills/96de3724/keys [stream, within 1800s, limit 1710s]
+exec workshop: test -d /var/lib/industry-mills/96de3724/read-keys [ask, within 25s]
+say make /var/lib/industry-mills/96de3724/read-keys
+exec workshop: install -d -m 0700 -o mill-96de3724 -g mill-96de3724 /var/lib/industry-mills/96de3724/read-keys [stream, within 1800s, limit 1710s]
 exec workshop: test -d /etc/systemd/system/industry-agent-96de3724@.service.d [ask, within 25s]
 say make /etc/systemd/system/industry-agent-96de3724@.service.d
 exec workshop: install -d -m 0755 -o root -g root /etc/systemd/system/industry-agent-96de3724@.service.d [stream, within 1800s, limit 1710s]

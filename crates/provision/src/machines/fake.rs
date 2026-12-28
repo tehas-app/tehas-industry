@@ -39,6 +39,7 @@ pub enum Call {
     Unplug(Target),
     PlugIn(Target),
     Show(Target, HostPath, GuestPath),
+    Shown(Target),
     Annexes,
     Note(MachineName, Note),
     SetNote(MachineName, Note, String),
@@ -83,6 +84,7 @@ impl Call {
             Call::Nic(_) => Op::Nic,
             Call::SetNic(..) | Call::Unplug(_) | Call::PlugIn(_) => Op::SetNic,
             Call::Show(..) => Op::Show,
+            Call::Shown(_) => Op::Shown,
             Call::Note(..) => Op::Note,
             Call::SetNote(..) => Op::SetNote,
             Call::ClearNote(..) => Op::ClearNote,
@@ -374,8 +376,8 @@ impl FakeMachines {
     }
 
     /// The host's folder that the machine is shown, and where.
-    pub fn shown(&self, t: &Target) -> Option<(HostPath, GuestPath)> {
-        self.world().machines.get(t).and_then(|m| m.shown.clone())
+    pub fn with_shown(&self, t: &Target, from: HostPath, at: GuestPath) -> &Self {
+        self.with_machine(t, |m| m.shown = Some((from, at)))
     }
 
     pub fn sized(&self, t: &Target, size: Size) -> &Self {
@@ -860,16 +862,19 @@ impl Machines for FakeMachines {
         })
     }
 
-    fn show(&self, t: &Target, from: &HostPath, at: &GuestPath) -> Got<bool> {
-        self.apply(|| -> Got<bool> {
+    fn show(&self, t: &Target, from: &HostPath, at: &GuestPath) -> Did {
+        self.apply(|| -> Did {
             self.call(Call::Show(t.clone(), from.clone(), at.clone()))?;
             self.there(t, |m| {
-                let new = Some((from.clone(), at.clone()));
-                let changes = m.shown != new;
-                m.shown = new;
-                Ok(changes)
+                m.shown = Some((from.clone(), at.clone()));
+                Ok(())
             })
         })
+    }
+
+    fn shown(&self, t: &Target) -> Got<Option<(HostPath, GuestPath)>> {
+        self.call(Call::Shown(t.clone()))?;
+        self.there(t, |m| Ok(m.shown.clone()))
     }
 
     fn stop_hard(&self, t: &Target) -> Did {

@@ -71,6 +71,7 @@ fn each_fenced_user_reaches_its_own_addresses_and_ports_alone() {
         [
             "ip daddr 127.0.0.1 tcp dport 47810 accept",
             "ip daddr 192.0.2.1 tcp dport 80 accept",
+            "ip daddr 192.0.2.1 tcp dport 8483 accept",
             "counter reject",
         ]
     );

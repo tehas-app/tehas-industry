@@ -44,9 +44,11 @@ pub trait Machines: MachineState {
     fn set_nic(&self, t: &Target, nic: &Nic) -> Got<OwnNic>;
     /// Shows the machine the host's folder `from` at `at`, read only: what the
     /// host changes there the machine sees at once. It is the one folder that a
-    /// machine is shown, and a host without it still starts the machine. False
-    /// when it is shown so already.
-    fn show(&self, t: &Target, from: &HostPath, at: &GuestPath) -> Got<bool>;
+    /// machine is shown, and a host without it still starts the machine. One
+    /// that is shown another now, or at another place, is shown this one instead.
+    fn show(&self, t: &Target, from: &HostPath, at: &GuestPath) -> Did;
+    /// The folder of the host that the machine is shown, and where.
+    fn shown(&self, t: &Target) -> Got<Option<(HostPath, GuestPath)>>;
     /// Stops the machine whether it wants to or not: asked to shut down, and
     /// ended by force when it doesn't within the bound. Not for one that may
     /// run a cycle.
@@ -157,8 +159,11 @@ impl<M: Machines + ?Sized> Machines for &M {
     fn set_nic(&self, t: &Target, nic: &Nic) -> Got<OwnNic> {
         (**self).set_nic(t, nic)
     }
-    fn show(&self, t: &Target, from: &HostPath, at: &GuestPath) -> Got<bool> {
+    fn show(&self, t: &Target, from: &HostPath, at: &GuestPath) -> Did {
         (**self).show(t, from, at)
+    }
+    fn shown(&self, t: &Target) -> Got<Option<(HostPath, GuestPath)>> {
+        (**self).shown(t)
     }
     fn stop_hard(&self, t: &Target) -> Did {
         (**self).stop_hard(t)
