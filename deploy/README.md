@@ -2710,7 +2710,9 @@ but leaves the mark of the cut upgrade: an upgrade forward whose check fails
 later then puts back the 2.3 from before the way back. The doctor of 2.2.2 and
 older names no cut upgrade: there `sudo industry workshop create` starts the
 workshop, and the same upgrade command with `--force` finishes the upgrade. The
-upgrade says which of the two holds when it stops the workshop.
+upgrade says which of the two holds when it stops the workshop. Where the host
+was started again in between, some sign-ins may be refused until that command
+has ended: try again then.
 
 Only where 2.3.0 or a prerelease of it began the way back and it was cut, take
 what 2.3 made there out by hand, also where a second run ended with 0 and doctor
@@ -2720,19 +2722,6 @@ and then run `sudo industry workshop create`, which starts the workshop again:
 ```
 sudo incus exec workshop -- sh -c 'set -eu; cd -- "$1"; any=; for f in industry-workshop.service.d/interface.conf industry-interface.socket industry-workshop-ui.socket industry-workshop-annex.socket industry-interface.service industry-interface.service.d/zzzz-interface.conf industry-workshop.service.d/mills.conf industry-workshop-mill-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f].socket sockets.target.wants/industry-agent-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f].socket industry-agent-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f].socket industry-agent-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]@.service.d/*.conf industry-agent-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]@.service "$2"; do if [ -e "$f" ] || [ -L "$f" ]; then any=1; fi; done; if [ -z "$any" ]; then exit 0; fi; rm -f -- "$3"; for u in industry-interface.socket industry-interface.service industry-workshop.service industry-workshop-ui.socket industry-workshop-mill-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f].socket industry-workshop-annex.socket industry-agent-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f].socket; do if [ -e "$u" ]; then systemctl stop "$u"; fi; done; systemctl stop '\''industry-agent-*@*.service'\''; for d in "$5"/*/agent; do if [ -d "$d" ] && [ ! -L "$d" ]; then chmod 0711 -- "$d"; fi; done; rm -f -- "$4/industry-interface.service.d/zzzz-waits.conf"; d=$(dirname -- "$4/industry-interface.service.d/zzzz-waits.conf"); if [ -d "$d" ]; then rmdir --ignore-fail-on-non-empty -- "$d"; fi; for f in industry-workshop.service.d/interface.conf industry-interface.socket industry-workshop-ui.socket industry-workshop-annex.socket industry-interface.service industry-interface.service.d/zzzz-interface.conf industry-workshop.service.d/mills.conf industry-workshop-mill-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f].socket sockets.target.wants/industry-agent-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f].socket industry-agent-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f].socket industry-agent-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]@.service.d/*.conf industry-agent-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]@.service; do d=$(dirname -- "$f"); if [ "$d" = . ] || [ ! -L "$d" ]; then rm -f -- "$f"; elif [ -e "$f" ] || [ -L "$f" ]; then rm -f -- "$d"; fi; done; rm -f -- "$2"; for d in industry-interface.service.d industry-workshop.service.d industry-agent-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]@.service.d; do if [ -d "$d" ] && [ ! -L "$d" ]; then rmdir --ignore-fail-on-non-empty -- "$d"; fi; done; systemctl --quiet daemon-reload' take-down /etc/systemd/system /usr/local/bin/industry-interface /var/lib/industry-workshop.applied /run/systemd/system /var/lib/tehas
 ```
-
-### Sign-ins on the way back to 2.2.2
-
-This holds only where 2.3.0 or a prerelease of it runs the way back; this
-release stops the workshop first, and nobody signs in until the command has
-ended. On such a way back to 2.2.2 or an older release, some sign-ins may be
-refused for a few minutes: Caddy is changed before the workshop is, and until the
-workshop is replaced too, everyone shares the places of one address. A
-refused sign-in reads `The sign-in did not finish. Try again.` Load that page
-again, or sign in again once the command has ended. Where the answer `names`
-and `[workshop] url` have different suffixes, the pages opened under `names`
-read 404 for those minutes. Nobody is locked out for good, and there is nothing
-to set or to undo.
 
 ### Where the Interface's program answers people
 
