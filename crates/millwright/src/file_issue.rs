@@ -195,12 +195,23 @@ impl Settings {
 /// under. The operator acts, always.
 pub trait Places {
     /// The site of `repo` (`owner/name`).
-    fn site(&self, repo: &str) -> Result<Arc<dyn Site>, String>;
+    fn site(&self, repo: &str) -> Result<Arc<dyn Site>, NoSite>;
     /// The caller the sites count the reads and writes under.
     fn caller(&self) -> Caller;
     /// What a handle met, for a caller that says it once a pass. The
     /// verb says each failure itself, so by default nothing.
     fn said(&self, _reports: Vec<Report>) {}
+}
+
+/// A repository's site could not be made, and why. Nothing was asked of it
+/// or written to it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NoSite(pub String);
+
+impl std::fmt::Display for NoSite {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
 }
 
 /// One issue a search found.
@@ -363,7 +374,7 @@ async fn on<T: Send + 'static>(
 
 /// The site of `repo`, or why it could not be made, as a stop.
 fn reach(at: &impl Places, repo: &str) -> Result<Arc<dyn Site>, Stop> {
-    at.site(repo).map_err(Stop::gh)
+    at.site(repo).map_err(|no| Stop::gh(no.to_string()))
 }
 
 /// Why writing `texts` to `site` is refused: the site answers for each
@@ -393,8 +404,8 @@ fn marker_stop(site: &dyn Site, place: &str, not: &str, texts: &[&str]) -> Optio
 /// be made, or what the site answered.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Unsearched {
-    /// The site of the repository could not be made: why.
-    Site(String),
+    /// The site of the repository could not be made.
+    Site(NoSite),
     /// The site's outcome. An issue with no number is
     /// `Unread(Malformed)`.
     Outcome(Outcome),
@@ -404,7 +415,7 @@ impl Unsearched {
     /// Its words, after the repository's name.
     pub fn line(&self) -> String {
         match self {
-            Unsearched::Site(why) => why.clone(),
+            Unsearched::Site(no) => no.to_string(),
             Unsearched::Outcome(o) => format!("the search: {}", o.line()),
         }
     }
@@ -645,7 +656,7 @@ pub async fn comment(
 /// Whether `repo` is private, as its site's facts say, or why they could
 /// not be read.
 async fn private(at: &impl Places, repo: &str) -> Result<bool, String> {
-    let site = at.site(repo)?;
+    let site = at.site(repo).map_err(|no| no.to_string())?;
     let facts = facts(at, &site).await;
     facts.map(|f| !f.public).map_err(|o| o.line().to_owned())
 }

@@ -37,23 +37,20 @@ use super::prompt::Prompt;
 use super::settings_phase;
 use provision::create::Runner;
 use provision::layout::Layout;
-use provision::releases::Proof;
+pub use provision::releases::Clock;
+use provision::releases::{Installed, Proof, Wait, installed};
 
 /// How often the wizard asks for the installation, and for how long. One of
 /// the questions of each ask goes out with no credential, and the site takes
 /// 60 of those an hour from one address: the wait uses half of them, and
 /// leaves the rest to the check and to the other programs of the host.
-const POLL_EVERY: Duration = Duration::from_secs(20);
-const POLL_FOR: u64 = 600;
+const POLL: Wait = Wait {
+    every: Duration::from_secs(20),
+    within: Duration::from_secs(600),
+};
 
 /// The page the link holds, kept for a browser that refuses `data:` links.
 const PAGE: &str = "new-app.html";
-
-/// The time, and a wait, so the tests need not sleep.
-pub trait Clock {
-    fn now(&mut self) -> u64;
-    fn sleep(&mut self, d: Duration);
-}
 
 /// The host's clock.
 pub struct RealClock;
@@ -394,10 +391,8 @@ fn can_keep<R: Runner>(on: &On<R>, factory: Option<&str>) -> Result<(), Stop> {
 const UNSPENT: &str = "the code was not sent, so it is not spent: within its hour run the command \
                        again and paste the code alone";
 
-/// Wait for the app to be installed: ask every [`POLL_EVERY`], for at most
-/// ten minutes. The accounts it is on. The site's limit on questions with no
-/// credential comes back as any of the refusals that may pass, so none of
-/// them ends the wait; the last one is said at its end.
+/// Wait for the app to be installed, as [`POLL`] bounds it: the accounts it is
+/// on. The last answer of a wait that was refused is said at its end.
 fn poll<R: Runner>(
     app: &App<R>,
     repo: &str,
@@ -406,35 +401,17 @@ fn poll<R: Runner>(
     say: &mut impl FnMut(&str),
 ) -> Result<Vec<Login>, Stop> {
     let (mut port, proof) = app.port(repo)?;
-    let mut since = None;
-    let why = loop {
-        let passing = match port.app() {
-            Ok(facts) if !facts.on.is_empty() => return Ok(facts.on),
-            // The site may not know an app it made a moment ago.
-            Ok(_) | Err(Outcome::NotFound) => None,
-            // An outage may answer with a page of its own, which does not read.
-            Err(
-                o @ (Outcome::Forbidden
-                | Outcome::Spent { .. }
-                | Outcome::Unavailable { .. }
-                | Outcome::Unread(_)),
-            ) => Some(o),
-            Err(o) => break format!("the app's installation: {}", o.line()),
-        };
-        let now = clock.now();
-        let since = *since.get_or_insert_with(|| {
-            say("waiting for the installation (at most ten minutes)");
-            now
-        });
-        if now.saturating_sub(since) >= POLL_FOR {
-            let last = passing.map(|o| format!(" (the site's last answer: {})", o.line()));
-            break format!(
+    let begun = || say("waiting for the installation (at most ten minutes)");
+    let why = match installed(&mut *port, POLL, clock, begun, || app.sign(&proof))? {
+        Installed::On(accounts) => return Ok(accounts),
+        Installed::Refused(o) => format!("the app's installation: {}", o.line()),
+        Installed::NotYet(last) => {
+            let last = last.map(|o| format!(" (the site's last answer: {})", o.line()));
+            format!(
                 "the app is not installed after ten minutes{}",
                 last.unwrap_or_default()
-            );
+            )
         }
-        clock.sleep(POLL_EVERY);
-        app.sign(&proof)?;
     };
     let link = install_link(slug).map_err(failed)?;
     Err(failed(format!(
@@ -939,7 +916,9 @@ fn owner_of(repo: &str) -> String {
 }
 
 fn ask<P: Prompt>(p: &mut P, question: &str, default: Option<&str>) -> Result<String, Stop> {
-    let answer = p.line(question, default).map_err(Stop::NoOne)?;
+    let answer = p
+        .line(question, default)
+        .map_err(|e| Stop::NoOne(e.to_string()))?;
     Ok(answer.trim().to_owned())
 }
 

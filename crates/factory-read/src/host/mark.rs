@@ -24,7 +24,7 @@ impl Mark {
     }
 
     /// The mark for the system's id `id`: 32 hexadecimal digits.
-    pub(super) fn of(id: &str) -> Option<Mark> {
+    pub fn of(id: &str) -> Option<Mark> {
         let id = id.trim_end();
         if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
             return None;

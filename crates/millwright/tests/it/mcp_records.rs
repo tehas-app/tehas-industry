@@ -614,6 +614,31 @@ fn a_number_below_zero_in_the_index_refuses_its_row_not_wraps() {
     );
 }
 
+/// The reads of the index name how they ended, and a caller goes by that.
+#[test]
+fn a_read_of_the_index_that_gives_nothing_names_its_outcome() {
+    use millwright::{NotRead, Records, Store};
+    let dir = settings_dir("outcomes");
+    rows(&index(&dir));
+    let path = dir.join("tickets.db");
+    let store = Store::open(&path).unwrap();
+    let left = |projects: &[&str]| {
+        let projects: Vec<String> = projects.iter().map(|p| (*p).to_owned()).collect();
+        store
+            .left(&projects, millwright::STOP_LABEL, 9)
+            .map(|l| l.len())
+    };
+    assert!(left(&["acme-web"]).is_ok());
+    let none = "no factory is allowed to millwright".to_owned();
+    assert_eq!(left(&[]), Err(NotRead::NotAsked(none)));
+    let db = Connection::open(&path).unwrap();
+    db.execute("UPDATE tickets SET number = -9 WHERE number = 9", [])
+        .unwrap();
+    assert!(matches!(left(&["acme-web"]), Err(NotRead::Malformed(_))));
+    db.execute_batch("DROP TABLE comments").unwrap();
+    assert!(matches!(left(&["acme-web"]), Err(NotRead::NoAnswer(_))));
+}
+
 #[test]
 fn an_index_of_the_older_schema_is_refused_until_millwright_reads_it_again() {
     let out = records("oldschema", &["millwright-decisions"], |db| {
