@@ -216,10 +216,9 @@ impl Backend for Factories {
     }
 }
 
-/// The mark of the machine that runs the test, or the test's own where that has
-/// no id.
+/// The tests' own mark: the machine that runs them may have no id.
 pub(super) fn mark() -> Mark {
-    Mark::of_this_host().expect("the machine of the tests has an id")
+    Mark::of(&"0".repeat(32)).expect("an id")
 }
 
 pub(super) async fn left(
