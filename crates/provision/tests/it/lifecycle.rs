@@ -30,8 +30,8 @@ use provision::lifecycle::{
 use provision::{Backend, Factory, Output, RUN_TIMEOUT};
 use provision::{
     Call, Ended, FakeMachines, Fault, Force, GuestCommand, GuestPath, Ids, Keep, LostAs,
-    MachineName, Machines, Note, Op, Owner, Presence, Ran, Refusal, Said, Target, Times, UserName,
-    Who, odd,
+    MachineName, Machines, Note, Op, Owner, Presence, Ran, Refusal, Run, Said, Target, Times,
+    UserName, Who, odd,
 };
 use serde_json::{Value, json};
 use tehas_ports::fake::{self, FakeSite, World};
