@@ -21,6 +21,9 @@ use crate::refusal::Refusal;
 
 /// The most of a log that the factory gives in one answer.
 const PART_MOST: usize = 1 << 20;
+/// The factory begins a part at the start of a character, so an offset inside
+/// one is moved on by what is left of it: 3 bytes at most.
+const CHARACTER_REST: u64 = 3;
 /// More than a key's file has.
 const KEY_MOST: u64 = 1 << 10;
 
@@ -119,7 +122,9 @@ impl Https {
             ],
         );
         let part = self.read(&path, Ask::Log, |b| b.log()).await?;
-        if part.id != id || part.file != file {
+        let asked = offset.unwrap_or(0);
+        let there = |at: u64| (asked..=asked.saturating_add(CHARACTER_REST)).contains(&at);
+        if part.id != id || part.file != file || !part.part.offset.is_some_and(there) {
             return Err(ReadError::NotAsked("log"));
         }
         Ok(part)
@@ -132,7 +137,11 @@ impl Https {
 
     pub(super) async fn stop_line(&self, issue: u64) -> Result<String, ReadError> {
         let path = format!("/v1/issues/{issue}/stop");
-        self.read(&path, Ask::Facts, |b| b.line()).await
+        let (of, line) = self.read(&path, Ask::Facts, |b| b.stop()).await?;
+        if of != issue {
+            return Err(ReadError::NotAsked("issue"));
+        }
+        Ok(line)
     }
 
     /// The answer at `path`, read by `parse`.

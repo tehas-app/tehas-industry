@@ -11,7 +11,7 @@ use serde_json::{Map, Value};
 
 use crate::pages::{
     DecisionsShape, EventsPage, EventsShape, FactoryStatus, FoundShape, LogPart, LogShape,
-    RunFound, RunsPage, RunsShape, StatusShape,
+    RunFound, RunsPage, RunsShape, StatusShape, StopShape,
 };
 
 /// The version of the interface this crate reads: `/v1/` in an address and
@@ -112,13 +112,7 @@ impl<'a> Body<'a> {
         // Both views are read here, so no reader meets an error of theirs.
         let status = answer.status().map_err(|e| damaged(ANSWER, &e))?;
         answer.lines().map_err(|e| damaged(ANSWER, &e))?;
-        let known = shape.status.is_some()
-            && shape.time.is_some()
-            && shape.paused.is_some()
-            && shape.limit.as_ref().is_some_and(|l| l.0.state.is_some())
-            && shape.cycles.is_some()
-            && shape.queue.is_some();
-        Ok(FactoryStatus {
+        let mut read = FactoryStatus {
             health: shape.status.map(|s| s.0),
             time: shape.time,
             stale: shape.stale,
@@ -129,8 +123,10 @@ impl<'a> Body<'a> {
             planning: shape.planning,
             cycles: shape.cycles.map(|_| status.cycles),
             queue: shape.queue.map(|_| status.queue),
-            answer: known.then_some(answer),
-        })
+            answer: None,
+        };
+        read.answer = read.is_whole().then_some(answer);
+        Ok(read)
     }
 
     /// `/v1/events`.
@@ -218,6 +214,13 @@ impl<'a> Body<'a> {
                 text: Some(part.text),
             },
         })
+    }
+
+    /// `/v1/issues/{n}/stop`: the issue it is of, and the answer whole as
+    /// [`Body::line`] has it.
+    pub(crate) fn stop(&self) -> Result<(u64, String), Unread> {
+        let of: StopShape = self.read("stop")?;
+        Ok((of.issue, self.line()?))
     }
 
     /// The answer whole, as JSON on one line, for a reader that prints it:

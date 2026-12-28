@@ -1,5 +1,6 @@
 //! The reads over MCP, by the client of today, in the types of the read
-//! interface. What the tool leaves out is what its readers take it for today.
+//! interface. What the tool leaves out is not known here either; the answer as
+//! its readers have it today stands beside that, where there is one.
 
 use std::fmt;
 
@@ -10,6 +11,8 @@ use factory_api::mcp::{
 use mcp::{Client, McpError, SessionsAsk, ToolArgs};
 use redact::Secret;
 use serde::Deserialize;
+use serde::de::IgnoredAny;
+use serde_json::Value;
 
 use super::ReadError;
 use crate::answers::damaged;
@@ -175,22 +178,41 @@ impl Tool {
     }
 }
 
-/// The tool's status in the interface's type.
+/// Whether an answer of the tool has a list of cycles.
+#[derive(Deserialize)]
+struct Given {
+    cycles: Option<IgnoredAny>,
+}
+
+/// The tool's status in the interface's type. A fact that it left out, or that
+/// does not read, is none.
 fn status(answer: StatusAnswer) -> Result<FactoryStatus, ReadError> {
     let unread = |e: String| damaged("status", &e);
     let status = answer.status().map_err(unread)?;
     let lines = answer.lines().map_err(unread)?;
-    let given = answer.overview();
-    let planning = given.get("planning");
-    let hold = given.get("hold").filter(|h| !h.is_null());
+    let overview = answer.overview();
+    let planning = overview.get("planning");
+    let hold = overview.get("hold").filter(|h| !h.is_null());
+    let given: Given =
+        serde_json::from_str(&answer.to_string()).map_err(|e| damaged("status", &e.to_string()))?;
+    let every_cycle = status
+        .cycles
+        .iter()
+        .all(|c| c.issue.is_some() && c.running.is_some());
+    let limit = lines.limit.get("state").and_then(Value::as_str);
+    let counts = status.queue.in_line.is_some() && status.queue.building.is_some();
+    let is_time = |text: &str| DateTime::parse_from_rfc3339(text).is_ok();
+    // The tool judges `stale` by those of its times that are there.
+    let counted = lines.queue.get("time").and_then(Value::as_str);
+    let dated = counted.is_some_and(is_time) && lines.generated_at.as_deref().is_some_and(is_time);
     Ok(FactoryStatus {
         health: status.health().ok().map(str::to_owned),
         time: answer
             .time()
             .and_then(|t| DateTime::parse_from_rfc3339(t).ok())
             .map(|t| t.to_utc()),
-        stale: lines.stale.unwrap_or(true),
-        paused: Some(status.is_paused()),
+        stale: lines.stale.unwrap_or(true) || !dated,
+        paused: lines.paused,
         // A hold that does not read holds all the same.
         hold: hold.map(|h| {
             Hold::deserialize(h).unwrap_or(Hold {
@@ -200,9 +222,9 @@ fn status(answer: StatusAnswer) -> Result<FactoryStatus, ReadError> {
         }),
         repo: answer.repo(),
         planning: planning.and_then(|p| p.as_u64().or_else(|| Some(p.as_array()?.len() as u64))),
-        limit: Some(status.limit),
-        cycles: Some(status.cycles),
-        queue: Some(status.queue),
+        limit: limit.filter(|s| !s.is_empty()).map(|_| status.limit),
+        cycles: (given.cycles.is_some() && every_cycle).then_some(status.cycles),
+        queue: counts.then_some(status.queue),
         answer: Some(answer),
     })
 }

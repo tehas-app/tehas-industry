@@ -201,11 +201,12 @@ impl Reads {
     ///
     /// - Cycles that the factory could not read are none over HTTPS, and an
     ///   empty list over MCP, which passes for no cycle.
-    /// - With one of its times missing the answer is `stale` over HTTPS. Over
-    ///   MCP the other times decide.
-    /// - Over MCP a fact that is left out is what today's readers take it for,
-    ///   and [`FactoryStatus::answer`] is always there. A `stale` left out is
-    ///   true here, on either road.
+    /// - A fact that is left out is not known on either road, so it is no idle
+    ///   factory and no free start. With one of its times missing the answer is
+    ///   `stale`, though the tool judges it by the others, and without a
+    ///   `stale` it does not read over HTTPS and is stale over MCP.
+    /// - Over MCP [`FactoryStatus::answer`] is always there, as today's readers
+    ///   have it, who take a fact that is left out for something.
     pub async fn status(&self) -> Result<FactoryStatus, ReadError> {
         match self {
             Reads::Https(https) => https.status().await,
@@ -278,7 +279,9 @@ impl Reads {
     ///
     /// Over HTTPS each part has the size of the whole log and is at most 1 MiB,
     /// and the log is one of seven words. Over MCP the size can be left out
-    /// before the log's end, and any word is asked for.
+    /// before the log's end, and any word is asked for. A part from another
+    /// place than `offset` is an error over HTTPS, but for the few bytes to the
+    /// next character that the factory goes on when `offset` is inside one.
     pub async fn log(
         &self,
         id: &str,
@@ -302,7 +305,7 @@ impl Reads {
     }
 
     /// Why the last run of `issue` stopped, as JSON on one line, for a reader
-    /// that prints it.
+    /// that prints it. An answer of another issue is an error over HTTPS.
     pub async fn stop_line(&self, issue: u64) -> Result<String, ReadError> {
         match self {
             Reads::Https(https) => https.stop_line(issue).await,

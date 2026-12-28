@@ -13,9 +13,9 @@ use serde::Deserialize;
 use crate::shape::{self, Filled, Object};
 use crate::time;
 
-/// `/v1/status`. A fact the factory left out is none, which says that it
-/// is not known: never that nothing runs, that the answer is fresh or that a
-/// start is free.
+/// `/v1/status`, or `factory_status` in its place. A fact the factory left out
+/// is none, which says that it is not known: never that nothing runs, that the
+/// answer is fresh or that a start is free.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FactoryStatus {
     /// `pass`, `warn` or `fail`.
@@ -34,7 +34,8 @@ pub struct FactoryStatus {
     /// How many issues are being planned. None is not known, and
     /// [`FactoryStatus::answer`] says it as planning that was not read.
     pub planning: Option<u64>,
-    /// The cycles, an empty list when none runs.
+    /// The cycles, an empty list when none runs. Over MCP it is empty also when
+    /// the factory could not read them.
     pub cycles: Option<Vec<StatusCycle>>,
     /// The queue's counts.
     pub queue: Option<Queue>,
@@ -63,8 +64,18 @@ impl FactoryStatus {
         let named = self.cycles.as_ref().map(|c| c.iter().any(runs));
         match (counted, named) {
             (Some(true), _) | (_, Some(true)) => Some(true),
-            _ => self.answer().map(|_| false),
+            _ => self.is_whole().then_some(false),
         }
+    }
+
+    /// Whether each fact is there that idleness and a start rest on.
+    pub(crate) fn is_whole(&self) -> bool {
+        self.health.is_some()
+            && self.time.is_some()
+            && self.paused.is_some()
+            && self.limit.is_some()
+            && self.cycles.is_some()
+            && self.queue.is_some()
     }
 
     /// Whether the counts and the cycles are at most ten minutes old. An
@@ -82,7 +93,7 @@ impl FactoryStatus {
         let limit_lets = self.limit.as_ref().is_some_and(|l| !l.stops());
         let healthy = matches!(self.health.as_deref(), Some("pass" | "warn"));
         self.is_fresh()
-            && self.answer().is_some()
+            && self.is_whole()
             && healthy
             && self.paused == Some(false)
             && self.hold.is_none()
@@ -93,7 +104,8 @@ impl FactoryStatus {
     /// leaves out a fact those readers take for something: no cycles and no
     /// queue for nothing to do, no pause and no limit for a free start.
     ///
-    /// Of the tool itself it is there always, as its readers have it today.
+    /// Of the tool itself it is there always, as its readers have it today, so
+    /// over MCP it does not say that the facts are known.
     pub fn answer(&self) -> Option<&StatusAnswer> {
         self.answer.as_ref()
     }
@@ -197,6 +209,12 @@ pub(crate) struct QueueShape {
 struct DemandShape {
     #[serde(rename = "waiting", default, deserialize_with = "shape::given")]
     _waiting: Option<u64>,
+}
+
+/// What the answer of a stop must have.
+#[derive(Deserialize)]
+pub(crate) struct StopShape {
+    pub(crate) issue: u64,
 }
 
 /// What a page of events must have. Its marker is what the reader goes on

@@ -18,6 +18,7 @@ use crate::client::tests::{answer, pin_text};
 use crate::commands::{CertPin, KeyId};
 use crate::pin::Pinned;
 use crate::record::{HttpsRoad, Keys};
+use crate::road::Features;
 
 const NAME: &str = "acme-web";
 const RUN: &str = "work-406-1700000002";
@@ -94,6 +95,14 @@ impl Bench {
         record.write(self.folder(), now()).unwrap();
     }
 
+    /// The record says MCP from here on, whatever it said.
+    fn goes_by_mcp(&self) {
+        match Record::read(self.folder(), NAME, now()) {
+            Err(RecordError::Missing) => Record::first_mcp(self.folder(), NAME, now()).unwrap(),
+            _ => Record::back_to_mcp(self.folder(), NAME, Features::Without, now()).unwrap(),
+        }
+    }
+
     fn factory(&self) -> Factory {
         Factory::new(
             self.folder().to_owned(),
@@ -136,28 +145,36 @@ async fn over_https(bench: &Bench, status: &str, body: &str) -> (Arc<Reads>, Ser
     (bench.factory().reads().unwrap(), server)
 }
 
-/// Every read there is, by its name, and what became of it.
+/// Every read there is, all at once, by its name, and what became of it.
 async fn all(reads: &Reads) -> Vec<(&'static str, Result<(), ReadError>)> {
-    let ask = SessionsAsk::default();
+    let (every, none) = (SessionsAsk::default(), ToolArgs::none());
+    let got = tokio::join!(
+        reads.status(),
+        reads.events(None),
+        reads.decisions(200),
+        reads.decisions_line(200),
+        reads.runs(&every),
+        reads.run_lines(&every),
+        reads.run(RUN),
+        reads.log(RUN, "console", None, 9),
+        reads.log_size(RUN, "console"),
+        reads.stop_line(7),
+        reads.health_line(),
+        reads.call(FactoryTool::Status.name(), &none),
+    );
     vec![
-        ("status", reads.status().await.map(drop)),
-        ("events", reads.events(None).await.map(drop)),
-        ("decisions", reads.decisions(200).await.map(drop)),
-        ("decisions_line", reads.decisions_line(200).await.map(drop)),
-        ("runs", reads.runs(&ask).await.map(drop)),
-        ("run_lines", reads.run_lines(&ask).await.map(drop)),
-        ("run", reads.run(RUN).await.map(drop)),
-        ("log", reads.log(RUN, "console", None, 9).await.map(drop)),
-        ("log_size", reads.log_size(RUN, "console").await.map(drop)),
-        ("stop_line", reads.stop_line(7).await.map(drop)),
-        ("health_line", reads.health_line().await.map(drop)),
-        (
-            "call",
-            reads
-                .call(FactoryTool::Status.name(), &ToolArgs::none())
-                .await
-                .map(drop),
-        ),
+        ("status", got.0.map(drop)),
+        ("events", got.1.map(drop)),
+        ("decisions", got.2.map(drop)),
+        ("decisions_line", got.3.map(drop)),
+        ("runs", got.4.map(drop)),
+        ("run_lines", got.5.map(drop)),
+        ("run", got.6.map(drop)),
+        ("log", got.7.map(drop)),
+        ("log_size", got.8.map(drop)),
+        ("stop_line", got.9.map(drop)),
+        ("health_line", got.10.map(drop)),
+        ("call", got.11.map(drop)),
     ]
 }
 
@@ -246,10 +263,9 @@ async fn an_ended_certificate_leads_to_no_other_door() {
 #[tokio::test]
 async fn a_closed_port_leads_to_no_other_door() {
     let bench = Bench::new();
-    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let at = closed.local_addr().unwrap();
-    drop(closed);
-    bench.record(at, vec![pinned(&Pair::make(), 30)], now());
+    // Held for this test, so no other listens there, and closed all the same.
+    let closed = testing::Port::hold();
+    bench.record(closed.at(), vec![pinned(&Pair::make(), 30)], now());
     let reads = bench.factory().reads().unwrap();
     let errors = all_fail(&bench, &reads, "a closed port").await;
     assert_eq!(errors[0], ReadError::Failed(Failure::NotReached));
@@ -395,7 +411,7 @@ async fn a_changed_record_makes_a_new_client_and_a_new_comparison_does_not() {
     assert_eq!(second.seen.connections(), 1);
     bench.asked_nothing("a changed record");
 
-    Record::mcp(NAME).write(bench.folder(), now()).unwrap();
+    bench.goes_by_mcp();
     let mcp = factory.reads().unwrap();
     assert!(matches!(&*mcp, Reads::Mcp(_)));
     assert!(Arc::ptr_eq(&mcp, &factory.reads().unwrap()));
@@ -407,7 +423,7 @@ async fn a_changed_record_makes_a_new_client_and_a_new_comparison_does_not() {
 async fn the_road_of_mcp_asks_the_mcp_server_alone() {
     let bench = Bench::new();
     let (_, server) = over_https(&bench, "200 OK", "{}").await;
-    Record::mcp(NAME).write(bench.folder(), now()).unwrap();
+    bench.goes_by_mcp();
     let reads = bench.factory().reads().unwrap();
     for (name, got) in all(&reads).await {
         // The samples of a run and of its log are of two runs.
@@ -432,7 +448,7 @@ async fn both(sample: &str, tool: &str) -> (Arc<Reads>, Arc<Reads>, Bench, Serve
     let (https, server) = over_https(&bench, "200 OK", &body(sample)).await;
     let script = Script::default().tool(tool, sampled(sample, "mcp"));
     bench.fake.set(script);
-    Record::mcp(NAME).write(bench.folder(), now()).unwrap();
+    bench.goes_by_mcp();
     let mcp = bench.factory().reads().unwrap();
     (https, mcp, bench, server)
 }
@@ -488,11 +504,12 @@ async fn both_roads_give_equal_values() {
 
         let (https, mcp, _bench, _server) =
             both(&format!("log.{form}"), FactoryTool::Log.name()).await;
-        let log = https.log(RUN, "console", None, 999).await.unwrap();
-        let same = mcp.log(RUN, "console", None, 999).await.unwrap();
+        let from = (form == "empty").then_some(133);
+        let log = https.log(RUN, "console", from, 999).await.unwrap();
+        let same = mcp.log(RUN, "console", from, 999).await.unwrap();
         assert_eq!(log, same, "{form}");
         for road in [https, mcp] {
-            let e = road.log(RUN, "result", None, 999).await.unwrap_err();
+            let e = road.log(RUN, "result", from, 999).await.unwrap_err();
             assert_eq!(e, ReadError::NotAsked("log"));
         }
     }
@@ -503,8 +520,8 @@ async fn both_roads_give_equal_values() {
 }
 
 /// Where the roads differ: what was not read is not known over HTTPS, and
-/// what the tool leaves out counts as today for its readers, but never as
-/// fresh.
+/// what the tool leaves out is not known either, though the answer for its
+/// readers of today is there.
 #[tokio::test]
 async fn the_known_differences_stand() {
     let bench = Bench::new();
@@ -519,10 +536,10 @@ async fn the_known_differences_stand() {
         .tool(FactoryTool::Status.name(), bare.clone())
         .tool(FactoryTool::Sessions.name(), json!({"sessions": []}));
     bench.fake.set(script);
-    Record::mcp(NAME).write(bench.folder(), now()).unwrap();
+    bench.goes_by_mcp();
     let mcp = bench.factory().reads().unwrap();
     let status = mcp.status().await.unwrap();
-    assert_eq!(status.cycles, Some(Vec::new()));
+    assert_eq!((&status.cycles, status.building()), (&None, None));
     assert_eq!((status.planning, status.time), (Some(2), None));
     assert!(status.hold.is_some() && !status.is_fresh());
     assert!(!status.nothing_stops_a_start());
@@ -530,6 +547,110 @@ async fn the_known_differences_stand() {
     assert_eq!(status.answer(), Some(&today));
     let runs = mcp.runs(&SessionsAsk::default()).await.unwrap();
     assert_eq!((runs.stale, runs.left_out), (true, 0));
+}
+
+/// The tool's answer of a factory that is idle, fresh and free to start, with
+/// each fact taken out in its turn: it is none of the three then, or not the
+/// one that rests on that fact.
+#[tokio::test]
+async fn over_mcp_a_fact_left_out_frees_no_start_either() {
+    let bench = Bench::new();
+    bench.goes_by_mcp();
+    let mcp = bench.factory().reads().unwrap();
+    let good = sampled::<Value>("status.empty", "mcp");
+    let told = async |answer: &Value| {
+        let script = Script::default().tool(FactoryTool::Status.name(), answer.clone());
+        bench.fake.set(script);
+        mcp.status().await.unwrap()
+    };
+    let status = told(&good).await;
+    assert!(status.is_fresh() && status.nothing_stops_a_start());
+    assert_eq!(status.building(), Some(false));
+
+    // The fact, and whether the answer is fresh and idle without it.
+    for (parent, lacks, fresh, idle) in [
+        ("", "status", true, None),
+        ("", "time", false, None),
+        ("", "stale", false, Some(false)),
+        ("", "generatedAt", false, Some(false)),
+        ("/queue", "time", false, Some(false)),
+        ("", "paused", true, None),
+        ("", "limit", true, None),
+        ("/limit", "state", true, None),
+        ("", "cycles", true, None),
+        ("", "queue", false, None),
+        ("/queue", "building", true, None),
+        ("/queue", "inLine", true, None),
+    ] {
+        let mut answer = good.clone();
+        let fields = answer.pointer_mut(parent).unwrap().as_object_mut().unwrap();
+        assert!(fields.remove(lacks).is_some(), "no {lacks}");
+        let status = told(&answer).await;
+        let what = format!("without {parent}/{lacks}");
+        assert!(!status.nothing_stops_a_start(), "{what} a start is free");
+        assert_eq!(status.is_fresh(), fresh, "{what}");
+        assert_eq!(status.building(), idle, "{what}");
+        assert!(status.answer().is_some(), "{what}: today's readers");
+    }
+    for cycle in [json!({"issue": 7}), json!({"running": false})] {
+        let mut answer = good.clone();
+        answer["cycles"] = json!([cycle]);
+        let status = told(&answer).await;
+        assert_eq!(status.building(), None, "{cycle}");
+        assert!(!status.nothing_stops_a_start(), "{cycle}");
+    }
+}
+
+/// A run or a list of the tool's that does not say how old it is can be old.
+#[tokio::test]
+async fn over_mcp_a_run_without_its_age_is_stale() {
+    let bench = Bench::new();
+    bench.goes_by_mcp();
+    let mcp = bench.factory().reads().unwrap();
+    let mut answer = sampled::<Value>("run.empty", "mcp");
+    for (given, stale) in [(Some(false), false), (Some(true), true), (None, true)] {
+        answer["stale"] = json!(given);
+        if given.is_none() {
+            answer.as_object_mut().unwrap().remove("stale");
+        }
+        let script = Script::default().tool(FactoryTool::Session.name(), answer.clone());
+        bench.fake.set(script);
+        let run = mcp.run("work-7-1792485967").await.unwrap();
+        assert_eq!(run.stale, stale, "{given:?}");
+    }
+}
+
+/// A part that starts elsewhere than asked, and why another issue stopped.
+#[tokio::test]
+async fn an_answer_of_another_place_or_issue_is_none() {
+    let part = |offset: u64| {
+        json!({"api": 1, "id": RUN, "file": "console", "size": 100, "offset": offset,
+               "next": offset + 3, "text": "abc"})
+    };
+    for (asked, given, good) in [
+        (None, 0, true),
+        (Some(6), 6, true),
+        // The rest of a character of four bytes is passed over.
+        (Some(6), 9, true),
+        (Some(6), 10, false),
+        (Some(6), 5, false),
+        (Some(6), 0, false),
+    ] {
+        let bench = Bench::new();
+        let (reads, _server) = over_https(&bench, "200 OK", &part(given).to_string()).await;
+        let got = reads.log(RUN, "console", asked, 9).await;
+        assert_eq!(got.is_ok(), good, "asked {asked:?}, given {given}");
+        assert!(good || got == Err(ReadError::NotAsked("log")));
+    }
+    let bench = Bench::new();
+    let (reads, _server) = over_https(&bench, "200 OK", &body("stop.full")).await;
+    assert!(reads.stop_line(7).await.is_ok());
+    let e = reads.stop_line(99).await.unwrap_err();
+    assert_eq!(e, ReadError::NotAsked("issue"));
+    let bench = Bench::new();
+    let (reads, _server) = over_https(&bench, "200 OK", r#"{"api": 1, "sig": "a"}"#).await;
+    let e = reads.stop_line(7).await.unwrap_err();
+    assert!(matches!(e, ReadError::Unread(_)), "{e:?}");
 }
 
 #[tokio::test]
@@ -553,22 +674,25 @@ async fn each_read_asks_its_own_address() {
         .filter_map(|l| l.strip_prefix("GET ")?.strip_suffix(" HTTP/1.1"))
         .collect();
     let log = format!("/v1/runs/{RUN}/logs/console");
+    let mut asked = asked;
+    // The last ten were asked at once.
+    asked[3..].sort_unstable();
     assert_eq!(
         asked,
         [
             "/v1/events?after=1.0.a",
             "/v1/runs?issue=7&kind=work&outcome=a%20b%26c%3D%C3%A9&limit=10&before=work-7-1",
             &format!("{log}?offset=40&bytes=1048576"),
-            "/v1/status",
+            "/v1/decisions?limit=200",
+            "/v1/decisions?limit=200",
             "/v1/events",
-            "/v1/decisions?limit=200",
-            "/v1/decisions?limit=200",
+            "/v1/issues/7/stop",
             "/v1/runs",
             "/v1/runs",
             &format!("/v1/runs/{RUN}"),
-            &format!("{log}?bytes=9"),
             &format!("{log}?bytes=0"),
-            "/v1/issues/7/stop",
+            &format!("{log}?bytes=9"),
+            "/v1/status",
         ]
     );
     let bearer = format!("Bearer {}", key("0a1b2c30"));
@@ -589,7 +713,7 @@ async fn each_read_asks_its_own_address() {
 #[tokio::test]
 async fn an_error_over_mcp_is_one_plain_line_too() {
     let bench = Bench::new();
-    Record::mcp(NAME).write(bench.folder(), now()).unwrap();
+    bench.goes_by_mcp();
     let reads = bench.factory().reads().unwrap();
     let evil = "\u{1b}[2J\u{202e}\u{9b}\nBearer abcdefghijklmnopqrstuvwxyz0123456789 ".repeat(99);
     let damaged = json!({"decisions": [{"time": evil}]});
