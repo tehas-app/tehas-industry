@@ -199,6 +199,35 @@ fn what_an_upgrade_runs_asks_for_no_lock_of_its() {
     doctor(&h, &l, &s, &mut quiet()).unwrap();
 }
 
+/// The first that an upgrade from a release without the read interface runs of
+/// this one: each factory of the settings gets its record, which says that it is
+/// read as before. Without it every factory would stand still once the programs
+/// go by the records.
+#[test]
+fn units_only_gives_each_factory_its_first_record() {
+    let (_r, l, h) = ready();
+    run(&h, &l, None, Some(answers()), &mut Never, &mut quiet()).unwrap();
+    let s = settings::load(&l.settings()).unwrap();
+    assert!(!s.factories.is_empty());
+    // As a host of that release has it.
+    let records = l.read_records();
+    let _ = std::fs::remove_dir_all(records.parent().unwrap());
+    let _ = std::fs::remove_file(l.read_known());
+    let mut said = Vec::new();
+    units_only(&h, &l, None, &mut |x: &str| said.push(x.to_owned())).unwrap();
+    for name in s.factories.keys() {
+        let text = std::fs::read_to_string(records.join(name).join("record.json"));
+        assert!(text.unwrap().contains(r#""road": "mcp""#), "{name}");
+        assert_eq!(
+            service_containers::read_is_left_over(&l, name),
+            Ok(false),
+            "{name}: {said:#?}"
+        );
+    }
+    let known: String = s.factories.keys().map(|n| format!("{n}\n")).collect();
+    assert_eq!(std::fs::read_to_string(l.read_known()).unwrap(), known);
+}
+
 /// A host with names and no [workshop]: what an upgrade and each pull run
 /// writes Caddy's names again where its log has more of a call than it is to
 /// have, starts Caddy once for it, and again only where that start failed. It
