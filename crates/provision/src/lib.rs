@@ -77,7 +77,7 @@ pub use analytics::{
 /// Whether a factory's key of the adapter's app is the host's, and which file
 /// its release reads.
 pub use app_key::{
-    Beside as AppKeyBeside, KEY_NAMED_SH, KEY_SUM_SH, KEYS_PLAIN_SH,
+    Beside as AppKeyBeside, CONFIG_PLAIN_SH, KEY_NAMED_SH, KEY_SUM_SH, KEYS_PLAIN_SH,
     TOKENS_GONE_SH, beside as app_key_beside, read_at as app_key_read_at,
 };
 pub use archive::{

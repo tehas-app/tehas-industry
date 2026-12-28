@@ -29,18 +29,30 @@ macro_rules! plain_key {
     };
 }
 
-/// What begins each script that asks whether `$1`, an `instance.env`, has a
-/// line that names a key file of the factory's own ([`KEY_SETTINGS`]). The
-/// settings of a host refuse such a line, so industry pushes none.
+/// What begins each script that asks whether `$1`, an `instance.env`, names a
+/// key file of the factory's own ([`KEY_SETTINGS`]): `named` ends the script
+/// with 7 where a line does, and with 8 where that cannot be told, as a line
+/// reads in another file ([`reads_in`]) or a byte is zero. The settings of a
+/// host refuse a line that names one, so industry pushes none.
 macro_rules! named {
     () => {
-        "named() { [ -f \"$1\" ] && grep -v '^[[:space:]]*#' -- \"$1\" \
-         | grep -Eq 'TEHAS_(ADAPTER|GITHUB)_APP_KEY'; }; "
+        "lines() { LC_ALL=C grep -av '^[[:space:]]*#' -- \"$1\"; }; \
+         named() { [ -f \"$1\" ] || return 0; \
+         [ \"$(tr -d '\\000' < \"$1\" | wc -c)\" -eq \"$(wc -c < \"$1\")\" ] || exit 8; \
+         if lines \"$1\" | grep -aEq 'TEHAS_(ADAPTER|GITHUB)_APP_KEY'; then exit 7; fi; \
+         if lines \"$1\" | LC_ALL=C grep -aEq '(^|[;&|(){}!])[[:space:]]*((then|do|else|if|elif|while|until|command|builtin|[A-Za-z_][A-Za-z0-9_]*=[^[:space:]]*)[[:space:]]+)*[\\]?([.]|source)([[:space:]]|$)'; \
+         then exit 8; fi; }; "
     };
 }
 
-/// Ends with 7 where its argument, an `instance.env`, names a key file.
-pub const KEY_NAMED_SH: &str = concat!(named!(), "if named \"$1\"; then exit 7; fi");
+/// Ends as `named` does of its argument, an `instance.env`.
+pub const KEY_NAMED_SH: &str = concat!(named!(), "named \"$1\"");
+
+/// Ends with 0 where its argument, `~/.config/tehas`, is a folder of the user
+/// and no link, and with 3 where nothing is there: the files are listed and
+/// kept in the folder itself, and what a link leads to is not seen there.
+pub const CONFIG_PLAIN_SH: &str = "if [ ! -e \"$1\" ] && [ ! -L \"$1\" ]; then exit 3; fi; \
+    [ -d \"$1\" ] && [ ! -L \"$1\" ] && [ -O \"$1\" ] || exit 4";
 
 /// Ends with 0 where each of its arguments is a plain key file or not there.
 pub const KEYS_PLAIN_SH: &str = concat!(
@@ -49,12 +61,12 @@ pub const KEYS_PLAIN_SH: &str = concat!(
 );
 
 /// Prints the SHA-256 of its standard input and the first of the files after
-/// `$1` that is there, or ends with 3 where none is, and with 7 where `$1`, the
-/// `instance.env`, names another.
+/// `$1` that is there, or ends with 3 where none is, and as `named` does of
+/// `$1`, the `instance.env`.
 pub const KEY_SUM_SH: &str = concat!(
     plain_key!(),
     named!(),
-    "if named \"$1\"; then exit 7; fi; shift; for f do if [ -e \"$f\" ] || [ -L \"$f\" ]; then ok \"$f\"; \
+    "named \"$1\"; shift; for f do if [ -e \"$f\" ] || [ -L \"$f\" ]; then ok \"$f\"; \
      { cat; head -c 65537 < \"$f\"; } | sha256sum | cut -c 1-64; exit; fi; done; exit 3"
 );
 
@@ -80,6 +92,8 @@ pub fn read_at(release: &str) -> Vec<&'static str> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Beside {
     Same,
+    /// Its file holds other bytes. A key that differs in the end of a line
+    /// alone is another one too: `tehas setup` compares the bytes.
     Other,
     /// The factory has no key file.
     Missing,
@@ -135,6 +149,7 @@ pub fn beside<R: Runner>(
         Ended::Exit(5) => return NotKnown("its key is not a file its user owns and can read"),
         Ended::Exit(6) => return NotKnown("its key file is longer than a key"),
         Ended::Exit(7) => return NotKnown("its instance.env names a key file of its own"),
+        Ended::Exit(8) => return NotKnown(UNTOLD),
         Ended::GuestLimit => return NotKnown("the machine did not answer in time"),
         _ => return NotKnown("the machine could not tell"),
     }
@@ -183,24 +198,84 @@ pub(crate) fn named_elsewhere(text: &str, user: &str) -> Option<&'static str> {
     })
 }
 
+/// Why an `instance.env` does not say which key file the factory reads.
+const UNTOLD: &str = "whether its instance.env names a key file of its own is not known, as it reads \
+                      in another file or holds a zero byte";
+
+/// Whether `text`, an `instance.env`, may take its settings from more than its
+/// own lines: a command of it is `.` or `source`, or a byte is zero, past which
+/// readers differ.
+pub(crate) fn reads_in(text: &str) -> bool {
+    // What can stand before a command that reads a file in.
+    let before = |w: &str| {
+        let words = [
+            "then", "do", "else", "if", "elif", "while", "until", "command", "builtin",
+        ];
+        let sets = w.split_once('=').is_some_and(|(name, _)| {
+            !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        });
+        words.contains(&w) || sets
+    };
+    let ours = |l: &&str| !l.trim_start().starts_with('#');
+    text.contains('\0')
+        || text
+            .lines()
+            .filter(ours)
+            .flat_map(|l| l.split([';', '&', '|', '(', ')', '{', '}', '!']))
+            .filter_map(|command| command.split_whitespace().find(|w| !before(w)))
+            .any(|w| [".", "source"].contains(&w.trim_start_matches('\\')))
+}
+
+/// What a host's `instance.env` that may read more than its lines is refused
+/// with.
+pub(crate) fn untold() -> &'static str {
+    UNTOLD
+}
+
 fn instance_env(m: &Machine<'_>) -> String {
     format!("{}/instance.env", instance_on_machine(m.user))
 }
 
 /// Whether the `instance.env` on the machine has the factory read its key from
-/// a file of its own.
+/// a file of its own, or may have: why, in words of industry's.
 pub(crate) fn names_its_own<R: Runner>(
     runner: &R,
     m: &Machine<'_>,
     ids: Ids,
-) -> Result<bool, String> {
+) -> Result<Option<&'static str>, String> {
     let env = [instance_env(m)];
     let run = m.user_run(ids, &m.home(), &script(KEY_NAMED_SH, &env))?;
     match m.exec(runner, &run).map(|ran| ran.ended) {
-        Ok(Ended::Exit(0)) => Ok(false),
-        Ok(Ended::Exit(7)) => Ok(true),
+        Ok(Ended::Exit(0)) => Ok(None),
+        Ok(Ended::Exit(7)) => Ok(Some(
+            "the instance.env on its machine names a key file of the factory's own, which industry \
+             does not write: replace that file yourself, or take the line out",
+        )),
+        Ok(Ended::Exit(8)) => Ok(Some(UNTOLD)),
         _ => Err("whether its instance.env names a key file is not known".to_owned()),
     }
+}
+
+/// Err where [`CONFIG_PLAIN_SH`] says that the factory's files are not to be
+/// kept and put back.
+pub(crate) fn look_at_the_folder<R: Runner>(
+    runner: &R,
+    m: &Machine<'_>,
+    ids: Ids,
+) -> Result<(), String> {
+    let at = [format!("{}/.config/tehas", m.home())];
+    let run = m.user_run(ids, &m.home(), &script(CONFIG_PLAIN_SH, &at))?;
+    Err(match m.exec(runner, &run).map(|ran| ran.ended) {
+        Ok(Ended::Exit(0)) => return Ok(()),
+        Ok(Ended::Exit(3)) => format!(
+            "it has no ~/.config/tehas; sudo industry factory create {} finishes it",
+            m.name
+        ),
+        Ok(Ended::Exit(4)) => {
+            "its ~/.config/tehas is a link, or no folder that its user owns".to_owned()
+        }
+        _ => "whether its ~/.config/tehas is a folder is not known".to_owned(),
+    })
 }
 
 /// Err where a key file of the factory is no plain file of its user, or a
@@ -250,7 +325,8 @@ const LOCK_WAIT: &str = "60";
 /// under the lock that a mint there holds, waited for `$2` seconds: a mint at
 /// work has kept its token by then, and one that begins later reads the key in
 /// place. With `look` for `$1` it changes nothing. A lock that is no plain file
-/// is not opened.
+/// is not opened; one that becomes a pipe before it is does not block, as it is
+/// opened to read and to write, and is looked at again once it is open.
 pub const TOKENS_GONE_SH: &str = "do=$1 wait=$2 at=$3; shift 3; \
     command -v flock > /dev/null || exit 7; \
     for n do d=$at/$n; \
@@ -263,7 +339,7 @@ pub const TOKENS_GONE_SH: &str = "do=$1 wait=$2 at=$3; shift 3; \
     for t in token token.expires token.app token.new token.expires.new; do \
     if [ -d \"$d/$t\" ] && [ ! -L \"$d/$t\" ]; then exit 8; fi; done; \
     [ \"$do\" = drop ] || continue; \
-    ( exec 9>> \"$d/lock\" || exit 5; flock -w \"$wait\" 9 || exit 6; \
+    ( command exec 9<> \"$d/lock\" || exit 5; [ -f /proc/self/fd/9 ] || exit 5; flock -w \"$wait\" 9 || exit 6; \
     cd -- \"$d\" && rm -f -- token token.expires token.app token.new token.expires.new ) || exit; \
     done";
 
@@ -294,6 +370,10 @@ fn tokens_mean(code: i32) -> Option<&'static str> {
     }
 }
 
+/// How long the whole drop may take, and the machine ends it 90 seconds before:
+/// each folder has a file or two, and one lock that is held ends it.
+const DROP_BOUND: Duration = Duration::from_secs(5 * 60);
+
 /// The step that drops each token the factory made, so that the next one is
 /// made with the key in place. It may run twice.
 pub(crate) fn drop_tokens(m: &Machine<'_>, ids: Ids, what: &str) -> Result<Step, String> {
@@ -302,5 +382,6 @@ pub(crate) fn drop_tokens(m: &Machine<'_>, ids: Ids, what: &str) -> Result<Step,
     let codes = (4..=8).filter_map(|code| Some((code, tokens_mean(code)?)));
     Ok(codes
         .fold(step, |step, (code, means)| step.exit_means(code, means))
+        .within(DROP_BOUND)?
         .alone())
 }

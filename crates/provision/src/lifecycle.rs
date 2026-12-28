@@ -1553,17 +1553,25 @@ pub async fn create_factory<R: Runner, B: Backend>(
     Ok(())
 }
 
-/// The last line of a create that ended well. With a new App key the MCP key of
-/// the secrets went in too, and what reads with it is to be given it.
+/// The last line of a create that ended well. One that gave a new App key was
+/// let in under a drain, which it leaves in place. The MCP key of the secrets
+/// went in too, and what reads with it is to be given it.
 pub fn created(settings: &settings::Settings, name: &str, replace_app_key: bool) -> String {
     let done = "installed; install.sh --check passed";
-    if replace_app_key && settings::view::mcp_readers(settings, name) {
-        return format!(
-            "{done}. Its MCP key is the one of the host's secrets too: where that is new, sudo \
-             industry workshop create gives it to the chat"
-        );
+    if !replace_app_key {
+        return done.to_owned();
     }
-    done.to_owned()
+    let mcp = if settings::view::mcp_readers(settings, name) {
+        " Its MCP key is the one of the host's secrets too: where that is new, sudo industry \
+         workshop create gives it to the chat."
+    } else {
+        ""
+    };
+    format!(
+        "{done}. A program of the factory that is at work may use a token made with the key before \
+         until it ends, or for up to an hour.{mcp} The factory is still drained: sudo industry \
+         factory undrain {name} lets it go on"
+    )
 }
 
 /// Refuses a create that is to give factory `f` a new key where its settings
@@ -1591,6 +1599,13 @@ fn holds_our_key(
     let file = f.dir.join("instance.env");
     let text = std::fs::read_to_string(&file)
         .map_err(|e| Stop::Failed(format!("{}: {e}", file.display())))?;
+    if app_key::reads_in(&text) {
+        return Err(Stop::Settings(format!(
+            "{}: {}: {UNCHANGED}",
+            file.display(),
+            app_key::untold()
+        )));
+    }
     if let Some(setting) = app_key::named_elsewhere(&text, user) {
         return Err(Stop::Settings(format!(
             "{}: {setting} names a key file of the factory's own, which industry does not write: \
@@ -1632,13 +1647,29 @@ async fn new_key<R: Runner, B: Backend>(
             )));
         }
     }
+    let m = create::Machine {
+        name,
+        user,
+        image,
+        cpus: f.limits.cpus,
+        memory_gib: f.limits.memory_gib,
+    };
+    let ids = ids(runner, &m).map_err(failed)?;
+    // Before the factory is asked anything: after a putting back that was cut
+    // its settings may stand in the kept copies alone, and it answers nothing.
+    create::takes_a_new_key(runner, &m, ids).map_err(failed)?;
+    if let Some(why) = app_key::names_its_own(runner, &m, ids).map_err(failed)? {
+        return Err(Stop::Settings(format!("{name}: {why}: {UNCHANGED}")));
+    }
     let runs = installed_tag(backend, name).await.map_err(failed)?;
     if runs.as_ref() != Some(&f.tag) {
-        let runs = runs.unwrap_or_else(|| "no release it names".to_owned());
+        // Its user picks the word: one line of it, and no more than a tag needs.
+        let word = |runs: String| runs.chars().take(100).collect::<String>();
+        let runs = runs.map_or_else(|| "no release it names".to_owned(), word);
         return Err(failed(format!(
             "it runs {}, and its factory.toml names {}: sudo industry factory upgrade {name} comes \
              first",
-            bounded::plain(&runs),
+            crate::releases::plain(&runs),
             f.tag
         )));
     }
@@ -1659,21 +1690,7 @@ async fn new_key<R: Runner, B: Backend>(
             )));
         }
     }
-    let m = create::Machine {
-        name,
-        user,
-        image,
-        cpus: f.limits.cpus,
-        memory_gib: f.limits.memory_gib,
-    };
-    let ids = ids(runner, &m).map_err(failed)?;
-    if app_key::names_its_own(runner, &m, ids).map_err(failed)? {
-        return Err(Stop::Settings(format!(
-            "{name}: the instance.env on its machine names a key file of the factory's own, which \
-             industry does not write: replace that file yourself, or take the line out: {UNCHANGED}"
-        )));
-    }
-    create::takes_a_new_key(runner, &m, ids).map_err(failed)
+    Ok(())
 }
 
 /// The question [`restart_takes_a_drain`] could not ask of a machine that

@@ -2606,20 +2606,27 @@ fn part(user: &str, name: &str) -> String {
 /// files carry no key. A link goes itself, and what it names stays. A key
 /// that the factory's own `instance.env` names elsewhere is not industry's.
 fn app_key_removal(m: &Machine<'_>, ids: Ids) -> Result<Step, String> {
+    let what = "remove the key of the adapter's app: the factory reaches the code host through the \
+                gateway";
+    keys_gone(m, ids, what, app_key_names())
+}
+
+/// The names a copy of the key can have, without the two that are read.
+fn app_key_copies() -> Vec<String> {
+    let mut names = app_key_names();
+    names.retain(|n| !APP_KEYS.contains(&n.as_str()));
+    names
+}
+
+/// The step that removes `names` and every [`KEY_COPY`] from the factory's
+/// `~/.config/tehas`, as its user.
+fn keys_gone(m: &Machine<'_>, ids: Ids, what: &str, names: Vec<String>) -> Result<Step, String> {
     let config = format!("{}/.config/tehas", m.home());
     let copies = format!("{config}/{KEY_COPY}");
     let mut rm = vec!["sh", "-c", KEYS_GONE_SH, "keys", &copies];
-    let names = app_key_names().into_iter().map(|n| format!("{config}/{n}"));
-    let names: Vec<String> = names.collect();
+    let names: Vec<String> = names.iter().map(|n| format!("{config}/{n}")).collect();
     rm.extend(names.iter().map(String::as_str));
-    as_user(
-        m,
-        ids,
-        &m.home(),
-        "remove the key of the adapter's app: the factory reaches the code host through the gateway",
-        &rm,
-    )
-    .map(Step::alone)
+    as_user(m, ids, &m.home(), what, &rm).map(Step::alone)
 }
 
 /// Removes the files after `$1`, and each whose path begins with `$1`.
@@ -3491,6 +3498,7 @@ pub(crate) fn takes_a_new_key<R: Runner>(
     m: &Machine<'_>,
     ids: Ids,
 ) -> Result<(), String> {
+    app_key::look_at_the_folder(runner, m, ids)?;
     previous(runner, m, ids)?;
     let own = kept_on_machine(m.user);
     let left = ["-c", LEFT_SH, "left", &own, CLIENT_KEPT];
@@ -3603,6 +3611,7 @@ pub fn restore_steps(m: &Machine<'_>, ids: Ids, kept: &[String]) -> Result<Vec<S
     rm.extend(REPLACED.iter().map(|k| format!("{config}/{k}")));
     rm.push(app_key_for_setup(m.user));
     rm.extend(app_key_parts(m.user));
+    rm.push(part(m.user, APP_KEYS[1]));
     rm.extend(["env", "instance-dir"].map(|name| part(m.user, name)));
     let rm: Vec<&str> = rm.iter().map(String::as_str).collect();
     let mut steps = vec![as_user(
@@ -4201,7 +4210,7 @@ fn apply<R: Runner>(
     };
     if let Err(e) = run_steps(runner, &parts.setup, told) {
         let e = put_back(e, say);
-        let asks = units && how.replaces.is_none() && !runner.interrupted() && !e.contains(STILL);
+        let asks = how.replaces.is_none() && !runner.interrupted() && !e.contains(STILL);
         return Err(match src.app_key.filter(|_| asks) {
             Some(pem) => other_key(runner, m, ids, how.release, pem, e),
             None => e,
@@ -4225,6 +4234,9 @@ fn apply<R: Runner>(
             m.name
         )
     })?;
+    if how.replaces.is_some() {
+        copies_gone(runner, m, ids, say)?;
+    }
     // Before the timers start: a slice behind the size gives each cycle
     // less memory than its gate needs.
     say("check tehas.slice against the size");
@@ -4235,6 +4247,29 @@ fn apply<R: Runner>(
         .filter(|s| units || s.what != START_UNITS)
         .collect();
     run_steps(runner, &finish, say)
+}
+
+/// Take away the copies of the key before that an earlier setup or a killed put
+/// left beside the two files, once `tehas setup` has taken the new key. The key
+/// is replaced whether they go or not, so one that stays is said and no more.
+fn copies_gone<R: Runner>(
+    runner: &R,
+    m: &Machine<'_>,
+    ids: Ids,
+    say: &mut impl FnMut(&str),
+) -> Result<(), String> {
+    let what = "remove the copies of the key before";
+    let step = keys_gone(m, ids, what, app_key_copies())?;
+    if let Err(e) = run_steps(runner, &[step], say) {
+        say(&format!(
+            "{e}; the new key is in place, and a copy of the key before may be left in \
+             {}/.config/tehas on {}, as {KEY_COPY}*, {}: remove what is there of them",
+            m.home(),
+            m.name,
+            app_key_copies().join(", ")
+        ));
+    }
+    Ok(())
 }
 
 /// What puts the files back that a run of [`apply`] pushed.
@@ -4285,8 +4320,8 @@ fn other_key<R: Runner>(
         return e;
     }
     format!(
-        "{said}; its key of the adapter's app is not the one this host holds, and a create \
-         replaces it only when told to{NEXT}{again} {REPLACE_KEY}, with the factory drained (sudo \
+        "{said}; its key file is not, byte for byte, the key this host holds for it, and a \
+         create replaces it only when told to{NEXT}{again} {REPLACE_KEY}, with the factory drained (sudo \
          industry factory drain {})",
         m.name
     )
@@ -5342,7 +5377,10 @@ pub(crate) fn create_as<R: Runner>(
             return told_end(runner, name, before_next(&e, &stays), &again);
         }
         let flagged = format!("{again} {REPLACE_KEY}");
-        told_end(runner, name, e.replace(&again, &flagged), &flagged)
+        // The end that has files to see to names the create in words alone.
+        let e = e.replace(&again, &flagged);
+        let e = e.replace("run the create again", &format!("run {flagged}"));
+        told_end(runner, name, e, &flagged)
     };
     let ask = Installs {
         repo,
@@ -7136,7 +7174,10 @@ fn install_as<R: Runner>(
             app_key::Beside::Same => {
                 "the factory says it holds this key already: it is put in place again".to_owned()
             }
-            app_key::Beside::Other => "the factory holds another key: it is replaced".to_owned(),
+            app_key::Beside::Other => {
+                "the key file of the factory holds other bytes than this key: it is replaced"
+                    .to_owned()
+            }
             app_key::Beside::Missing => {
                 "the factory holds no key: tehas setup installs this one".to_owned()
             }

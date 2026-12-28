@@ -3,6 +3,7 @@
 //! stops.
 
 mod new_key;
+mod new_key_hostile;
 mod put_back;
 
 use std::cell::RefCell;

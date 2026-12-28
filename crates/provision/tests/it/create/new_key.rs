@@ -6,8 +6,8 @@
 use super::*;
 use provision::lifecycle::Stop;
 use provision::{
-    AppKeyBeside as Beside, KEY_NAMED_SH, KEY_SUM_SH, KEYS_PLAIN_SH, TOKENS_GONE_SH,
-    app_key_beside, app_key_read_at,
+    AppKeyBeside as Beside, CONFIG_PLAIN_SH, KEY_NAMED_SH, KEY_SUM_SH, KEYS_PLAIN_SH,
+    TOKENS_GONE_SH, app_key_beside, app_key_read_at,
 };
 use std::io::{BufRead as _, Write as _};
 
@@ -20,7 +20,13 @@ const AGAIN: &str = "sudo industry factory create acme-web --replace-app-key";
 
 /// Whether `run` is a script of the App key.
 pub(super) fn is_script(run: &Run) -> bool {
-    let scripts = [KEYS_PLAIN_SH, KEY_NAMED_SH, KEY_SUM_SH, TOKENS_GONE_SH];
+    let scripts = [
+        CONFIG_PLAIN_SH,
+        KEYS_PLAIN_SH,
+        KEY_NAMED_SH,
+        KEY_SUM_SH,
+        TOKENS_GONE_SH,
+    ];
     matches!(run.cmd.args(), [flag, script, ..] if flag == "-c" && scripts.contains(&script.as_str()))
 }
 
@@ -67,7 +73,7 @@ pub(super) fn really(odd: Option<fn(&Path)>, files: &mut Files, run: &Run, stdin
 
 /// A factory of `tag` on the key's path that holds [`BEFORE`] in each of
 /// `keys`, with tokens made with it and the logins that people gave.
-fn holding(d: &Dirs, tag: &str, keys: &[&str]) -> (Fake, settings::Settings) {
+pub(super) fn holding(d: &Dirs, tag: &str, keys: &[&str]) -> (Fake, settings::Settings) {
     let (fake, s) = off_the_path_at(d, tag);
     for k in keys {
         fake.file(&format!("{CONFIG}/{k}"), BEFORE);
@@ -91,12 +97,12 @@ fn api(tag: &str) -> String {
 }
 
 /// The factory's own answers: drained, and at `tag`.
-fn at_rest(tag: &str) -> Answers {
+pub(super) fn at_rest(tag: &str) -> Answers {
     Answers::drained(&[]).says("api --json", 0, &api(tag))
 }
 
 /// The whole command with the flag, each line it says given to `heard`.
-fn replace_with(
+pub(super) fn replace_with(
     fake: &Fake,
     factory: &Answers,
     d: &Dirs,
@@ -340,6 +346,33 @@ fn each_refusal_comes_before_anything_is_changed() {
             "the instance.env on its machine names a key file of the factory's own",
         ),
         (
+            "machine settings that read in another file",
+            |_, _, f| f.file(LIVE_ENV, "TEHAS_REPO=acme/web\n. /srv/more.env\n"),
+            FACTORY("v2.2.0"),
+            78,
+            "names a key file of its own is not known",
+        ),
+        (
+            "machine settings with a zero byte",
+            |_, _, f| f.file(LIVE_ENV, "A=1\0\nTEHAS_ADAPTER_APP_KEY=/srv/key.pem\n"),
+            FACTORY("v2.2.0"),
+            78,
+            "names a key file of its own is not known",
+        ),
+        (
+            "a linked config folder",
+            |_, _, f| {
+                f.guest.lock().unwrap().odd = Some(|home| {
+                    let at = home.join(".config/tehas");
+                    std::fs::rename(&at, home.join("elsewhere")).unwrap();
+                    std::os::unix::fs::symlink(home.join("elsewhere"), at).unwrap();
+                });
+            },
+            FACTORY("v2.2.0"),
+            1,
+            "its ~/.config/tehas is a link, or no folder that its user owns",
+        ),
+        (
             "the client's kept files",
             |_, _, f| f.file("/etc/tehas/upstream-kept/tehas/client.pem", "of a run before\n"),
             FACTORY("v2.2.0"),
@@ -398,6 +431,28 @@ fn each_refusal_comes_before_anything_is_changed() {
             "{case}: asked first"
         );
     }
+    // Settings of the host that may take the name from somewhere else.
+    for text in [
+        ". /srv/more.env",
+        "  source ./more.env",
+        "[ -r more.env ] && . more.env",
+        "if true; then . more.env; fi",
+        "A=1 . more.env",
+        "A=1\0",
+    ] {
+        let d = Dirs::new();
+        let (fake, s) = holding(&d, "v2.2.0", &KEYS);
+        line(&d, text);
+        let (done, _) = replace(&fake, &d, &s);
+        let Err(Stop::Settings(e)) = done else {
+            panic!("{text}: {done:?}");
+        };
+        assert!(
+            e.contains("names a key file of its own is not known"),
+            "{e}"
+        );
+        assert_eq!(changed(&fake), [""; 0], "{text}");
+    }
     // A key file of the factory's own choice, however its line is written.
     for (text, name) in [
         (
@@ -417,6 +472,8 @@ fn each_refusal_comes_before_anything_is_changed() {
             Some("TEHAS_ADAPTER_APP_KEY"),
         ),
         ("# TEHAS_ADAPTER_APP_KEY=/srv/key.pem", None),
+        ("# . /srv/more.env", None),
+        ("TEHAS_GATE=\"docker build . -t it\"", None),
         (
             "TEHAS_ADAPTER_APP_KEY=/home/tehas/.config/tehas/adapter-app.pem",
             None,
@@ -887,6 +944,7 @@ fn only_a_sum_of_the_fresh_bytes_and_the_key_says_which_it_is() {
             "",
             NotKnown("its instance.env names a key file of its own"),
         ),
+        (1, "", NotKnown("the machine could not tell")),
         (3, "", Beside::Missing),
     ];
     for (code, answer, want) in said {
@@ -1111,6 +1169,15 @@ fn an_odd_token_folder_or_lock_is_not_opened() {
     assert!(f.at("own").exists() && f.at("github/token.new").symlink_metadata().is_err());
 }
 
+/// The runs that drop the tokens, in order.
+fn drops(fake: &Fake) -> Vec<Run> {
+    let run = |c| match c {
+        Call::Exec(_, run, _) if run.cmd.args().get(3).is_some_and(|a| a == "drop") => Some(run),
+        _ => None,
+    };
+    fake.port.calls().into_iter().filter_map(run).collect()
+}
+
 /// A lock in the factory that is never let go ends the run before setup: the
 /// key before is back, and the words say what may still be used.
 #[test]
@@ -1131,6 +1198,12 @@ fn a_lock_that_is_never_let_go_puts_the_key_before_back() {
         assert!(e.contains(says), "{says}: {e}");
     }
     assert!(e.ends_with(&format!(". Next: {AGAIN}")), "{e}");
+    let drops: Vec<Run> = drops(&fake);
+    assert_eq!(drops.len(), 2, "{drops:?}");
+    for run in drops {
+        let limit = run.guest_limit.expect("a limit in the machine");
+        assert!(limit <= Duration::from_secs(5 * 60), "{limit:?}");
+    }
     assert!(!fake.calls().iter().any(|c| c.contains(SETUP)), "setup ran");
 }
 
@@ -1187,21 +1260,28 @@ fn no_key_no_sum_and_no_fresh_bytes_stand_anywhere_else() {
     }
 }
 
-/// The last line of a create that gave a new key says what gives a new MCP key
-/// to the chat, where the factory is one of the chat's.
+/// The last line of a create that gave a new key says that a program at work may
+/// still use an old token, what gives a new MCP key to the chat, where the
+/// factory is one of the chat's, and what ends the drain that it leaves.
 #[test]
-fn the_last_line_names_the_workshop_where_the_chat_reads_the_factory() {
+fn the_last_line_names_the_old_tokens_the_workshop_and_the_undrain() {
     let d = Dirs::new();
     let mut s = d.release();
     let done = "installed; install.sh --check passed";
-    assert_eq!(provision::lifecycle::created(&s, "acme-web", true), done);
-    s.workshop = Some(chat_of(&["acme-web"]));
-    assert_eq!(provision::lifecycle::created(&s, "acme-web", false), done);
-    let said = provision::lifecycle::created(&s, "acme-web", true);
-    assert!(
-        said.starts_with(done) && said.contains("sudo industry workshop create"),
-        "{said}"
-    );
+    let undrain =
+        "The factory is still drained: sudo industry factory undrain acme-web lets it go on";
+    let old = "may use a token made with the key before until it ends, or for up to an hour";
+    let workshop = "sudo industry workshop create";
+    for chat in [false, true] {
+        if chat {
+            s.workshop = Some(chat_of(&["acme-web"]));
+        }
+        assert_eq!(provision::lifecycle::created(&s, "acme-web", false), done);
+        let said = provision::lifecycle::created(&s, "acme-web", true);
+        assert!(said.starts_with(done) && said.contains(old), "{said}");
+        assert!(said.ends_with(undrain), "{said}");
+        assert_eq!(said.contains(workshop), chat, "{said}");
+    }
 }
 
 /// A new App key and a new MCP key of the host's secrets go in with one run.
@@ -1218,4 +1298,259 @@ fn a_new_mcp_key_goes_in_with_the_same_run() {
         env.contains(&format!("TEHAS_MCP_KEYS={MCP_KEY}\n")),
         "{env}"
     );
+}
+
+/// A kill at each step of a putting back, the factory's settings among the kept
+/// files alone for some of it: the factory then answers nothing but that it has
+/// none. The next run names the kept files, changes nothing, and does not send
+/// anyone to `tehas setup`.
+#[test]
+fn a_kill_in_the_putting_back_is_told_by_the_next_run() {
+    let d = Dirs::new();
+    let failing = || {
+        let (fake, s) = holding(&d, "v2.2.0", &KEYS);
+        fake.exits(SETUP, 78, "the site did not answer");
+        (fake, s)
+    };
+    let (whole, s) = failing();
+    why(replace(&whole, &d, &s).0);
+    let calls = whole.port.calls();
+    let from = calls.iter().position(|c| told(c).contains(SETUP)).unwrap();
+    let of = |op: MachineOp, upto: usize| calls[..upto].iter().filter(|c| c.op() == op).count();
+    let (mut named, mut away) = (0, 0);
+    for (at, call) in calls.iter().enumerate().skip(from) {
+        let (fake, s) = failing();
+        for op in [MachineOp::Exec, MachineOp::Put, MachineOp::Push] {
+            let gone = provision::times_out(op);
+            fake.port.fail(op, Times::After(of(op, at)), gone);
+        }
+        fake.hangs.set(Some(of(MachineOp::Exec, at)));
+        fake.gone.set(provision::AFTER_INTERRUPT);
+        let (ended, _) = replace_cut(&fake, &d, &s, at);
+        let context = format!("killed before {}: {ended:?}", told(call));
+        let there = fake.files_under(CONFIG).iter().any(|(p, _)| p == LIVE_ENV);
+        let kept = fake.paths().iter().any(|p| p.starts_with(KEPT));
+        let (next, s) = after_a_kill(&fake, &d);
+        let mut factory = at_rest("v2.2.0");
+        if !there {
+            away += 1;
+            let none = Output {
+                status: Some(78),
+                stderr: "tehas: no instance.env in /home/tehas/.config/tehas/instance (run tehas \
+                         setup, or copy instances/example and fill it in)"
+                    .to_owned(),
+                ..Output::default()
+            };
+            for ask in ["api --json", "status --json", "limit --json"] {
+                let said = factory.said.get_mut().unwrap();
+                said.insert(ask.to_owned(), none.clone());
+            }
+        }
+        let laid = changed(&next).len();
+        let done = replace_with(&next, &factory, &d, &s, |_| {});
+        if kept {
+            named += 1;
+            let e = why(done);
+            assert!(
+                e.contains(KEPT) && !e.contains("tehas setup"),
+                "{context}: {e}"
+            );
+            assert_eq!(changed(&next)[laid..], [""; 0], "{context}");
+        } else {
+            assert!(there, "{context}: no settings and no copy");
+        }
+    }
+    assert!(
+        named > 2 && away > 0,
+        "{named} named, {away} with none in place"
+    );
+}
+
+/// A put of the second key file that is ended by its time leaves the new key
+/// beside it, in a file whose name the real script chose. The whole putting
+/// back takes that away too, and says rightly that the files are back.
+#[test]
+fn a_put_that_is_cut_leaves_no_part_of_the_new_key() {
+    let d = Dirs::new();
+    let (fake, s) = holding(&d, "v2.2.0", &KEYS);
+    let before = fake.files_under(CONFIG);
+    let fault = provision::times_out(MachineOp::Put);
+    fake.port.fail(MachineOp::Put, Times::Nth(3), fault);
+    let mut parts = Vec::new();
+    let done = replace_with(&fake, &at_rest("v2.2.0"), &d, &s, |l| {
+        if l != "put the new key of the adapter's app in adapter-app.pem" {
+            return;
+        }
+        // The real script, ended while its input has not: what is left is put on
+        // the machine under the names it has.
+        let root = testing::TestDir::new("cut-put");
+        let mut put = Command::new("timeout")
+            .args(["1", "sh", "-c", provision::PUT_AS_USER_SH, "put"])
+            .arg(root.join(KEYS[1]))
+            .args(["0600", &APP_KEY.len().to_string()])
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut input = put.stdin.take().unwrap();
+        input.write_all(APP_KEY.as_bytes()).unwrap();
+        assert_eq!(put.wait().unwrap().code(), Some(124));
+        for f in std::fs::read_dir(root.join("")).unwrap() {
+            let f = f.unwrap();
+            let name = f.file_name().into_string().unwrap();
+            let text = std::fs::read_to_string(f.path()).unwrap();
+            fake.file(&format!("{CONFIG}/{name}"), &text);
+            parts.push((name, text));
+        }
+    });
+    let e = why(done);
+    assert_eq!(
+        parts,
+        [(".adapter-app.pem.new".to_owned(), APP_KEY.to_owned())]
+    );
+    assert!(e.contains("the previous files are back in place"), "{e}");
+    assert_eq!(fake.files_under(CONFIG), before, "{e}");
+}
+
+/// A run that ended well leaves no copy of the key before, and takes nothing of
+/// the kind before setup has ended. Copies that stay are said with their names,
+/// and the key is replaced all the same.
+#[test]
+fn the_copies_of_the_key_before_go_once_setup_has_ended() {
+    let gone = format!("sh -c {}", provision::create::KEYS_GONE_SH);
+    for stay in [false, true] {
+        let d = Dirs::new();
+        let (fake, s) = holding(&d, "v2.2.0", &KEYS);
+        for k in common::KEY_FILES {
+            fake.file(&format!("{CONFIG}/{k}"), BEFORE);
+        }
+        if stay {
+            fake.exits(&gone, 1, "it is a folder");
+        }
+        let (done, said) = replace(&fake, &d, &s);
+        assert_eq!(done, Ok(()), "{said:#?}");
+        let calls = fake.calls();
+        let at = |part: &str| call_at(&calls, part);
+        assert!(at(SETUP) < at(&gone) && at(&format!("rm -rf -- {KEPT}")) < at(&gone));
+        assert!(
+            at(&gone) < at("systemctl --user enable"),
+            "first of the finish"
+        );
+        assert!(
+            keys_held(&fake)
+                .iter()
+                .any(|(n, k)| n == KEYS[1] && k == APP_KEY)
+        );
+        let left = fake.files_under(CONFIG);
+        assert_eq!(left.iter().any(|(_, t)| t == BEFORE), stay);
+        let told = said
+            .iter()
+            .find(|l| l.contains("a copy of the key before may be left"));
+        assert_eq!(told.is_some(), stay, "{said:#?}");
+        for name in [
+            CONFIG,
+            ".tehas-key.*",
+            "github-app.pem.new",
+            ".adapter-app.pem.setup.new",
+        ] {
+            assert!(told.is_none_or(|l| l.contains(name)), "{name}: {told:?}");
+        }
+    }
+}
+
+/// The tokens made since go only once the key before is back: one that is made
+/// between the two would be of the new key.
+#[test]
+fn the_tokens_made_since_go_after_the_key_before_is_back() {
+    let d = Dirs::new();
+    let (fake, s) = holding(&d, "v2.2.0", &KEYS);
+    fake.exits(SETUP, 78, REFUSED);
+    why(replace(&fake, &d, &s).0);
+    let calls = fake.calls();
+    let last = |part: &str| calls.iter().rposition(|c| c.contains(part)).unwrap();
+    let back = last(&format!("back {KEPT} {CONFIG}"));
+    assert!(last(&format!("key drop 60 {STATE}")) > back, "{calls:#?}");
+    assert_eq!(drops(&fake).len(), 2);
+}
+
+/// Where the files could not be put back, the command that comes after a person
+/// has seen to them has the flag.
+#[test]
+fn a_putting_back_that_failed_names_the_command_with_the_flag() {
+    let d = Dirs::new();
+    let (fake, s) = holding(&d, "v2.2.0", &KEYS);
+    fake.exits(SETUP, 78, REFUSED);
+    let back = format!("sh -c {} back {KEPT}", provision::create::MOVE_BACK_SH);
+    fake.exits(&back, 1, "the disk is full");
+    let e = why(replace(&fake, &d, &s).0);
+    assert!(
+        e.contains("putting the previous files back failed too"),
+        "{e}"
+    );
+    assert!(
+        e.ends_with(&format!("remove the place, and run {AGAIN}")),
+        "{e}"
+    );
+}
+
+/// A key file that holds nothing is no key that differs, and a key that ends in
+/// another way is: the bytes are what is compared.
+#[test]
+fn an_empty_key_file_is_not_known_and_another_line_end_is_another_key() {
+    for (text, want) in [
+        ("", Beside::NotKnown("the machine read no key")),
+        (APP_KEY.trim_end(), Beside::Other),
+        (APP_KEY, Beside::Same),
+    ] {
+        let fake = Fake::default();
+        fake.file(&format!("{CONFIG}/{}", KEYS[1]), text);
+        assert_eq!(asked_beside(&fake, "v2.2.0"), want, "{} bytes", text.len());
+    }
+}
+
+/// The tokens go out of every folder that a release of 2.1, 2.2 or 2.3 keeps
+/// them in.
+#[test]
+fn every_token_folder_is_emptied() {
+    let d = Dirs::new();
+    let (fake, s) = holding(&d, "v2.2.0", &KEYS);
+    for folder in [
+        "github",
+        "github-cycle",
+        "github-session",
+        "github-access",
+        "github-release",
+        "adapter-cycle",
+        "adapter-session",
+        "adapter-lend",
+        "adapter-access",
+        "adapter-read",
+        "adapter-release",
+        "git-read",
+        "git-push",
+    ] {
+        fake.file(&format!("{STATE}/{folder}/token"), "of before\n");
+    }
+    assert_eq!(replace(&fake, &d, &s).0, Ok(()));
+    assert_eq!(tokens_held(&fake), [""; 0]);
+}
+
+/// A lock that becomes a pipe, a folder or a device between the look at it and
+/// its opening is not waited for: the real script ends at once.
+#[test]
+fn a_lock_swapped_for_a_pipe_does_not_block_the_drop() {
+    let opens = "( command exec";
+    assert_eq!(TOKENS_GONE_SH.matches(opens).count(), 1);
+    for swap in ["mkfifo", "mkdir", "ln -s /dev/zero"] {
+        let script = format!("rm -f \"$d/lock\"; {swap} \"$d/lock\"; {opens}");
+        let script = TOKENS_GONE_SH.replace(opens, &script);
+        let f = Folders::new();
+        let out = Command::new("timeout")
+            .args(["10", "sh", "-c", &script, "key", "drop", "1"])
+            .arg(f.at(""))
+            .arg("github")
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(5), "{swap}: {out:?}");
+        assert!(f.at("github/token").exists());
+    }
 }
