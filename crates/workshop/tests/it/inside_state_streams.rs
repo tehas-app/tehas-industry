@@ -15,8 +15,8 @@ use tokio::net::TcpStream;
 use workshop_sessions::{Kind, Line};
 use workshop_sync::BoardChange as Change;
 
+use crate::doors::send;
 use crate::inside::PERSON;
-use crate::inside_public::send;
 use crate::inside_reads::set_live;
 use crate::inside_routes::{Asked, Both, Got, Who, host, settled};
 use crate::inside_states::{NASTY, queue_of, with_floors};

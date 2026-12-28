@@ -10,6 +10,8 @@ mod ask_readers;
 mod ask_tool;
 mod chat_callers;
 mod config;
+mod doors;
+mod doors_asked;
 mod fragment;
 mod host_bridge;
 mod inside;

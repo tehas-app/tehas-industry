@@ -14,8 +14,9 @@ use tokio::net::UnixStream;
 use workshop::Moment;
 use workshop_auth::{Person, challenge};
 
+use crate::doors::send;
 use crate::inside::{PERSON, Workshop, own_uid};
-use crate::inside_public::{KEY, MEMO_KEY, Pieces, Said, VERIFIER, keyed, send, workshop};
+use crate::inside_public::{KEY, MEMO_KEY, Pieces, Said, VERIFIER, keyed, workshop};
 use crate::support::{FACTORY, LANDING, OBEYA};
 
 const MEMO: &str = "http://memo.tehas";

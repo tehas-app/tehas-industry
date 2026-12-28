@@ -2,7 +2,6 @@
 //! body is whole, at the people's address and at the port for the annexes.
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use workshop::{AnnexSocket, serve_annexes_for};
 
 use super::*;
 
@@ -22,13 +21,7 @@ impl Rig {
     pub(super) async fn way(&self, way: Way) -> TcpStream {
         let at = match way {
             Way::People => self.addr,
-            Way::Port => {
-                let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-                let at = listener.local_addr().unwrap();
-                let (app, socket) = (Arc::clone(&self.app), AnnexSocket { listener });
-                tokio::spawn(serve_annexes_for(app, socket, 1024, |_| true));
-                at
-            }
+            Way::Port => crate::doors::port(&self.app),
         };
         TcpStream::connect(at).await.unwrap()
     }

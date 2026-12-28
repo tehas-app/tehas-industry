@@ -15,8 +15,8 @@ use tokio::net::UnixStream;
 use workshop_sync::Act;
 
 use super::*;
+use crate::doors::send;
 use crate::inside_calls;
-use crate::inside_public::send;
 use crate::inside_reads::READER;
 
 /// What every word begins with.

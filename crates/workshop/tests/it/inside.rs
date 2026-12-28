@@ -30,7 +30,6 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream, UnixStream};
 use tokio::sync::{broadcast, oneshot};
 use workshop::web::{App, ViewListAnnexes};
-use workshop::{AnnexSocket, ProgramSocket, serve_annexes_for, serve_program};
 use workshop_auth::{Auth, Person, Sites};
 use workshop_sessions::Sink;
 use workshop_sync::obeya::ObeyaAccess;
@@ -38,6 +37,7 @@ use workshop_sync::{
     Act, Failure, FailureKind, Known as Settings, ReadError, Store, keep_activity, keep_usage,
 };
 
+use crate::doors;
 use crate::inside_reads::{Rig, rig_of};
 use crate::ports_fake;
 use crate::route_snapshots::raw;
@@ -191,21 +191,15 @@ impl Workshop {
         let people: Arc<Mutex<BTreeMap<String, Person>>> = Arc::default();
         let named = Arc::clone(&people);
         let signed_in = workshop::handles_of(app.people());
-        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let annexes = port.local_addr().unwrap();
+        // Nobody answers the annexes either where no socket was handed over.
+        let mut annexes = listen;
         if let Some(uid) = uid {
-            let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
-            let socket = AnnexSocket { listener: port };
-            tokio::spawn(serve_annexes_for(Arc::clone(&app), socket, 1024, |_| true));
-            tokio::spawn(serve_program(
-                Arc::clone(&app),
-                ProgramSocket { listener, uid },
-                listen,
-                Arc::new(move |handle| {
-                    let named = named.lock().unwrap().get(handle).cloned();
-                    named.or_else(|| signed_in(handle))
-                }),
-            ));
+            annexes = doors::port(&app);
+            let handles = Arc::new(move |handle: &str| {
+                let named = named.lock().unwrap().get(handle).cloned();
+                named.or_else(|| signed_in(handle))
+            });
+            doors::program(&app, &socket, uid, listen, handles);
         }
         Workshop {
             _dir: dir,

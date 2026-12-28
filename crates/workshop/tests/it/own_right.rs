@@ -26,8 +26,9 @@ use workshop_sync::obeya::{NOT_A_READER, ObeyaAccess};
 use workshop_sync::ticket_chat::{Fut, Setup};
 use workshop_sync::{Answering, Floor, GatePlace as Place, Known};
 
+use crate::doors::send;
 use crate::inside::{Workshop, own_uid};
-use crate::inside_public::{KEY, VERIFIER, send};
+use crate::inside_public::{KEY, VERIFIER};
 use crate::obeya_routes::SKILLS;
 use crate::ports_forward::{Hooks, PassSite};
 use crate::route_snapshots::raw;

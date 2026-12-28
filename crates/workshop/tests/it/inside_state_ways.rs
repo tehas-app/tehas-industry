@@ -4,7 +4,6 @@
 //! code host ended.
 
 use std::collections::BTreeSet;
-use std::sync::Arc;
 use std::time::Duration;
 
 use interface_pages::routes::{Handler, Site, core_routes};
@@ -417,12 +416,7 @@ async fn a_press_as_no_page_sends_it_is_refused_by_both() {
         // Without a socket of its own millwright is whoever calls from this machine
         // and names no window.
         let mill = both.r.w.socket.with_file_name("mill.sock");
-        let mill = workshop::MillSocket {
-            name: workshop::mill_socket(FACTORY),
-            listener: std::os::unix::net::UnixListener::bind(mill).unwrap(),
-            uid: 1,
-        };
-        tokio::spawn(workshop::serve_mill(Arc::clone(&both.r.w.app), mill));
+        crate::doors::mill(&both.r.w.app, &mill, FACTORY, 1);
         for site in Site::ALL {
             let cookies = both.cookies(site).await;
             for route in core_routes(site) {
