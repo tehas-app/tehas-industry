@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use crate::host::attended;
+use crate::host::reads::{self, Reads};
 use industry_host::creds::{self, elevate, elevate_annex, elevate_workshop};
 use industry_host::init::{self, Outcome, Stop};
 use industry_host::preflight;
@@ -34,6 +35,7 @@ pub const USAGE: &str = "       industry init [--preseed FILE] | --dump | --unit
        industry settings check --repo DIR [--secrets DIR]
        industry settings finish-pull --checkout DIR
        industry workshop lock
+       industry read leave
        industry version
        industry fleet unlock [--force] INDUSTRY | status INDUSTRY
 
@@ -128,7 +130,7 @@ pub const EX_USAGE: u8 = 64;
 pub const EX_REFUSED: u8 = 77;
 pub const EX_CONFIG: u8 = 78;
 
-fn say(line: &str) {
+pub(super) fn say(line: &str) {
     #[cfg(test)]
     tests::said(line);
     let line = provision::entry(line);
@@ -164,7 +166,7 @@ fn host() -> Layout {
 /// The settings of the host `l`, loaded as root loads them
 /// ([`provision::layout::load_settings`]): from a copy of root's own, kept while
 /// they are, when the command runs as root. None before init has run.
-fn host_settings(l: &Layout) -> Result<Option<Loaded>, String> {
+pub(super) fn host_settings(l: &Layout) -> Result<Option<Loaded>, String> {
     match provision::layout::load(l)? {
         Some(a) => industry_host::load(l, &industry_host::settings_dir(l, &a)).map(Some),
         None => Ok(None),
@@ -186,6 +188,20 @@ fn root() -> Result<(), ExitCode> {
     } else {
         say("run it with sudo");
         Err(ExitCode::from(EX_REFUSED))
+    }
+}
+
+/// `industry read leave`, on a host init set up.
+fn read_leave() -> ExitCode {
+    if let Err(refused) = root() {
+        return refused;
+    }
+    match reads::leave(&host()) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(why) => {
+            say(&why);
+            ExitCode::from(EX_FAILED)
+        }
     }
 }
 
@@ -1329,6 +1345,15 @@ fn factory(rest: &[String]) -> Option<ExitCode> {
     if let Err(refused) = factory_place(&l, &dir, rest) {
         return code(refused);
     }
+    // How a factory is read is root's to write, and the work below is not
+    // root's.
+    let reads = match Reads::before(&l, &dir, rest) {
+        Ok(reads) => reads,
+        Err(why) => {
+            say(&why);
+            return code(EX_FAILED);
+        }
+    };
     // systemd-run starts the command afresh, so the person who asked is
     // passed on for a drain's or stop's hold note.
     let by = std::env::var("SUDO_USER")
@@ -1354,6 +1379,10 @@ fn factory(rest: &[String]) -> Option<ExitCode> {
     line.iter().for_each(|l| say(l));
     if let Some(before) = before.filter(|_| ended) {
         before.told(&System, &l, code != 0, &mut say);
+    }
+    if ended && let Err(why) = reads.after(&l, code == 0) {
+        say(&why);
+        return self::code(if code == 0 { EX_FAILED } else { code });
     }
     Some(ExitCode::from(code))
 }
@@ -1593,6 +1622,7 @@ pub fn main(args: &[String]) -> Option<ExitCode> {
         }
         "factory" => return factory(rest),
         "workshop" => return workshop(rest),
+        "read" if rest == ["leave"] => Some(read_leave()),
         "wizard" if rest.first().map(String::as_str) == Some("create") => {
             return Some(wizard_removed());
         }

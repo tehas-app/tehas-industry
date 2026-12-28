@@ -1499,6 +1499,11 @@ fn finish<R: HostRunner>(
                  nothing on the host"
             )
         })?;
+    let reads = older && leaves_the_reads(current, tag)? && service_containers::read::is_here(l);
+    let over_https = match reads {
+        true => service_containers::read::over_https(l),
+        false => Vec::new(),
+    };
     // Every gate that refuses has passed: only now are the settings and the
     // secrets rewritten, the old names of the app's secrets first.
     old_secret_names(r, l, tag, say)?;
@@ -1567,6 +1572,10 @@ fn finish<R: HostRunner>(
             let (tag, from) = (tag.to_owned(), before.clone());
             record(l, &Cut { tag, from, sum })
         })
+        .and_then(|()| match reads {
+            true => reads_out(r, l, say),
+            false => Ok(()),
+        })
         .and_then(|()| match out_first {
             true => sockets_out(r, s, tag, say),
             false => Ok(()),
@@ -1581,7 +1590,8 @@ fn finish<R: HostRunner>(
         restore(r, l, &kept, &added, installer.as_ref(), say)
             .map_err(|again| format!("{again}{stopped}"))?;
         whole(l, say);
-        let mut failed = format!("{e}; v{before} is back in place");
+        let led = reads_led(&over_https);
+        let mut failed = format!("{e}; v{before} is back in place{led}");
         if out_first {
             failed.push_str(&started_again(r, l, s, dir, &mut alone, say));
         }
@@ -1753,6 +1763,7 @@ fn finish<R: HostRunner>(
             }
         }
         Err(failed) => {
+            let failed = format!("{failed}{}", reads_led(&over_https));
             if let Some(line) = bridge_cause(&failed) {
                 say(&line);
             }
@@ -2110,6 +2121,45 @@ const SOCKETS_SINCE: queue::milestone::Version = queue::milestone::Version {
     minor: 3,
     patch: 0,
 };
+
+/// The release line from which a host reads its factories over HTTPS.
+const READS_SINCE: queue::milestone::Version = queue::milestone::Version {
+    major: 2,
+    minor: 4,
+    patch: 0,
+};
+
+/// Whether a move from `current`, this program's version, to `tag` leaves
+/// behind the host's part of the factories' read interface.
+fn leaves_the_reads(current: &str, tag: &str) -> Result<bool, String> {
+    Ok(version(current)?.version >= READS_SINCE && version(tag)?.version < READS_SINCE)
+}
+
+/// The read interface taken out of this host by the program in place, before
+/// one that does not know it is. Until all of it is out nothing is replaced.
+fn reads_out<R: Runner>(r: &R, l: &Layout, say: &mut impl FnMut(&str)) -> Result<(), String> {
+    say("lead the factories' reads back to MCP, and take their way over HTTPS out");
+    let industry = path(&l.bin().join("industry"));
+    let ran = r.run(&industry, &strs(&["read", "leave"]));
+    match ran {
+        Ok(out) if out.ok() => Ok(()),
+        Ok(out) => Err(format!("the way out of HTTPS: {}", out.failure())),
+        Err(e) => Err(format!("the way out of HTTPS: {e}")),
+    }
+}
+
+/// What a person is to know of `led`, the factories that were read over HTTPS
+/// when a way back began, once it did not go through.
+fn reads_led(led: &[String]) -> String {
+    match led {
+        [] => String::new(),
+        led => format!(
+            "\nread by MCP since this run, and over HTTPS only once a person says yes to each \
+             again, after sudo industry workshop create: {}",
+            led.join(", ")
+        ),
+    }
+}
 
 /// Whether a move from `current`, this program's version, to `tag` leaves
 /// behind the workshop's sockets, which the program of `tag` does not know.

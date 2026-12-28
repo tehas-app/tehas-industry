@@ -1452,11 +1452,6 @@ async fn factory(
         }
         Op::Create => {
             let secrets = secrets.unwrap_or(Path::new(""));
-            // Before there is a machine to read. It is nothing for a factory
-            // that ever had a record.
-            for why in service_containers::read::first_records(&host(), [name]) {
-                say(&why);
-            }
             // A setting to fix is refused before the machine is touched.
             lifecycle::create_factory(
                 &runner,
