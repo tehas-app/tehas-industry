@@ -143,6 +143,7 @@ or the wrong one.
 | Workshop liveness beat | wire/src/liveness.rs (the check's `allowed` since #1981; workshop-sessions/src/session.rs before it, workshop/src/session.rs before I7 step 7) | `beat-type` 0 since #1981: the session writes and industry-loop/src/liveness.rs reads `wire::Beat` |
 | Workshop line record path | workshop/src/record.rs | industry-loop/src/line.rs:15 (the path now takes the state directory from the `Probe`) |
 | SQLite stores (tickets index, memory, chat.db) | millwright tickets.rs and mem/db.rs, workshop store.rs | `foreign-sql` 2 (12 before #1952 moved `industry-mcp` and its two millwright verbs' reads of the tickets index into millwright, the index's own crate, as typed reads in millwright/src/records/store.rs; 17 before 2.0 removed mcp/src/scores.rs's 4 with the engineer, and the inbox's unread count with #1813): millwright/src/mem/stats.rs 1, workshop-sync/src/activity.rs 1; skills/millwright/scripts/test.sh 40 sqlite3 calls |
+| A work order's id, number, states and references, and the store that keeps them | work-orders (tehas-app/tehas-industry#2398): `id`, `rules` and `remote`. Being built and switched off: no program links it, which xtask/tests/it/work_orders.rs holds. What a ticket does to one is work-orders-sync's | `work-orders-sql` 0: no other crate queries its tables |
 | pi's RPC wire | workshop-sessions/src/rpc.rs (workshop/src/rpc.rs before I7 step 7) | `pi-wire` 0 since #1981: session.rs reads pi's answers through rpc.rs's `Response` |
 | The chat-completions wire | should: model-client (the client) and the gateway (the relay) | `chat-wire` 14 (40 before the model port took typed messages and tools, 51 until the concierge went, 53 before I8's first part) on role, choices, tool_calls, tool_call_id and type function: wizard tools.rs 6 (the offer tool's own `choices`), factory-api src/tests/question.rs 5 (tehas question's `choices`, quoted from its schema and samples), workshop-sessions rpc.rs 2 (pi's records carry a role), wizard store.rs 1 (a reply's buttons column). What the port left are the fields tehas and the wizard name, not the gateway's wire. Tests outside model-client and the gateway 25 (`tests-chat-wire`, 32 before the model port, 48 until the concierge went in 2.0, 56 until the engineer went): wizard turn.rs 7 and common/mod.rs 1, workshop-sessions rpc.rs 7, factory-api src/tests/question.rs 5, session.rs 2, gate-client gate.rs 1, workshop serve.rs and ticket_page.rs 1 each |
 | The sentences Obeya matches in an answer's error | workshop_sync::obeya::says (since #1552; public, docs/contract.md) | `obeya-sentences` 0; held on every route by obeya_routes.rs |
@@ -312,6 +313,8 @@ fork, with the changes since named. Lines of `src/` in brackets.
 - queue (5,381; 5,116 at the fork, 5,336 at I7 step 3): none since I3 (settings at the fork)
 - messages (since #662): queue (for `login`), redact (for `holds_secret`), ticket-text (for the title and the neutral pass). What one part of an industry may say to another, and what became of what it asked. Nothing calls it yet
 - managers (since tehas-app/tehas-factory#3438): messages (for the names), queue (for the order, and `login`). What a manager may decide, what stands of a decision, and what a person is asked. Nothing calls it yet
+- work-orders (tehas-app/tehas-industry#2398): none. What names a work order, what a reference of one is, and which state may follow which. Its `store` and `schema` keep them in a SQLite file of its own (ring, rusqlite, serde), so it is no pure crate as a whole, and the core's globs do not read it. It reads no clock: each call is given the time. Being built and switched off: only work-orders-sync calls it
+- work-orders-sync (tehas-app/tehas-industry#2398): work-orders. What the tickets of a site do to the work orders: which get one, what changes on one, and what is left for a person. It writes to the store it is handed, and reads no settings, no site and no clock. Being built and switched off: nothing calls it
 - control (649) is industry-loop's `control` module since I7 step 11, a module of a shell crate: see industry-loop below. The core globs follow it, and `loop-control-inward` holds it to the core's uses
 
 **Shared types and helpers:**
@@ -378,6 +381,9 @@ edge checks of a new crate come in the pull request that creates it.
   std only, that every crate may ask)
 - managers: messages, queue (since tehas-app/tehas-factory#3438; both of the
   core)
+- work-orders: none (tehas-app/tehas-industry#2398; held by `work-orders-inward`, 0)
+- work-orders-sync: work-orders (tehas-app/tehas-industry#2398; held by
+  `work-orders-sync-inward`, 0)
 - control's pure modules, as `industry-loop/src/control/` (a module of a
   shell crate since step 11). Its Cargo.toml no longer guards it, so two kinds
   of check do: the core globs follow it there (`core-effects`,

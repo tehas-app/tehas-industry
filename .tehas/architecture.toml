@@ -513,6 +513,37 @@ max = 0
 why = "Added at 0 by the pull request that creates messages-pass (tehas-app/tehas-industry#663). Dev-dependencies count too."
 
 [[check]]
+id = "work-orders-sql"
+rule = "R1"
+what = "the work orders' store is queried only by the crate that creates it"
+pattern = '\b(FROM|JOIN|INTO|UPDATE)\s+work_order(s|_items|_refs|_log|_store)\b'
+files = ["crates/**/src/**/*.rs"]
+allowed = ["crates/work-orders/**"]
+comment = "//"
+max = 0
+why = "0 at tehas-app/tehas-industry#2398, which makes the crate and its tables' names. foreign-sql reads three places for the stores that were there before; these names are nobody else's, so this reads every crate."
+
+[[check]]
+id = "work-orders-inward"
+rule = "R8"
+what = "the work orders' crate depends on no crate of this workspace, beyond the tests' helpers"
+pattern = 'path\s*=\s*"\.\./(?!testing")'
+files = ["crates/work-orders/Cargo.toml"]
+comment = "#"
+max = 0
+why = "0 at tehas-app/tehas-industry#2398, which makes the crate. A member is named by its path, so the pattern reads the path and needs no list of the members; the tests' helpers, crates/testing, are the one it leaves out."
+
+[[check]]
+id = "work-orders-sync-inward"
+rule = "R8"
+what = "the crate that takes tickets in depends on the work orders' crate alone, beyond the tests' helpers"
+pattern = 'path\s*=\s*"\.\./(?!(testing|work-orders)")'
+files = ["crates/work-orders-sync/Cargo.toml"]
+comment = "#"
+max = 0
+why = "0 at tehas-app/tehas-industry#2398, which makes the crate. It decides on the values it is given; a member that reads settings or asks a site would bring those in."
+
+[[check]]
 id = "pi-wire"
 rule = "R1"
 what = "pi's RPC records are read only in workshop_sessions::rpc"

@@ -1,0 +1,19 @@
+[package]
+name = "work-orders-sync"
+version = "0.1.0"
+description = "What the tickets of a site do to the work orders. Being built and switched off: no program links it"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+# The site's own id of a ticket, and the time.
+tehas-ports.workspace = true
+work-orders = { path = "../work-orders" }
+
+[dev-dependencies]
+testing = { path = "../testing" }
+
+[lints]
+workspace = true
