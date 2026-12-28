@@ -38,8 +38,8 @@ pub use release::{
 pub(crate) use root_settings::as_root;
 pub use root_settings::{Loaded, effective_uid, load_settings, load_settings_each};
 pub use units::{
-    ADAPTER_DROPIN_NAME, ADAPTER_TEMPLATE, AdapterSpec, ENABLE, INSTANCE_ONLY, adapter_dropin,
-    adapter_unit, adapter_unit_name, units,
+    ADAPTER_DROPIN_NAME, ADAPTER_TEMPLATE, AdapterSpec, ENABLE, INSTANCE_ONLY, READ_FORWARD,
+    READ_FORWARD_PORT, adapter_dropin, adapter_unit, adapter_unit_name, read_forward_unit, units,
 };
 
 use std::path::{Path, PathBuf};
@@ -128,6 +128,14 @@ impl Layout {
         } else {
             self.at(&format!("var/lib/industry-annex-{annex}"))
         }
+    }
+
+    /// The list of the factories whose read interface the workshop reaches, for
+    /// the unit [`READ_FORWARD`]. It holds no secret. Its folder is for it
+    /// alone, outside the home of the industry user, which that unit may not
+    /// look into.
+    pub fn read_factories(&self) -> PathBuf {
+        self.at("var/lib/industry-read/factories")
     }
 
     /// The lock of `project`'s creates and upgrades. Its folder is root's

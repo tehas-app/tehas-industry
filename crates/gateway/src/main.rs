@@ -29,11 +29,16 @@
 //! A caller whose key is missing or cannot be one does not stop it: the
 //! start says so, and that caller alone is refused.
 //!
+//! `read-forward` is another program in this one, with a unit and a user of
+//! its own: it passes the workshop's connections on to the factories' read
+//! interface ([`read_forward`]) and reads no setting and no secret.
+//!
 //! Exit: 64 a bad argument, 78 a missing or malformed setting, 1 the
 //! address cannot be listened on, the serving stopped, or the serving
 //! ever returned, without answering, with the step named.
 
 mod adapter;
+mod read_forward;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -43,8 +48,7 @@ use gateway::config::Config;
 use gateway::live::InFlight;
 use gateway::proxy::Gateway;
 
-const USAGE: &str =
-    "usage: industry-gateway --repo DIR [--secrets DIR] [--records FILE] | --config FILE";
+const USAGE: &str = "usage: industry-gateway --repo DIR [--secrets DIR] [--records FILE] | --config FILE | read-forward --listen IP:PORT --workshop IP --factories FILE";
 
 enum Source {
     Repo {
@@ -142,6 +146,19 @@ fn given(dir: &Path, s: &settings::Settings) -> Result<BTreeMap<String, String>,
 
 #[tokio::main]
 async fn main() -> ExitCode {
+    let mut words = std::env::args().skip(1);
+    if words.next().as_deref() == Some("read-forward") {
+        return match read_forward::run(words).await {
+            read_forward::Stopped::Words(why) => {
+                eprintln!("{why}\n{USAGE}");
+                ExitCode::from(64)
+            }
+            read_forward::Stopped::Listen(why) => {
+                eprintln!("{why}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     let Some(source) = args() else {
         eprintln!("{USAGE}");
         return ExitCode::from(64);

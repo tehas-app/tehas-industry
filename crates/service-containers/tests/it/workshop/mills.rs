@@ -1541,16 +1541,28 @@ fn which_keys_are_to_be_renewed_is_kept_before_any_step() {
         names: Some("example".to_owned()),
     };
     provision::layout::save(&w.l, &answers).unwrap();
-    for stop in [
-        "rm -f -- /var/lib/industry-workshop.applied",
-        "part acme-web ",
-        "systemctl restart caddy",
-    ] {
+    // The first of the steps is the second that forgets what was applied: the
+    // stop of a workshop without its sockets has the other, before all else.
+    let forgets = "rm -f -- /var/lib/industry-workshop.applied";
+    for stop in [forgets, "part acme-web ", "systemctl restart caddy"] {
         assert!(!kept.exists());
         let f = of_before(with_users(next(&new, &w)), true, 0);
         applied_is(&f, "of 2.2");
         f.answer(&["test -e", "interface.conf"], 1, "");
-        f.fail(stop);
+        if stop == forgets {
+            let seen = std::sync::atomic::AtomicUsize::new(0);
+            f.port().guest(move |t, run, _, _| {
+                let ours = crate::common::fake::exec_text(t, run).ends_with(forgets);
+                let before = seen.fetch_add(usize::from(ours), std::sync::atomic::Ordering::SeqCst);
+                (ours && before == 1).then(|| provision::Ran {
+                    ended: provision::Ended::Exit(1),
+                    stdout: Vec::new(),
+                    said: String::new(),
+                })
+            });
+        } else {
+            f.fail(stop);
+        }
         let done = crate::program::run_served_by(ServedBy::Program, &f, &w);
         assert!(done.is_err(), "{stop}: {:#?}", f.ran());
         assert!(f.ran().iter().any(|l| l.contains(stop)), "{:#?}", f.ran());

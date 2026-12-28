@@ -27,6 +27,8 @@ hyper.workspace = true
 hyper-util.workspace = true
 # The webpki roots a supplier's certificate must chain to (#1773).
 hyper-rustls.workspace = true
+# The flags the forwarder opens its list with.
+libc.workspace = true
 net = { path = "../net" }
 # The seam's reader of the release's vetted entry (tehas-app/tehas-industry#3094).
 port-site = { path = "../port-site" }
