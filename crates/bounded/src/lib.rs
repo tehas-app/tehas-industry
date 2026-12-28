@@ -154,22 +154,28 @@ pub fn plain(text: &str) -> String {
 /// cannot close: a person sees which words are not ours, and a search in
 /// [`outside_quotes`] never meets them. What looks like a double quote is a
 /// single one in them, and a backslash is doubled. What a terminal acts on,
-/// turns around or hides is written as its escape; letters, digits and signs of
-/// any script stay.
+/// turns around or hides is written as its escape, and so is a mark with no
+/// letter or digit to stand on; letters, digits and signs of any script stay.
 pub fn quoted(words: &str) -> String {
     let mut out = String::with_capacity(words.len() + 2);
     out.push('"');
-    for (at, c) in words.char_indices() {
+    // Whether a mark can stand on what is written last: on our quote or on a
+    // blank it could draw a quote of its own.
+    let mut carries = false;
+    for c in words.chars() {
+        let mark = is_mark(c);
+        let mut stands = false;
         if like_a_quote(c) {
             out.push('\'');
         } else if c == '\\' {
             out.push_str("\\\\");
-        } else if hides(c) || at == 0 && is_mark(c) {
-            // A mark would sit on our quote.
+        } else if hides(c) || mark && !carries {
             out.extend(c.escape_default());
         } else {
             out.push(c);
+            stands = true;
         }
+        carries = stands && (mark || c.is_alphanumeric());
     }
     out.push('"');
     out
@@ -182,8 +188,12 @@ fn like_a_quote(c: char) -> bool {
         '"' | '\u{2ba}'
             | '\u{2dd}'
             | '\u{2ee}'
+            | '\u{2f5}'
+            | '\u{2f6}'
             | '\u{5f4}'
+            | '\u{1cd3}'
             | '\u{2018}'..='\u{201f}'
+            | '\u{2032}'
             | '\u{2033}'
             | '\u{2034}'
             | '\u{2036}'
@@ -192,6 +202,7 @@ fn like_a_quote(c: char) -> bool {
             | '\u{275d}'
             | '\u{275e}'
             | '\u{2760}'
+            | '\u{2e42}'
             | '\u{3003}'
             | '\u{301d}'..='\u{301f}'
             | '\u{ff02}'

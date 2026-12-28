@@ -123,3 +123,40 @@ fn what_misleads_the_eye_is_written_out() {
     }
     assert_eq!(quoted("\u{338}b"), "\"\\u{338}b\"");
 }
+
+/// A mark with nothing to stand on draws a sign of its own, such as a quote.
+#[test]
+fn a_mark_stands_on_a_letter_or_a_digit_alone() {
+    for (words, shown) in [
+        ("x \u{30e}. Next", r#""x \u{30e}. Next""#),
+        ("x\u{a0}\u{30e}y", "\"x\u{a0}\\u{30e}y\""),
+        ("x \u{30e}\u{30e}", r#""x \u{30e}\u{30e}""#),
+        ("x \u{30b}", r#""x \u{30b}""#),
+        ("x.\u{30e}", r#""x.\u{30e}""#),
+        ("x\"\u{30e}", r#""x'\u{30e}""#),
+        ("x\\\u{30e}", r#""x\\\u{30e}""#),
+        ("x\u{2ee}\u{30e}", r#""x'\u{30e}""#),
+        ("x\u{200b}\u{30e}", r#""x\u{200b}\u{30e}""#),
+    ] {
+        assert_eq!(quoted(words), shown, "{words:?}");
+    }
+    for c in ['\u{2032}', '\u{2f5}', '\u{2f6}', '\u{1cd3}', '\u{2e42}'] {
+        assert_eq!(quoted(&format!("a{c}b")), "\"a'b\"", "{c:?}");
+    }
+}
+
+/// Words as they are written, their marks as signs of their own too.
+#[test]
+fn letters_keep_their_marks() {
+    for said in [
+        "Pa\u{308}iva\u{308}\u{308} hyva\u{308}\u{308}, \u{e4}iti",
+        "Ti\u{1ebf}ng Vi\u{1ec7}t, Vie\u{323}\u{302}t",
+        "\u{939}\u{93f}\u{928}\u{94d}\u{926}\u{940} \u{915}\u{93e}\u{930}\u{94d}\u{92f}",
+        "\u{627}\u{644}\u{639}\u{64e}\u{631}\u{64e}\u{628}\u{650}\u{64a}\u{651}\u{64e}\u{629}",
+        "\u{e20}\u{e32}\u{e29}\u{e32}\u{e44}\u{e17}\u{e22} \u{e17}\u{e35}\u{e48}",
+        "\u{5e9}\u{5b8}\u{5c1}\u{5dc}\u{5d5}\u{5b9}\u{5dd}",
+        "1\u{302}",
+    ] {
+        assert_eq!(quoted(said), format!("\"{said}\""));
+    }
+}
