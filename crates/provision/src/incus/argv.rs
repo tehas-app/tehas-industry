@@ -477,6 +477,7 @@ pub(crate) fn device_set(p: &Project, n: &str, nic: &Nic) -> Line {
 const SHOWN: &str = "shown";
 pub(crate) const SHOWN_FROM: &str = "source";
 pub(crate) const SHOWN_AT: &str = "path";
+pub(crate) const SHOWN_READONLY: &str = "readonly";
 
 pub(crate) fn shown_get(p: &Project, n: &str, key: &str) -> Line {
     Line::incus(p.first(words(&["config", "device", "get", n, SHOWN, key])))
@@ -489,7 +490,7 @@ pub(crate) fn shown_add(p: &Project, n: &str, from: &HostPath, at: &GuestPath) -
     out.extend([
         format!("{SHOWN_FROM}={}", from.as_str()),
         format!("{SHOWN_AT}={}", at.as_str()),
-        "readonly=true".to_owned(),
+        format!("{SHOWN_READONLY}=true"),
         "required=false".to_owned(),
     ]);
     Line::incus(p.first(out))
@@ -995,6 +996,13 @@ pub(crate) fn init_storage() -> Line {
 
 pub(crate) fn bridge_show() -> Line {
     Line::incus(words(&["network", "show", BRIDGE]))
+}
+
+/// The addresses that the bridge's DHCP gave out, and those that a machine's
+/// device names, of the machines of the project.
+pub(crate) fn leases(p: &Project) -> Line {
+    let line = ["network", "list-leases", BRIDGE, "--format", "json"];
+    Line::incus(p.first(words(&line)))
 }
 
 pub(crate) const DNSMASQ_KEY: &str = "raw.dnsmasq";

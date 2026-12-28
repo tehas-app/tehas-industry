@@ -29,10 +29,10 @@ use std::time::{Duration, Instant};
 use crate::create::{BOOT_PAUSE, Boot as BootSeen, Runner, TIMED_OUT, boot_state};
 use crate::machines::{
     Boot, Bound, Bridge, BridgeProbe, BridgeSpec, CpuLimit, Did, Ended, Fault, Force,
-    GUEST_KILL_AFTER, Got, GuestFile, GuestPath, HostCommand, HostPath, Ids, Invalid, Keep, Limits,
-    MachineHost, MachineName, MachineSpec, MachineState, Machines, MemoryLimit, NameSuffix, Nic,
-    Note, Op, OwnNic, Pool, Presence, ProgramName, PutFile, Ran, Reach, Refusal, RootDisk, Run,
-    Said, Secret, Sent, Service, Size, Status, Target, UserName, Version,
+    GUEST_KILL_AFTER, Got, GuestFile, GuestPath, HostCommand, HostPath, Ids, Invalid, Keep, Lease,
+    Limits, MachineHost, MachineName, MachineSpec, MachineState, Machines, MemoryLimit, NameSuffix,
+    Nic, Note, Op, OwnNic, Pool, Presence, ProgramName, PutFile, Ran, Reach, Refusal, RootDisk,
+    Run, Said, Secret, Sent, Service, Size, Status, Target, UserName, Version,
 };
 use crate::machines::{
     DELETE_BOUND, LAUNCH_BOUND, NIC_BOUND, PROBE_LAUNCH_BOUND, PROGRAM_MOVE_BOUND,
@@ -593,8 +593,10 @@ impl<T: Transport> Machines for IncusMachines<T> {
 
     fn show(&self, t: &Target, from: &HostPath, at: &GuestPath) -> Did {
         let (p, n) = (&self.project, t.name());
-        // One that was cut off here is finished by the next call.
-        if self.shown(t)?.is_some() {
+        // One that was cut off here is finished by the next call. A device that
+        // is not as it is to be goes too.
+        let source = argv::shown_get(p, n, argv::SHOWN_FROM);
+        if self.setting(Op::Shown, &source)?.is_some() {
             self.write(Op::Show, &argv::shown_remove(p, n), SHOW_BOUND)?;
         }
         self.write(Op::Show, &argv::shown_add(p, n, from, at), SHOW_BOUND)
@@ -605,12 +607,23 @@ impl<T: Transport> Machines for IncusMachines<T> {
         let (Some(from), Some(at)) = (has(argv::SHOWN_FROM)?, has(argv::SHOWN_AT)?) else {
             return Ok(None);
         };
+        // As a person may have set it.
+        if has(argv::SHOWN_READONLY)?.as_deref() != Some("true") {
+            return Ok(None);
+        }
         let unread = |e: Invalid| Fault::Unread {
             op: Op::Shown,
             why: Said::new(&e.to_string()),
         };
         let from = HostPath::new(Path::new(&from)).map_err(unread)?;
         Ok(Some((from, GuestPath::new(&at).map_err(unread)?)))
+    }
+
+    fn leases(&self) -> Got<Vec<Lease>> {
+        let what = What::exit(format!("{PROGRAM} network list-leases"));
+        let line = argv::leases(&self.project);
+        let out = self.must(Op::Leases, &what, &line, None, How::Ask)?;
+        classify::leases(&out.stdout).map_err(|e| what.unread(Op::Leases, &e))
     }
 
     fn stop_hard(&self, t: &Target) -> Did {
