@@ -54,7 +54,8 @@ use channel::Channel;
 pub use channel::{Unasked, remove_keys};
 pub use first::First;
 pub use mark::Mark;
-pub use notes::{Facts, KeyFacts, LastPass};
+pub use notes::{Facts, KeyFacts, LastPass, facts};
+pub use pass::TIME as PASS_TIME;
 pub use person::{Answer, Offer, Port, Stood};
 pub use place::{KeyPlace, PlaceFault};
 pub use probe::ProbeFault;
@@ -265,6 +266,39 @@ pub enum Did {
     PinLearned(CertPin),
     /// The reader has a new key with this id, and the old one is removed.
     KeyRenewed(Reader, KeyId),
+}
+
+impl fmt::Display for Did {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Did::Compared => f.write_str("its record, its own word and its read port agree"),
+            Did::PinDropped(pin) => write!(
+                f,
+                "a certificate that it has no more left its record: the pin was {}",
+                pin.as_str()
+            ),
+            Did::CertRenewed(pin) => {
+                write!(
+                    f,
+                    "its certificate was renewed: the pin is {}",
+                    pin.as_str()
+                )
+            }
+            Did::PinLearned(pin) => write!(
+                f,
+                "its record has one certificate now: the pin is {}",
+                pin.as_str()
+            ),
+            Did::KeyRenewed(reader, id) => {
+                write!(
+                    f,
+                    "the key {} is new: its id is {}",
+                    reader.word(),
+                    id.as_str()
+                )
+            }
+        }
+    }
 }
 
 /// What a pass or a person's command did to one factory, and what was wrong.

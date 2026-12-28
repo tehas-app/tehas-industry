@@ -12,9 +12,9 @@ use serde::{Deserialize, Serialize, Serializer};
 use super::{Fault, Host, KeyPlace};
 use crate::commands::KeyId;
 use crate::pin::Pinned;
-use crate::record::{self, Keys, Reader, RecordError, Road};
+use crate::record::{self, Keys, Reader, Record, RecordError, Road};
 use crate::time;
-use crate::writing::{Writing, trusted};
+use crate::writing::{Writing, own_user, trusted};
 
 /// The version of the notes' form.
 const VERSION: u32 = 1;
@@ -160,37 +160,47 @@ fn read_at(folder: &Path, factory: &str, owner: Option<u32>) -> Option<Form> {
 }
 
 impl<B: Backend + Sync, P: KeyPlace + Sync> Host<'_, B, P> {
-    /// What is known of the reads of `factory`, from the host's own files. No
-    /// factory is asked and nothing is waited for.
+    /// [`facts`], by this host's clock.
     pub fn facts(&self, factory: &str) -> Facts {
-        let now = self.now();
-        let road = self.record(factory).map(|r| r.road().clone());
-        // A name that is no factory's goes into no path.
-        let notes = record::is_factory(factory)
-            .then(|| read_at(&self.records, factory, self.owner))
-            .flatten();
-        let (is_compared, keys) = match &road {
-            Ok(Road::Https(road)) => (Some(road.is_compared(now)), Some(road.keys.clone())),
-            _ => (None, None),
-        };
-        let ends = |id: &KeyId| {
-            let mut keys = notes.iter().flat_map(|form| &form.keys);
-            keys.find(|k| k.id == *id).map(|k| k.ends)
-        };
-        let keys = Reader::ALL.into_iter().filter_map(|reader| {
-            let id = keys.as_ref()?.of(reader).clone();
-            let ends = ends(&id);
-            Some(KeyFacts { reader, id, ends })
-        });
-        Facts {
-            keys: keys.collect(),
-            now,
-            is_compared,
-            last: notes.map(|form| LastPass {
-                at: form.at,
-                faults: form.faults,
-            }),
-            road,
-        }
+        facts_at(&self.records, factory, self.now(), self.owner)
+    }
+}
+
+/// What is known of the reads of `factory`, from the host's own files: its record
+/// in the folder `records`, and the notes beside it. No factory is asked and
+/// nothing is waited for.
+pub fn facts(records: &Path, factory: &str) -> Facts {
+    facts_at(records, factory, Utc::now(), own_user())
+}
+
+fn facts_at(records: &Path, factory: &str, now: DateTime<Utc>, owner: Option<u32>) -> Facts {
+    let record = Record::read_of(records, factory, now, owner);
+    let road = record.map(|r| r.road().clone());
+    // A name that is no factory's goes into no path.
+    let notes = record::is_factory(factory)
+        .then(|| read_at(records, factory, owner))
+        .flatten();
+    let (is_compared, keys) = match &road {
+        Ok(Road::Https(road)) => (Some(road.is_compared(now)), Some(road.keys.clone())),
+        _ => (None, None),
+    };
+    let ends = |id: &KeyId| {
+        let mut keys = notes.iter().flat_map(|form| &form.keys);
+        keys.find(|k| k.id == *id).map(|k| k.ends)
+    };
+    let keys = Reader::ALL.into_iter().filter_map(|reader| {
+        let id = keys.as_ref()?.of(reader).clone();
+        let ends = ends(&id);
+        Some(KeyFacts { reader, id, ends })
+    });
+    Facts {
+        keys: keys.collect(),
+        now,
+        is_compared,
+        last: notes.map(|form| LastPass {
+            at: form.at,
+            faults: form.faults,
+        }),
+        road,
     }
 }

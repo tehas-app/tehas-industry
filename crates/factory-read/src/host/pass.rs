@@ -27,7 +27,7 @@ use crate::writing::Writing;
 
 /// How long all of a pass over one factory may take. It is cut off then, as
 /// it may be anywhere.
-pub(super) const TIME: Duration = Duration::from_secs(15 * 60);
+pub const TIME: Duration = Duration::from_secs(15 * 60);
 /// How long one step at the place of the keys may take.
 const PLACE_TIME: Duration = Duration::from_secs(60);
 /// The most keys and files of one reader that one pass clears.
