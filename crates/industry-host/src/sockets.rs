@@ -8,7 +8,6 @@ use provision::layout::Layout;
 use service_containers::workshop::{CONTAINER, Handed, handed};
 use settings::Settings;
 
-use super::HostRunner;
 use super::upgrade;
 
 /// The newest release of the line 2.3 that this one holds: the first of them in
@@ -29,51 +28,65 @@ const HANDS_OVER_SINCE: &str = "v2.3.0";
 
 /// Why an upgrade to this release stops before it changes anything, asked by
 /// the settings check where `exe`, the program running, is the one the upgrade
-/// unpacked. The sockets come first: the question on nftables has the container
-/// fetch a package.
-pub fn workshop_refused<R: Runner>(r: &R, l: &Layout, s: &Settings, exe: &Path) -> Option<String> {
+/// unpacked. `workshop create` names no Incus project, so the workshop is where
+/// `client` looks, which names none either. One may have been made while root's
+/// client pointed at the project of the settings, which `r` names: where there is
+/// one, it is asked too, and a workshop without its sockets in either place stops
+/// the upgrade. The sockets come first: the question on nftables has the
+/// container fetch a package.
+pub fn workshop_refused<C: Runner, R: Runner>(
+    client: &C,
+    r: &R,
+    l: &Layout,
+    s: &Settings,
+    exe: &Path,
+) -> Option<String> {
     if s.workshop.is_none() || !upgrade::is_unpacked(l, exe) {
         return None;
     }
-    let is = match handed(r) {
-        // Nobody is answered there today either, and the `create` that did not
-        // end may be one that this release mends.
-        Handed::HalfMade => Handed::NotThere,
-        is => is,
+    let refused = |is, project| {
+        let is = match is {
+            // Nobody is answered there today either, and the `create` that did
+            // not end may be one that this release mends.
+            Handed::HalfMade => Handed::NotThere,
+            is => is,
+        };
+        let (kept, again) = ("Nothing was changed", "run the upgrade again");
+        unhandled(is, client, project, l, kept, again)
     };
-    unhandled(is, r, r, l, "Nothing was changed", "run the upgrade again")
+    refused(handed(client), None)
+        .or_else(|| r.project().and_then(|p| refused(handed(r), Some(p))))
         .or_else(|| upgrade::fence_refused(r, l, s, exe))
 }
 
 /// Why `init` writes no names for Caddy: they are those of a workshop that is
-/// handed its sockets. Asked in the project of the settings, where it is not
-/// that of `r`.
-pub(crate) fn names_refused<R: HostRunner>(r: &R, l: &Layout, s: &Settings) -> Option<String> {
+/// handed its sockets. `r` is `init`'s own, which names no Incus project, as
+/// that of `workshop create` names none.
+pub(crate) fn names_refused<R: Runner>(r: &R, l: &Layout, s: &Settings) -> Option<String> {
     s.workshop.as_ref()?;
-    let (kept, again) = (
-        "Caddy's names were not written",
-        "run sudo industry init again",
-    );
-    match r.on_project_of(s) {
-        Some(there) => unhandled(handed(&there), r, &there, l, kept, again),
-        None => unhandled(handed(r), r, r, l, kept, again),
-    }
+    let kept = "Caddy's names were not written";
+    unhandled(handed(r), r, None, l, kept, "run sudo industry init again")
 }
 
 /// Why this release cannot go by the workshop's sockets, by what [`handed`] says
-/// (`is`), on the host of `r`, whose containers `there` reaches in the project
-/// they are in; what was `kept` from change, and what a person does before they
-/// do it `again`, on one line. None where the workshop has them, and where it has no container yet.
-fn unhandled<H: Runner, R: Runner>(
+/// (`is`), on the host of `r`; what was `kept` from change, and what a person
+/// does before they do it `again`, on one line. None where the workshop has them,
+/// and where it has no container yet. `project` is the Incus project the
+/// workshop is in, where that is not the one root's client has selected: no
+/// command that brings the workshop its sockets reaches it before a switch.
+fn unhandled<R: Runner>(
     is: Handed,
-    r: &H,
-    there: &R,
+    r: &R,
+    project: Option<&str>,
     l: &Layout,
     kept: &str,
     again: &str,
 ) -> Option<String> {
-    let project = there.project().map(|p| format!(" --project {p}"));
-    let project = project.unwrap_or_default();
+    let switch = project.map(|p| format!("run sudo incus project switch {p}, then "));
+    let switch = switch.unwrap_or_default();
+    let project = project
+        .map(|p| format!(" --project {p}"))
+        .unwrap_or_default();
     let (why, way) = match is {
         Handed::Yes | Handed::NotThere => return None,
         Handed::Stopped => (
@@ -88,7 +101,7 @@ fn unhandled<H: Runner, R: Runner>(
         Handed::No | Handed::HalfMade => {
             let not = "it is not handed its sockets, without which this release answers nobody";
             match in_place(r, l) {
-                Ok(way) => (not.to_owned(), way),
+                Ok(way) => (not.to_owned(), format!("{switch}{way}")),
                 Err(why) => (
                     format!("{not}, and the release in place cannot be read: {why}"),
                     format!(

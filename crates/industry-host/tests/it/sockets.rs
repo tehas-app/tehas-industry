@@ -82,7 +82,7 @@ fn unpacked(l: &Layout) -> PathBuf {
 fn check(l: &Layout, h: &Host, is: &str) -> Option<String> {
     h.answer_containing("industry version", 0, &format!("{is}\n"));
     let s = settings::load(&l.settings()).unwrap();
-    let said = workshop_refused(h, l, &s, &unpacked(l));
+    let said = workshop_refused(h, h, l, &s, &unpacked(l));
     let fetches = |c: &Call| matches!(c, Call::Exec(_, run, _) if run.cmd.program() == "sh");
     let calls = h.port().calls();
     assert!(
@@ -143,7 +143,7 @@ fn a_release_in_place_that_cannot_be_read_stops_the_upgrade() {
         unhandled(h.port());
         h.answer_containing("industry version", code, says);
         let s = settings::load(&l.settings()).unwrap();
-        let why = workshop_refused(&h, &l, &s, &unpacked(&l)).expect("it stops");
+        let why = workshop_refused(&h, &h, &l, &s, &unpacked(&l)).expect("it stops");
         for words in [
             "and the release in place cannot be read: ",
             "Nothing was changed: first see that ",
@@ -186,23 +186,135 @@ fn an_upgrade_that_gets_no_answer_of_the_sockets_stops() {
             "{why}"
         );
     }
-    for project in [None, Some("shop")] {
+    let (_r, l, h) = with_workshop();
+    h.port().machine(&ON, Presence::Stopped);
+    let why = check(&l, &h, "v2.2.3").expect("it stops");
+    let starts = "the workshop: its container is stopped, so it cannot be asked whether it is \
+                  handed its sockets. Nothing was changed: first start it with sudo ";
+    assert!(why.starts_with(starts), "{why}");
+    let ends = " start workshop, then run the upgrade again";
+    assert!(why.ends_with(ends) && !why.contains("--project"), "{why}");
+}
+
+/// The machines of a host whose settings name the project `shop`, where `h` has
+/// those of the project that root's client has selected.
+fn shop() -> Host {
+    let there = Host::default();
+    there.on_project("shop");
+    there
+}
+
+/// What the check of an upgrade says on a host of the release `is`, whose root
+/// client has selected the project of `client`, and whose settings name `there`.
+fn check_both(l: &Layout, client: &Host, there: &Host, is: &str) -> Option<String> {
+    client.answer_containing("industry version", 0, &format!("{is}\n"));
+    let s = settings::load(&l.settings()).unwrap();
+    workshop_refused(client, there, l, &s, &unpacked(l))
+}
+
+/// `workshop create` makes the workshop where root's client points, and one may
+/// have been made in the project of the settings. An upgrade looks in both, and
+/// stops for a workshop in either that has no sockets, is stopped or says
+/// nothing. With none in either it goes on.
+#[test]
+fn an_upgrade_looks_for_the_workshop_in_both_projects() {
+    let missing: Set = |port| {
+        port.machine(&ON, Presence::Missing);
+    };
+    let stopped: Set = |port| {
+        port.machine(&ON, Presence::Stopped);
+    };
+    let silent: Set = |port| asked(port, Ended::Signal, "");
+    let not = "it is not handed its sockets";
+    let cases: [(Set, Set, Option<[&str; 2]>); 10] = [
+        (missing, missing, None),
+        (handed, missing, None),
+        (missing, handed, None),
+        (handed, handed, None),
+        (
+            unhandled,
+            missing,
+            Some([not, "first run sudo industry workshop create,"]),
+        ),
+        (
+            unhandled,
+            handed,
+            Some([not, "first run sudo industry workshop create,"]),
+        ),
+        (
+            missing,
+            unhandled,
+            Some([not, " project switch shop, then run sudo industry"]),
+        ),
+        (
+            handed,
+            unhandled,
+            Some([not, " project switch shop, then run sudo industry"]),
+        ),
+        (
+            missing,
+            stopped,
+            Some(["is stopped", " --project shop start workshop,"]),
+        ),
+        (
+            missing,
+            silent,
+            Some(["does not say", " --project shop list workshop "]),
+        ),
+    ];
+    for (i, (client, there, says)) in cases.into_iter().enumerate() {
         let (_r, l, h) = with_workshop();
-        h.port().machine(&ON, Presence::Stopped);
-        if let Some(name) = project {
-            h.on_project(name);
+        let shop = shop();
+        client(h.port());
+        there(shop.port());
+        let why = check_both(&l, &h, &shop, "v2.3.0");
+        assert_eq!(why.is_some(), says.is_some(), "{i}: {why:?}");
+        for part in says.into_iter().flatten() {
+            assert!(why.as_ref().unwrap().contains(part), "{i}: {part}: {why:?}");
         }
-        let why = check(&l, &h, "v2.2.3").expect("it stops");
-        let starts = "the workshop: its container is stopped, so it cannot be asked whether it is \
-                      handed its sockets. Nothing was changed: first start it with sudo ";
-        assert!(why.starts_with(starts), "{why}");
-        let of = project.map(|name| format!(" --project {name}"));
-        let ends = format!(
-            "{} start workshop, then run the upgrade again",
-            of.unwrap_or_default()
-        );
-        assert!(why.ends_with(&ends), "{why}");
-        assert_eq!(why.contains("--project"), project.is_some(), "{why}");
+        if i == 4 || i == 5 {
+            assert!(
+                !why.unwrap().contains(" shop"),
+                "{i}: it is where the client looks"
+            );
+        }
+    }
+}
+
+/// The way that a refused upgrade names leads through, wherever the workshop is:
+/// each of its commands does what it does on a host, and the upgrade after them
+/// goes on. A command that hands the workshop its sockets reaches the one that
+/// root's client has selected and no other.
+#[test]
+fn the_way_that_a_refused_upgrade_names_leads_through() {
+    for is in ["v2.2.3", "v2.3.0"] {
+        for in_the_settings_project in [false, true] {
+            let (_r, l, h) = with_workshop();
+            let shop = shop();
+            let (has, lacks) = match in_the_settings_project {
+                true => (&shop, &h),
+                false => (&h, &shop),
+            };
+            unhandled(has.port());
+            lacks.port().machine(&ON, Presence::Missing);
+            let why = check_both(&l, &h, &shop, is).expect("it stops");
+
+            let (_, way) = why.split_once("Nothing was changed: first ").unwrap();
+            let way = way.strip_suffix(", then run the upgrade again").unwrap();
+            let upgrade = format!("run sudo industry upgrade --version {LAST_2_3}");
+            let mut selected = &h;
+            for command in way.split(", then ") {
+                if command.ends_with(" project switch shop") {
+                    selected = &shop;
+                } else if command == "run sudo industry workshop create" || command == upgrade {
+                    handed(selected.port());
+                } else {
+                    panic!("{command:?} of {why}");
+                }
+            }
+            let again = check_both(&l, selected, &shop, "v2.3.0");
+            assert_eq!(again, None, "{is}, after: {way}");
+        }
     }
 }
 
@@ -267,9 +379,9 @@ fn an_upgrade_of_a_host_with_the_sockets_or_without_a_workshop_goes_on() {
     let place = l.bin().join("industry");
     std::fs::create_dir_all(l.bin()).unwrap();
     std::fs::write(&place, "").unwrap();
-    assert_eq!(workshop_refused(&h, &l, &s, &place), None, "a person's");
+    assert_eq!(workshop_refused(&h, &h, &l, &s, &place), None, "a person's");
     s.workshop = None;
-    assert_eq!(workshop_refused(&h, &l, &s, &unpacked(&l)), None);
+    assert_eq!(workshop_refused(&h, &h, &l, &s, &unpacked(&l)), None);
     assert_eq!(h.port().calls(), []);
 }
 
@@ -327,7 +439,8 @@ fn init_names_the_way_of_the_release_in_place() {
 
 /// `init` writes no names where the workshop is not handed its sockets, or
 /// nobody can tell: it says what comes first, starts the host's units all the
-/// same, and does not end well. The settings' own project is the one it asks.
+/// same, and does not end well. It looks where `workshop create` makes the
+/// workshop, also on a host whose settings name another project.
 #[test]
 fn init_writes_no_names_for_a_workshop_without_its_sockets() {
     let cases: [(Set, &str); 3] = [
@@ -343,14 +456,12 @@ fn init_writes_no_names_for_a_workshop_without_its_sockets() {
             "start workshop",
         ),
     ];
-    for elsewhere in [false, true] {
+    for with_a_project in [false, true] {
         for (set, way) in cases {
             let (_r, l, h) = with_workshop();
-            if elsewhere {
-                handed(h.port());
-                set(h.elsewhere());
-            } else {
-                set(h.port());
+            set(h.port());
+            if with_a_project {
+                handed(h.elsewhere());
             }
             let (done, said, names) = init(&l, &h);
             assert!(!names, "{way}: {said:#?}");
