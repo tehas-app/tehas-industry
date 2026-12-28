@@ -47,7 +47,7 @@ fn keys(ids: [&str; 3]) -> Keys {
 
 fn road(pins: Vec<Pinned>, ids: [&str; 3]) -> HttpsRoad {
     HttpsRoad {
-        at: "10.20.30.40:8083".parse().unwrap(),
+        at: "192.0.2.40:8083".parse().unwrap(),
         pins,
         keys: keys(ids),
         compared: now(),
@@ -81,7 +81,7 @@ fn a_record_is_read_as_it_was_written() {
             "factory": "acme",
             "road": "https",
             "https": {
-                "at": "10.20.30.40:8083",
+                "at": "192.0.2.40:8083",
                 "name": "acme.incus",
                 "pins": [
                     {"pin": "a".repeat(64), "ends": ends},
@@ -164,7 +164,7 @@ fn a_damaged_record_does_not_read() {
         ),
         ("/road", json!("mcp"), Damaged("it names two roads")),
         ("/https", json!(null), Damaged("it does not read")),
-        ("/https/at", json!("10.20.30.40"), Damaged("the address")),
+        ("/https/at", json!("192.0.2.40"), Damaged("the address")),
         (
             "/https/at",
             json!("factory.example:8083"),
@@ -172,7 +172,7 @@ fn a_damaged_record_does_not_read() {
         ),
         ("/https/at", json!("0.0.0.0:8083"), Damaged("the address")),
         ("/https/at", json!("224.0.0.1:8083"), Damaged("the address")),
-        ("/https/at", json!("10.20.30.40:0"), Damaged("the address")),
+        ("/https/at", json!("192.0.2.40:0"), Damaged("the address")),
         (
             "/https/name",
             json!("other.incus"),
