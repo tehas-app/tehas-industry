@@ -1,6 +1,6 @@
 {
  "packages": {
-  "(root files)": 244,
+  "(root files)": 243,
   ".tehas": 119,
   "api": 74,
   "crates/decision": 2,
@@ -26,7 +26,7 @@
   "crates/workshop-sessions": 131,
   "crates/workshop-sync": 442,
   "crates/xtask": 175,
-  "deploy": 88,
+  "deploy": 87,
   "docs": 428,
   "docs/gateway-check": 1,
   "prototype": 45,
@@ -40,10 +40,10 @@
   "gh_call": 389,
   "gh_ident": 308,
   "graphql": 608,
-  "host": 820,
-  "name": 3890,
+  "host": 818,
+  "name": 3888,
   "path": 3,
   "token": 332,
-  "total": 5298
+  "total": 5296
  }
 }

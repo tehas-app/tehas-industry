@@ -1404,12 +1404,10 @@ generator's `NOT_PUBLIC` as building.
   pushed, whatever the tag, and the render fails the instance: neither
   line is written, and nothing falls back to the App key. A factory
   given the four lines is given no App key: `tehas setup` gets no
-  `--app-id` and no `--app-key-file`, no key file is pushed, and the
-  factory's
-  files carry none. Every push that writes the four lines, the push before
-  `tehas update` included, removes both files of an App key an earlier
-  setup can leave, the key it installed, `github-app.pem`, and the copy
-  it was given, `github-app.pem.setup`. If `tehas setup` does not take
+  `--app-id` and no `--app-key-file`, and no key file is pushed.
+  Every push that writes the four lines, the push before
+  `tehas update` included, removes `github-app.pem` and the copy that
+  setup was given, `github-app.pem.setup`. If `tehas setup` does not take
   the new files, the install puts the key, `github-app.pem`, back with
   the factory's other files, and the copy given to setup stays removed
   and is not put back; the push before the update keeps nothing aside,
