@@ -6,7 +6,7 @@ use super::*;
 use crate::commands::{CertPin, Place, PortWord};
 use crate::host::{Answer, Port};
 use crate::reads::ReadError;
-use crate::record::{Reader, Record};
+use crate::record::{Reader, Record, RecordError};
 use crate::writing::Writing;
 
 /// Runs a command at the factory by hand.
@@ -166,6 +166,11 @@ async fn a_yes_is_good_for_what_was_shown() {
         assert_eq!(bench.written(NAME), before);
         change(-1);
     }
+    // Beta says the very same of itself.
+    let args = ["read-cert", "show", "--json"].map(str::to_owned);
+    let same = factory_api::factory::Backend::run(&bench, NAME, &args).await;
+    let same = String::from_utf8(same.unwrap().stdout).unwrap();
+    bench.worlds[1].state().lies = vec![("read-cert show", Lie::Prints(same))];
     let other = bench.written("beta");
     let learned = host.learn(&bench.asked_of(1), &offer).await;
     assert_eq!(learned, only(&[], &[Fault::Changed]));
@@ -181,6 +186,40 @@ async fn a_yes_is_good_for_what_was_shown() {
     let learned = host.learn(&bench.asked(), &offer).await;
     assert_eq!(learned.did, [Did::PinLearned(offer.pin().clone())]);
     assert_eq!(bench.pins()[0].ends(), nearer);
+}
+
+/// Two records came to have a pin or a key in common. Both stop, and a person's
+/// command for one of them puts it right for both.
+#[tokio::test]
+async fn a_person_mends_what_two_records_have_in_common() {
+    let bench = Bench::of(&[(NAME, REPO), ("beta", "example/beta")]).await;
+    let (host, beta) = (bench.host(), bench.asked_of(1));
+    let good = String::from_utf8(bench.written("beta")).unwrap();
+    let ids = |n: usize| bench.worlds[n].state().keys[0].id.clone();
+    let pins = |n: usize| bench.worlds[n].state().certs[0].pin().as_str().to_owned();
+    for (theirs, ours, by_a_yes) in [(pins(1), pins(0), true), (ids(1), ids(0), false)] {
+        let mixed = good.replace(&theirs, &ours);
+        assert_ne!(mixed, good);
+        std::fs::write(bench.records().join("beta.json"), mixed).unwrap();
+        for asked in [bench.asked(), beta] {
+            let passed = host.pass(&asked).await;
+            let shared = Fault::Record(RecordError::Shared {
+                what: if by_a_yes { "a pin" } else { "a key" },
+                factory: asked.name.to_owned(),
+                other: if asked == beta { NAME } else { "beta" }.to_owned(),
+            });
+            assert_eq!(passed, only(&[], &[shared]));
+        }
+        let mended = if by_a_yes {
+            let offer = host.offer("beta").await.unwrap();
+            host.learn(&beta, &offer).await
+        } else {
+            host.renew_keys(&beta).await
+        };
+        assert_eq!(mended.faults, []);
+        assert_eq!(host.pass(&bench.asked()).await.faults, []);
+        assert_eq!(host.pass(&beta).await.faults, []);
+    }
 }
 
 /// What another writer changed while a person's command waited stands.
