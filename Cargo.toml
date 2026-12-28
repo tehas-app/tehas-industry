@@ -7,6 +7,7 @@ members = [
     "crates/bounded",
     "crates/decision",
     "crates/factory-api",
+    "crates/factory-read",
     "crates/files",
     "crates/fleet",
     "crates/gate-client",

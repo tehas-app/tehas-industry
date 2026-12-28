@@ -1,0 +1,115 @@
+{
+  "candidate": "A candidate, made by industry from the specification and held to the schemas of that commit. The factory has no sample of its own yet; its own takes this one's place.",
+  "factoryCommit": "1f7247fd1d5ec0b2885b8eca3796a2c57f6a82a6",
+  "specification": "docs/specs/2026-12-24-read-interface.md",
+  "sentence": "The fields are those of the tool's answer today, with the same names and meanings.",
+  "answer": {
+    "api": 1,
+    "decisions": [
+      {
+        "decision": "drop",
+        "issue": 110,
+        "reason": "pull request #9 moved since the request",
+        "time": "2026-10-20T10:10:00Z"
+      },
+      {
+        "decision": "start",
+        "issue": 111,
+        "reason": "retry ticked by alice",
+        "time": "2026-10-20T10:11:00Z"
+      },
+      {
+        "decision": "start",
+        "issue": 112,
+        "reason": "labelled by alice",
+        "time": "2026-10-20T10:12:00Z"
+      },
+      {
+        "decision": "skip",
+        "issue": 113,
+        "reason": "its question is not among the last 100 comments; tehas:question is set and no comment carries the question, so the issue waits until its open points are answered or the label is taken off",
+        "time": "2026-10-20T10:13:00Z"
+      },
+      {
+        "decision": "wait",
+        "issue": 114,
+        "reason": "tehas:blocked holds it: #113 is open",
+        "time": "2026-10-20T10:14:00Z"
+      },
+      {
+        "decision": "skip",
+        "issue": 115,
+        "reason": "tehas:ready was applied by 'mallory', not an allowed account",
+        "time": "2026-10-20T10:15:00Z"
+      },
+      {
+        "decision": "hold",
+        "issue": 116,
+        "reason": "its last cycle parked and the body has not changed since",
+        "time": "2026-10-20T10:16:00Z"
+      },
+      {
+        "decision": "finish",
+        "issue": 117,
+        "reason": "asked by alice",
+        "time": "2026-10-20T10:17:00Z"
+      }
+    ],
+    "whole": false
+  },
+  "mcp": {
+    "api": 1,
+    "decisions": [
+      {
+        "decision": "drop",
+        "issue": 110,
+        "reason": "pull request #9 moved since the request",
+        "time": "2026-10-20T10:10:00Z"
+      },
+      {
+        "decision": "start",
+        "issue": 111,
+        "reason": "retry ticked by alice",
+        "time": "2026-10-20T10:11:00Z"
+      },
+      {
+        "decision": "start",
+        "issue": 112,
+        "reason": "labelled by alice",
+        "time": "2026-10-20T10:12:00Z"
+      },
+      {
+        "decision": "skip",
+        "issue": 113,
+        "reason": "its question is not among the last 100 comments; tehas:question is set and no comment carries the question, so the issue waits until its open points are answered or the label is taken off",
+        "time": "2026-10-20T10:13:00Z"
+      },
+      {
+        "decision": "wait",
+        "issue": 114,
+        "reason": "tehas:blocked holds it: #113 is open",
+        "time": "2026-10-20T10:14:00Z"
+      },
+      {
+        "decision": "skip",
+        "issue": 115,
+        "reason": "tehas:ready was applied by 'mallory', not an allowed account",
+        "time": "2026-10-20T10:15:00Z"
+      },
+      {
+        "decision": "hold",
+        "issue": 116,
+        "reason": "its last cycle parked and the body has not changed since",
+        "time": "2026-10-20T10:16:00Z"
+      },
+      {
+        "decision": "finish",
+        "issue": 117,
+        "reason": "asked by alice",
+        "time": "2026-10-20T10:17:00Z"
+      }
+    ],
+    "whole": false
+  },
+  "mcpFrom": "console/mcp/tests/fixtures/golden/decisions.json of the same commit, cut to its first six, with a hold and a finish"
+}

@@ -1,0 +1,113 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/tehas-app/tehas-factory/api/read-cert-show.schema.json",
+  "title": "tehas read-cert show --json",
+  "description": "What tehas read-cert show --json prints, version 1: the certificates and the time of the factory. Part of the feature read-interface, still being built: the name is planned and promises nothing yet. The object is closed, so a field tehas adds must be added here too; a program that reads it still accepts fields it does not know. The command that prints it brings the samples and their test.",
+  "type": "object",
+  "required": [
+    "api",
+    "now",
+    "state"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "api": {
+      "const": 1
+    },
+    "now": {
+      "description": "The factory's time. UTC, in whole seconds.",
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"
+    },
+    "state": {
+      "description": "Whether the time that the server wrote last lets it open its port, judged at this call by the rule of its start. It does not say that the server runs. A reader takes a word it does not know as one that keeps the port shut.",
+      "type": "object",
+      "required": [
+        "word"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "word": {
+          "description": "good; new, nothing was written yet and there is no key and no certificate; old, the written time is more than an hour ago; ahead, it is more than five minutes in the future; missing, there are keys or a certificate and no written time, or it cannot be read; clock, the system does not say that its clock is synchronised, so nothing was compared. After old, ahead and missing the port stays shut until tehas read confirm; after clock until the clock is right.",
+          "enum": [
+            "good",
+            "new",
+            "old",
+            "ahead",
+            "missing",
+            "clock"
+          ]
+        },
+        "written": {
+          "description": "The time that was written last: the server ran until then. Left out when there is none or it cannot be read. UTC, in whole seconds.",
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"
+        }
+      }
+    },
+    "current": {
+      "description": "The certificate that is served. Left out when there is none. A file that is there and cannot be read ends the command with 1 and is never left out.",
+      "type": "object",
+      "required": [
+        "pin",
+        "made",
+        "ends",
+        "certificate"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "pin": {
+          "description": "The SHA-256 of the public key, in lower-case hexadecimal.",
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "made": {
+          "description": "When it was made. UTC, in whole seconds.",
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"
+        },
+        "ends": {
+          "description": "When it ends. UTC, in whole seconds.",
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"
+        },
+        "certificate": {
+          "description": "The public certificate as PEM text. The private key is never shown.",
+          "type": "string"
+        }
+      }
+    },
+    "next": {
+      "description": "The certificate that waits for the switch. Left out when there is none.",
+      "type": "object",
+      "required": [
+        "pin",
+        "made",
+        "ends",
+        "certificate"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "pin": {
+          "description": "The SHA-256 of the public key, in lower-case hexadecimal.",
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "made": {
+          "description": "When it was made. UTC, in whole seconds.",
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"
+        },
+        "ends": {
+          "description": "When it ends. UTC, in whole seconds.",
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"
+        },
+        "certificate": {
+          "description": "The public certificate as PEM text. The private key is never shown.",
+          "type": "string"
+        }
+      }
+    }
+  }
+}
