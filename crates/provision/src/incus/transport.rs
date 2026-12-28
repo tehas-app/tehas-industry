@@ -154,13 +154,13 @@ impl<F: Fn() -> Option<Duration>> Transport for Ending<F> {
 }
 
 #[cfg(feature = "fakes")]
-pub use replay::{NoneRuns, Replay, Sample};
+pub use replay::{NoneRuns, OnClients, Replay, Sample};
 
 #[cfg(feature = "fakes")]
 mod replay {
     use std::collections::{BTreeMap, VecDeque};
     use std::io;
-    use std::sync::Mutex;
+    use std::sync::{Arc, Mutex};
 
     use serde::{Deserialize, Serialize};
 
@@ -221,6 +221,42 @@ mod replay {
                     return Err(io::Error::other(format!("not asked: {asked}")));
                 }
             };
+            Ok(Output {
+                status: Some(status),
+                stdout: stdout.into(),
+                stderr: stderr.to_owned(),
+                stderr_bytes: stderr.len(),
+            })
+        }
+    }
+
+    /// An Incus whose client has a project selected that no line names, and in it
+    /// the machine `name` runs. In a project that a line does name no machine is
+    /// there, and a command in one ends with `exit`. It keeps the lines it gets,
+    /// and each clone has the same ones.
+    #[derive(Clone, Debug)]
+    pub struct OnClients {
+        pub name: &'static str,
+        pub exit: i32,
+        pub asked: Arc<Mutex<Vec<Vec<String>>>>,
+    }
+
+    impl Transport for OnClients {
+        fn call(&self, line: &Line, _: Option<&[u8]>, _: How) -> io::Result<Output> {
+            let argv = line.argv();
+            let names = |a: &String| a.starts_with("--project=") || a.contains("?project=");
+            let named = argv.iter().any(names);
+            let is = |verb: &str| argv.iter().any(|a| a == verb);
+            let gone = "Error: Instance not found";
+            let (status, stdout, stderr) = match named {
+                true if is("list") => (0, String::new(), ""),
+                true if is("query") => (1, String::new(), gone),
+                true => (self.exit, String::new(), gone),
+                false if is("list") => (0, format!("{}\n", self.name), ""),
+                false => (0, String::new(), ""),
+            };
+            let mut asked = self.asked.lock().unwrap_or_else(|e| e.into_inner());
+            asked.push(argv);
             Ok(Output {
                 status: Some(status),
                 stdout: stdout.into(),

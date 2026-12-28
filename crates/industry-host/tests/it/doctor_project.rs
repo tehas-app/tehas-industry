@@ -2,14 +2,15 @@
 //! Incus project and root's client has selected another: the commands that make
 //! the workshop name no project, so it runs in the client's.
 
-use std::cell::RefCell;
+use std::sync::Arc;
 
 use industry_host::upgrade::run;
 use industry_host::{HostRunner, doctor};
 use provision::create::{OnProject, Runner};
 use provision::layout::Layout;
 use provision::{
-    Ended, FakeMachines, GuestCommand, GuestPath, Output, Presence, Ran, Service, Target, Who,
+    Ended, FakeMachines, GuestCommand, GuestPath, IncusMachines, OnClients, Output, Presence, Ran,
+    Service, Target, Who,
 };
 
 use crate::common::Host;
@@ -220,25 +221,20 @@ fn a_question_that_fails_is_not_read_as_a_container_that_is_gone() {
     }
 }
 
-const GONE: &str = "Error: Instance not found";
-
-/// The host, with the real adapter over a small Incus: the workshop is in the
-/// project of a client that no line names, and in no other. A command in a
-/// container that is not there ends with `exit`.
+/// The host, with the real adapter over [`OnClients`] for its machines.
 struct Lines<'a> {
     h: &'a Host,
     project: Option<String>,
-    exit: i32,
-    asked: &'a RefCell<Vec<String>>,
+    incus: OnClients,
 }
 
 impl Runner for Lines<'_> {
     fn machine_host(&self) -> impl provision::MachineHost + '_ {
-        provision::over_runner(self)
+        self.h.machine_host()
     }
 
     fn machines(&self) -> impl provision::Machines + '_ {
-        provision::over_runner(self)
+        IncusMachines::new(self.incus.clone()).with_project(self.project.clone())
     }
 
     fn project(&self) -> Option<&str> {
@@ -246,29 +242,11 @@ impl Runner for Lines<'_> {
     }
 
     fn ask(&self, program: &str, args: &[String]) -> std::io::Result<Output> {
-        if program != "incus" {
-            return self.h.ask(program, args);
-        }
-        let line = args.join(" ");
-        let elsewhere = line.contains("project=");
-        let (status, stdout, stderr) = match line.contains(" list ") || line.starts_with("list ") {
-            true if elsewhere => (0, "", ""),
-            true => (0, "workshop\n", ""),
-            false if line.starts_with("query") && elsewhere => (1, "", GONE),
-            false if elsewhere => (self.exit, "", GONE),
-            false => (0, "", ""),
-        };
-        self.asked.borrow_mut().push(line);
-        Ok(Output {
-            status: Some(status),
-            stdout: stdout.into(),
-            stderr: stderr.to_owned(),
-            stderr_bytes: stderr.len(),
-        })
+        self.h.ask(program, args)
     }
 
     fn run(&self, program: &str, args: &[String]) -> std::io::Result<Output> {
-        self.ask(program, args)
+        self.h.run(program, args)
     }
 }
 
@@ -276,8 +254,11 @@ impl HostRunner for Lines<'_> {
     /// On the project that the program's own runner gives.
     fn on_clients_project(&self) -> impl Runner + '_ {
         let own = OnProject::new(self.project.clone());
-        let project = own.on_clients_project().project().map(str::to_owned);
-        Lines { project, ..*self }
+        Lines {
+            h: self.h,
+            project: own.on_clients_project().project().map(str::to_owned),
+            incus: self.incus.clone(),
+        }
     }
 
     fn host(&self) -> impl provision::MachineHost + provision::BridgeProbe + '_ {
@@ -293,25 +274,25 @@ fn incus_is_asked_for_the_workshop_with_the_project_and_then_with_none() {
     for exit in [1, 255] {
         let (_r, l, h) = world(At::Gone, Some("lab"), None);
         with_names(&l);
-        let asked = RefCell::default();
         let on = Lines {
             h: &h,
             project: Some("lab".to_owned()),
-            exit,
-            asked: &asked,
+            incus: OnClients {
+                name: Service::Workshop.name(),
+                exit,
+                asked: Arc::default(),
+            },
         };
         let (said, last) = told(&on, &l, "doctor");
-        assert_eq!(
-            (said, last.as_str()),
-            (vec![format!("{NOT_KNOWN}{THERE}")], BUT)
-        );
-        let asked = asked.borrow();
+        let line = format!("{NOT_KNOWN}{THERE}");
+        assert_eq!((said, last.as_str()), (vec![line], BUT));
+        let asked = on.incus.asked.lock().unwrap();
+        let of = |a: &Vec<String>| a[1..].join(" ");
+        let asked: Vec<String> = asked.iter().map(of).collect();
         let list = "list --format csv -c n ^workshop$";
         let first = format!("--project=lab {list}");
-        let at = asked
-            .windows(2)
-            .any(|two| two[0] == first && two[1] == list);
-        assert!(at, "{asked:#?}");
+        let then = |two: &[String]| two[0] == first && two[1] == list;
+        assert!(asked.windows(2).any(then), "{asked:#?}");
         let none: Vec<_> = asked.iter().filter(|a| !a.contains("project=")).collect();
         assert_eq!(none, [list], "nothing else goes to the client's project");
     }
