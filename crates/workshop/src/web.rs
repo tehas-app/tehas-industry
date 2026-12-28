@@ -275,21 +275,6 @@ impl ViewListAnnexes {
             Some(annex_view::Pins::of(repo.to_path_buf()).with_between(between)),
         )
     }
-
-    /// The annex of [`settings::view::annex::NAME`] alone at `origin`, as
-    /// a registry holding only its `[annex.<name>] url` gives: for the
-    /// oracle's fixture, which stands the annex in with no settings
-    /// repository.
-    pub fn one_at(origin: String) -> ViewListAnnexes {
-        ViewListAnnexes(
-            vec![view_lists::Annex {
-                name: settings::view::annex::NAME.to_owned(),
-                origin: Some(origin),
-            }],
-            BTreeSet::new(),
-            None,
-        )
-    }
 }
 
 /// The allowance `industry status --json` gives `factory`, when it has one.

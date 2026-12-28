@@ -84,19 +84,13 @@
 
 use std::process::ExitCode;
 
-/// The oracle's built-pages fixture: the workshop's own router served in
-/// process and seeded with the sample world, for `oracle-fixture` (#2095).
-/// A binary-only module: it is a developer step, not part of xtask's
-/// library surface.
-mod oracle;
-
 /// The released programs a host upgrades from, on settings and state this
-/// tree reads too: a gate step of `scripts/verify.sh`, binary-only like the
-/// oracle's fixture.
+/// tree reads too: a gate step of `scripts/verify.sh`. A binary-only module:
+/// it is a developer step, not part of xtask's library surface.
 mod hop;
 
 /// The served APIs' records: `api-versions` and its check, binary-only
-/// like the two above, so the records add nothing to xtask's library.
+/// like the one above, so the records add nothing to xtask's library.
 mod api_versions;
 
 /// The check of the pins before a tag, binary-only like the ones above.
@@ -128,8 +122,7 @@ const USAGE: &str = "usage: cargo xtask tehas pull <tag> [--key <file>]
        cargo xtask pins [<checkout>]
        cargo xtask pairs check
        cargo xtask quick [base]
-       cargo xtask changed <base>
-       cargo xtask oracle-fixture <scratch-dir>";
+       cargo xtask changed <base>";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -164,7 +157,6 @@ fn main() -> ExitCode {
         ["quick"] => quick("origin/main"),
         ["quick", base] => quick(base),
         ["changed", base] => changed(base),
-        ["oracle-fixture", dir] => oracle(dir),
         _ => {
             eprintln!("{USAGE}");
             return ExitCode::from(2);
@@ -472,13 +464,6 @@ fn api_versions_check() -> Result<(), String> {
     } else {
         Err(problems.join("\n"))
     }
-}
-
-/// `oracle-fixture <scratch-dir>`: the oracle's built-pages fixture, the
-/// workshop's own router served in process and seeded with the sample
-/// world. It answers until the kit ends it.
-fn oracle(dir: &str) -> Result<(), String> {
-    oracle::run(std::path::Path::new(dir))
 }
 
 /// The paths changed since the merge base with `base`, untracked files
