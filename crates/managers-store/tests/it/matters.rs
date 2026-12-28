@@ -7,8 +7,8 @@ use managers_store::{Error, Opened, Store};
 use rusqlite::Connection;
 
 use crate::support::{
-    File, at, in_order, lets, login, on_order, on_ticket, press, proposal, proposed, read, rights,
-    ticket, why, wish,
+    File, at, in_order, lets, login, on_order, on_ticket, press, proposal, proposed, read,
+    read_record, rights, ticket, why, wish,
 };
 use managers::{MatterNo, QuestionNo, RecordNo, Subject};
 
@@ -339,7 +339,8 @@ fn what_ended_may_be_opened_again() {
     let yes = press(&mut s, q, 1, 1).unwrap();
     let alice = By::Person(login("alice"));
     let now = Now::Read(on_ticket(1, "Words."));
-    s.undo(yes, (&alice, &rights()), &now, &why(), at(32))
+    let read = read_record(&s, yes, "alice");
+    s.undo(yes, (&alice, &rights()), read, &now, &why(), at(32))
         .unwrap();
     proposed(&mut s, 1);
 }

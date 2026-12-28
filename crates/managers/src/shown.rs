@@ -128,9 +128,10 @@ pub fn may_read(asking: &Asking<'_>, reads: &BTreeMap<FactoryName, Reads>) -> bo
     factories(asking).is_ok_and(|all| all.iter().all(yes))
 }
 
-/// That one person may read one question. Only [`readable`] makes one, and a
-/// press takes it, so nobody decides a question that they may not read. It
-/// counts for one press, on what the caller read right before it:
+/// That one person may read one question, or one record. Only [`readable`]
+/// and [`readable_record`] make one. A press and an undoing take it, so nobody
+/// decides or undoes what they may not read. It counts for one of them, on
+/// what the caller read right before it:
 ///
 /// ```
 /// fn copied<T: Clone>() {}
@@ -143,13 +144,23 @@ pub fn may_read(asking: &Asking<'_>, reads: &BTreeMap<FactoryName, Reads>) -> bo
 /// ```
 #[derive(Debug)]
 pub struct Readable {
-    question: QuestionNo,
+    what: Thing,
     who: Login,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Thing {
+    Question(QuestionNo),
+    Record(RecordNo),
 }
 
 impl Readable {
     pub fn is_of(&self, question: QuestionNo, who: &Login) -> bool {
-        self.question == question && self.who == *who
+        self.what == Thing::Question(question) && self.who == *who
+    }
+
+    pub fn is_of_record(&self, record: RecordNo, who: &Login) -> bool {
+        self.what == Thing::Record(record) && self.who == *who
     }
 }
 
@@ -161,9 +172,41 @@ pub fn readable(
     who: &Login,
 ) -> Option<Readable> {
     may_read(asking, reads).then(|| Readable {
-        question: asking.question.no,
+        what: Thing::Question(asking.question.no),
         who: who.clone(),
     })
+}
+
+/// The factories that a record names, as [`factories`] gives those of a
+/// question about it. `record` is [`Also::Record`] or [`Also::RecordOn`].
+pub fn record_factories(record: Also<'_>) -> Result<BTreeSet<FactoryName>, Unread> {
+    let all = of_record(told(record)?.no, record)?;
+    if all.is_empty() {
+        return Err(Unread);
+    }
+    Ok(all)
+}
+
+/// What lets `who`, who `reads` the factories so, undo the record: only one
+/// who may read them all.
+pub fn readable_record(
+    record: Also<'_>,
+    reads: &BTreeMap<FactoryName, Reads>,
+    who: &Login,
+) -> Option<Readable> {
+    let all = record_factories(record).ok()?;
+    let yes = all.iter().all(|f| reads.get(f) == Some(&Reads::Yes));
+    yes.then_some(Readable {
+        what: Thing::Record(told(record).ok()?.no),
+        who: who.clone(),
+    })
+}
+
+fn told(also: Also<'_>) -> Result<&Record, Unread> {
+    match also {
+        Also::Record(r) | Also::RecordOn(r, _) => Ok(r),
+        Also::Request(_) | Also::Named(_) => Err(Unread),
+    }
 }
 
 /// The factories that a question and what it is about name. The caller reads

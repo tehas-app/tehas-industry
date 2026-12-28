@@ -4,7 +4,7 @@ use managers::{About, Did, Press, Question, Refusal, Subject};
 use managers_store::{Asked, Error, Store};
 
 use crate::support::{
-    File, at, login, on_ticket, overdue, press, proposed, read, rights, ticket, why,
+    File, at, login, on_ticket, overdue, press, proposed, read, read_record, rights, ticket, why,
 };
 use managers::{By, Now, RecordNo};
 
@@ -77,7 +77,8 @@ fn a_dispute_needs_a_record_that_stands() {
     assert!(matches!(s.ask(ask(about(1)), at(1)), Ok(Asked::New(_))));
     let undone = (&By::Person(login("alice")), &rights());
     let now = Now::Read(on_ticket(1, "Words."));
-    s.undo(r, undone, &now, &why(), at(30)).unwrap();
+    let read = read_record(&s, r, "alice");
+    s.undo(r, undone, read, &now, &why(), at(30)).unwrap();
     // Another ticket's cycle comes too late.
     let late = About::Refused {
         by: ticket("web", 2),

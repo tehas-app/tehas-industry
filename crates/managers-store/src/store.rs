@@ -435,16 +435,26 @@ impl Store {
     /// Undoes a decision, once. The way is kept with the record, so that the
     /// act can be tried again without asking again. When it is the reversal
     /// that steps an action back, that is written with it.
+    ///
+    /// `read` is what [`managers::readable_record`] said of this record for
+    /// the person who undoes it. Without it the record is one that is not
+    /// there, before all else. A manager needs none: it undoes only its own.
     pub fn undo(
         &mut self,
         r: RecordNo,
         by: (&By, &Rights),
+        read: Option<Readable>,
         now: &Now,
         why: &Reason,
         at: At,
     ) -> Result<(RecordNo, UndoWay), Error> {
         let tx = self.write()?;
         let (who, rights) = by;
+        if let By::Person(login) = who
+            && !read.is_some_and(|x| x.is_of_record(r, login))
+        {
+            return Err(Error::Unknown("record"));
+        }
         let first = record(&tx, r)?.ok_or(Error::Unknown("record"))?;
         let way = undo(who, rights, &first, &records_after(&tx, r)?, now)?;
         let grounds = match who {

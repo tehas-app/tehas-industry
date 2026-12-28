@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use managers::{
     About, Action, Also, Asking, Audience, By, Did, Manager, Matter, MatterNo, Question,
     QuestionNo, Reads, Record, RecordNo, Rights, Shown, Subject, Unread, factories, may_read,
-    readable, shown,
+    readable, readable_record, shown,
 };
 use messages::{DoneWhen, FactoryName, Id, Login, Request, TicketRef};
 use tehas_ports::{At, KeyText, TicketKey};
@@ -476,6 +476,29 @@ fn what_lets_a_person_press_is_of_one_question_and_one_person() {
     let read = of(Reads::Yes).unwrap();
     assert!(read.is_of(number(1), &alice));
     assert!(!read.is_of(number(2), &alice) && !read.is_of(number(1), &bob));
+}
+
+/// An undoing needs the same right, for this record.
+#[test]
+fn what_lets_a_person_undo_is_of_one_record() {
+    let r = told(on_ticket("A title", "Words."));
+    let (alice, bob) = (login("alice"), login("bob"));
+    let of = |port| {
+        let of = reads(&[("web", Reads::Yes), ("port", port)]);
+        readable_record(Also::Record(&r), &of, &alice)
+    };
+    assert!(of(Reads::No).is_none() && of(Reads::Unread).is_none());
+    let read = of(Reads::Yes).unwrap();
+    assert!(read.is_of_record(r.no, &alice) && !read.is_of_record(r.no, &bob));
+    assert!(!read.is_of_record(RecordNo::new(77).unwrap(), &alice));
+    // The question of the same number is another thing.
+    assert!(!read.is_of(number(r.no.get()), &alice));
+    // What names no record, or a plan without its factories, lets nobody.
+    let (set, plan) = (names(&["web"]), told(on_plan()));
+    let web = reads(&[("web", Reads::Yes), ("port", Reads::Yes)]);
+    for also in [Also::Named(&set), Also::Record(&plan)] {
+        assert!(readable_record(also, &web, &alice).is_none());
+    }
 }
 
 /// Its subject can name a factory that nothing else does.

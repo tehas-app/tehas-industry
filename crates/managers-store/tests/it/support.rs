@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use managers::{
     About, Action, Also, Asking, Audience, Charter, Manager, MatterNo, MatterState, Now, Press,
     Question, QuestionNo, RawManagers, RawSeat, Readable, Reads, Reason, RecordNo, Rights, Subject,
-    charter, factories, readable, ticket_sums,
+    charter, factories, readable, readable_record, record_factories, ticket_sums,
 };
 use managers_store::{Error, NewMatter, NewQuestion, Opened, Proposal, Store};
 use messages::{FactoryName, Id, Login, TicketRef};
@@ -60,6 +60,11 @@ pub fn on_order() -> Subject {
 
 /// A charter with both managers, and these lines for the factory `web`.
 pub fn lets(lines: &[(&str, &str)]) -> Charter {
+    lets_both(&[], lines)
+}
+
+/// The same, with lines for the program manager too.
+pub fn lets_both(program: &[(&str, &str)], lines: &[(&str, &str)]) -> Charter {
     let seat = |lines: &[(&str, &str)]| RawSeat {
         pool: "managers".into(),
         model: "coder".into(),
@@ -71,7 +76,7 @@ pub fn lets(lines: &[(&str, &str)]) -> Charter {
     };
     let raw = RawManagers {
         people: vec!["alice".into()],
-        program: Some(seat(&[])),
+        program: Some(seat(program)),
         projects: [(FactoryName::new("web"), seat(lines))].into(),
     };
     charter(&raw).unwrap()
@@ -202,6 +207,15 @@ pub fn read(s: &Store, q: QuestionNo, who: &str) -> Option<Readable> {
     let all = factories(&asking).unwrap();
     let all = all.into_iter().map(|f| (f, Reads::Yes)).collect();
     readable(&asking, &all, &login(who))
+}
+
+/// What lets `who` undo `r`: they may read every factory that it names.
+pub fn read_record(s: &Store, r: RecordNo, who: &str) -> Option<Readable> {
+    let record = s.record(r).unwrap()?;
+    let record = Also::Record(&record);
+    let all = record_factories(record).unwrap();
+    let all = all.into_iter().map(|f| (f, Reads::Yes)).collect();
+    readable_record(record, &all, &login(who))
 }
 
 /// Alice's press on `choice`, with the ticket `n` as it was.

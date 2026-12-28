@@ -6,8 +6,8 @@ use rusqlite::Connection;
 use tehas_ports::Sha256;
 
 use crate::support::{
-    File, at, decided, in_order, lets, login, on_order, on_ticket, press, proposed, rights, web,
-    why, wish,
+    File, at, decided, in_order, lets, login, on_order, on_ticket, press, proposed, read_record,
+    rights, web, why, wish,
 };
 
 #[test]
@@ -71,7 +71,8 @@ fn a_record_is_never_changed_or_deleted() {
     let (_, q) = proposed(&mut s, 1);
     let yes = press(&mut s, q, 1, 1).unwrap();
     let alice = By::Person(login("alice"));
-    s.undo(yes, (&alice, &rights()), &Now::Gone, &why(), at(30))
+    let read = read_record(&s, yes, "alice");
+    s.undo(yes, (&alice, &rights()), read, &Now::Gone, &why(), at(30))
         .unwrap();
     let before = s.records().unwrap();
     let db = Connection::open(file.path()).unwrap();
