@@ -8,8 +8,8 @@ use provision::create::{OnProject, Runner};
 use provision::layout::Layout;
 use provision::{Incus, MachineState, Target};
 use service_containers::{
-    ReadListBut as But, first_records, is_https, leave_reads, moved_back, reads_gone,
-    write_read_list,
+    ReadAsk, ReadCommands, ReadListBut as But, ReadWaits, first_records, is_https, leave_reads,
+    moved_back, reads_gone, reads_pass, write_read_list,
 };
 
 use super::cli::{say, want_project};
@@ -148,6 +148,127 @@ fn alone<T: Send, W: Future<Output = Result<T, String>>>(
     })
 }
 
+/// What `industry read` is asked to do, but for `leave`.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Order {
+    /// Lead a factory's reads to HTTPS. The pin is of the certificate that a
+    /// person said yes to before.
+    On(String, Option<String>),
+    First(String),
+    Learn(String, Option<String>),
+    Keys(String),
+    Confirm,
+    /// What the timer runs.
+    Pass,
+}
+
+impl Order {
+    /// The order in `rest`, after `read`. None is no order of this command.
+    pub fn parse(rest: &[String]) -> Option<Order> {
+        let words: Vec<&str> = rest.iter().map(String::as_str).collect();
+        let own = |name: &str| settings::is_name(name).then(|| name.to_owned());
+        let pin = |pin: &str| {
+            let pin = factory_read::CertPin::new(pin)?;
+            Some(Some(pin.as_str().to_owned()))
+        };
+        Some(match words.as_slice() {
+            ["on", name] => Order::On(own(name)?, None),
+            ["on", name, "--yes", yes] => Order::On(own(name)?, pin(yes)?),
+            ["first", name] => Order::First(own(name)?),
+            ["learn", name] => Order::Learn(own(name)?, None),
+            ["learn", name, "--yes", yes] => Order::Learn(own(name)?, pin(yes)?),
+            ["keys", name] => Order::Keys(own(name)?),
+            ["confirm"] => Order::Confirm,
+            ["pass"] => Order::Pass,
+            _ => return None,
+        })
+    }
+}
+
+/// Why an order did not go through.
+pub enum Stop {
+    /// The settings do not load, or init has not run.
+    Settings(String),
+    Failed(String),
+}
+
+/// Runs `order` as root on a host that init set up.
+pub fn run(l: &Layout, order: &Order) -> Result<(), Stop> {
+    let loaded = super::cli::host_settings(l).map_err(Stop::Settings)?;
+    let loaded = loaded.ok_or_else(|| Stop::Settings("init has not run on this host".into()))?;
+    let s = &loaded.settings;
+    let settings::Backend::Incus { user, .. } = &s.backend;
+    let project = want_project(None, Some(s));
+    let backend = Incus {
+        user: user.clone(),
+        project: project.clone(),
+    };
+    let mark = factory_read::Mark::of_this_host();
+    if *order == Order::Pass {
+        let mark = mark.ok_or_else(|| Stop::Failed("this host has no /etc/machine-id".into()))?;
+        let on = OnProject::new(project);
+        let done = reads_pass(l, &on.machines(), &backend, &mark, s.factories.values());
+        done.said
+            .iter()
+            .chain(&done.wrong)
+            .for_each(|line| say(line));
+        say(&format!(
+            "{} factories are read over HTTPS and were found good",
+            done.good
+        ));
+        return match done.wrong.is_empty() {
+            true => Ok(()),
+            false => Err(Stop::Failed(
+                "a factory's reads are not as they should be".into(),
+            )),
+        };
+    }
+    alone(|| async {
+        let on = OnProject::new(project);
+        let commands = ReadCommands {
+            r: &on,
+            machines: &on.machines(),
+            backend: &backend,
+            l,
+            s,
+            mark: mark.as_ref(),
+            waits: ReadWaits::USUAL,
+        };
+        // The answer is typed where the question is seen, or there is none.
+        let mut typed = typed;
+        let ask: ReadAsk<'_> = match is_terminal() {
+            true => Some(&mut typed),
+            false => None,
+        };
+        let mut say = |line: &str| say(line);
+        match order {
+            Order::On(name, yes) => commands.on(name, yes.as_deref(), ask, &mut say).await,
+            Order::First(name) => commands.first(name, ask, &mut say).await,
+            Order::Learn(name, yes) => commands.learn(name, yes.as_deref(), ask, &mut say).await,
+            Order::Keys(name) => commands.renew(name, &mut say).await,
+            Order::Confirm => commands.confirm(ask, &mut say).await,
+            Order::Pass => Ok(()),
+        }
+    })
+    .map_err(Stop::Failed)
+}
+
+fn is_terminal() -> bool {
+    use std::io::IsTerminal;
+    std::io::stdin().is_terminal() && std::io::stderr().is_terminal()
+}
+
+/// Puts `question` on the terminal, and whether the answer is yes.
+fn typed(question: &str) -> bool {
+    use nix::sys::termios::{FlushArg, tcflush};
+    // What was typed before the question answers none.
+    let empty = tcflush(std::io::stdin(), FlushArg::TCIFLUSH);
+    eprint!("industry: {} Type yes: ", provision::entry(question));
+    let mut answer = String::new();
+    let read = std::io::stdin().read_line(&mut answer);
+    empty.is_ok() && read.is_ok() && answer.trim_end_matches(['\r', '\n']) == "yes"
+}
+
 /// `industry read leave`: takes the read interface out of this host. An upgrade
 /// to a release without it runs this first, from the program that is in place.
 pub fn leave(l: &Layout) -> Result<(), String> {
@@ -228,6 +349,48 @@ mod tests {
         };
         let held = Writing::take_now(&l.read_records(), NAME).unwrap();
         Record::https(NAME, road).write(&held, now).unwrap();
+    }
+
+    #[test]
+    fn an_order_names_its_factory_and_a_whole_pin() {
+        let parse = |line: &str| {
+            let words: Vec<String> = line.split(' ').map(str::to_owned).collect();
+            Order::parse(&words)
+        };
+        let (name, pin) = (|| NAME.to_owned(), "0a".repeat(32));
+        for (line, order) in [
+            ("on acme-web".to_owned(), Order::On(name(), None)),
+            (
+                format!("on acme-web --yes {pin}"),
+                Order::On(name(), Some(pin.clone())),
+            ),
+            (
+                format!("learn acme-web --yes {pin}"),
+                Order::Learn(name(), Some(pin.clone())),
+            ),
+            ("learn acme-web".to_owned(), Order::Learn(name(), None)),
+            ("keys acme-web".to_owned(), Order::Keys(name())),
+            ("first acme-web".to_owned(), Order::First(name())),
+            ("confirm".to_owned(), Order::Confirm),
+            ("pass".to_owned(), Order::Pass),
+        ] {
+            assert_eq!(parse(&line), Some(order), "{line}");
+        }
+        for line in [
+            "on",
+            "on ../x",
+            "on acme-web --yes",
+            "on acme-web --yes yes",
+            // Neither takes an answer from before.
+            "first acme-web --yes",
+            &format!("first acme-web --yes {pin}"),
+            &format!("confirm --yes {pin}"),
+            "confirm acme-web",
+            "keys acme-web --yes",
+            "off acme-web",
+        ] {
+            assert_eq!(parse(line), None, "{line}");
+        }
     }
 
     /// The first record is there before the work begins, and a second create
