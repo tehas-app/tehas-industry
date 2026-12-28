@@ -38,7 +38,7 @@ fn to_https(l: &Layout, name: &str, n: u8) {
         certificate: "made up".to_owned(),
     };
     let road = HttpsRoad {
-        at: "10.88.0.1:8483".parse().unwrap(),
+        at: "192.0.2.1:8483".parse().unwrap(),
         pin: Some(Pinned::take(&cert, now()).unwrap()),
         waiting: None,
         keys: Keys {
@@ -62,7 +62,7 @@ fn machine(m: &FakeMachines, name: &str, nic: Option<Nic>) {
 }
 
 fn pin_at(last: u8) -> Option<Nic> {
-    Some(pinned(Ipv4Addr::new(10, 88, 0, last)))
+    Some(pinned(Ipv4Addr::new(192, 0, 2, last)))
 }
 
 fn list(l: &Layout) -> String {
@@ -133,7 +133,7 @@ fn what_was_lost_is_not_made_anew() {
 fn a_line_of_the_list_is_a_trace_too() {
     let (_dir, l) = host();
     fs::create_dir_all(l.read_records()).unwrap();
-    fs::write(l.read_factories(), "acme.incus 10.88.0.21:8083\n").unwrap();
+    fs::write(l.read_factories(), "acme.incus 192.0.2.21:8083\n").unwrap();
     assert_eq!(first(&l, &["acme"]).len(), 1);
     assert_eq!(road(&l, "acme"), Err(RecordError::Missing));
 }
@@ -182,9 +182,9 @@ fn the_list_has_the_factories_of_https_at_their_pinned_addresses() {
     to_https(&l, "beta", 2);
     let write = |but| write_list(&l, &m, but, now()).unwrap();
     let (acme, beta, gamma) = (
-        "acme.incus 10.88.0.21:8083\n",
-        "beta.incus 10.88.0.22:8083\n",
-        "gamma.incus 10.88.0.23:8083\n",
+        "acme.incus 192.0.2.21:8083\n",
+        "beta.incus 192.0.2.22:8083\n",
+        "gamma.incus 192.0.2.23:8083\n",
     );
     assert_eq!(write(But::None), Vec::<String>::new());
     assert_eq!(list(&l), format!("{acme}{beta}"));
@@ -212,7 +212,7 @@ fn one_factory_whose_address_is_not_held_changes_no_other_line() {
     first(&l, &["acme", "beta"]);
     to_https(&l, "acme", 1);
     to_https(&l, "beta", 2);
-    let beta = "beta.incus 10.88.0.22:8083\n";
+    let beta = "beta.incus 192.0.2.22:8083\n";
     let open = Nic {
         ipv4_filtered: false,
         ..pin_at(21).unwrap()
@@ -229,8 +229,8 @@ fn one_factory_whose_address_is_not_held_changes_no_other_line() {
         assert!(said.len() == 1 && said[0].contains("acme"), "{said:?}");
         assert_eq!(list(&l), beta, "{nic:?}");
     }
-    let had = format!("acme.incus 10.88.0.21:8083\n{beta}");
-    for (before, after) in [(had.as_str(), had.as_str()), ("acme.incus 10.88", beta)] {
+    let had = format!("acme.incus 192.0.2.21:8083\n{beta}");
+    for (before, after) in [(had.as_str(), had.as_str()), ("acme.incus 192.0", beta)] {
         fs::write(l.read_factories(), before).unwrap();
         let m = FakeMachines::new();
         machine(&m, "acme", pin_at(29));

@@ -14,7 +14,7 @@ use super::pass::TIME;
 use super::{Asked, Did, Fault, Host, KeyPlace, Passed};
 use crate::commands::{Cert, CertPin, KeyId, KeyList, KeyName};
 use crate::pin::Pinned;
-use crate::record::{HttpsRoad, Keys, Reader, Record, Road, trusted_elsewhere};
+use crate::record::{HttpsRoad, Keys, Reader, Record, Road};
 use crate::writing::Writing;
 
 /// What a person is shown before a factory is read over HTTPS for the first
@@ -92,13 +92,7 @@ impl<B: Backend + Sync, P: KeyPlace + Sync> Host<'_, B, P> {
             return Err(Fault::Changed);
         }
         let served = Pinned::take(&current, self.now()).map_err(Fault::CertNotTaken)?;
-        if let Some(other) = trusted_elsewhere(held.folder(), factory, served.pin())? {
-            return Err(Fault::OthersPin {
-                pin: current.pin,
-                factory: factory.to_owned(),
-                other,
-            });
-        }
+        self.is_nobodys(factory, served.pin())?;
         // The record names no key, so all of this host's are left over.
         let list = self.open_store(factory).await?;
         self.clear_all(factory, &list).await?;
