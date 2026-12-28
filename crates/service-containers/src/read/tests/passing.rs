@@ -453,6 +453,10 @@ async fn the_doctor_names_what_the_workshop_lacks() {
             .iter()
             .all(|l| l.ends_with("Next: sudo industry workshop create"))
     );
+    // Where each factory is read by MCP nothing lacks.
+    let mcp = Town::new();
+    mcp.machines.file(&on, &rules, b"  tcp dport 80 accept\n");
+    assert_eq!(told(&mcp).0, Vec::<String>::new());
     // Stopped, it is told by a line of its own elsewhere.
     town.machines.machine(&on, Presence::Stopped);
     assert_eq!(told(&town).0, Vec::<String>::new());

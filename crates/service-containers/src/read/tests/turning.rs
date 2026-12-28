@@ -248,6 +248,8 @@ async fn without_a_yes_to_the_pin_nothing_is_begun() {
     for (answers, yes, wrong) in [
         (None, None, "Run it at a terminal"),
         (None, Some("0a".repeat(32)), "without --yes"),
+        // At a terminal too: the pin that was given is of nothing yet.
+        (Some(&[][..]), Some("0a".repeat(32)), "without --yes"),
         (Some(&[false][..]), None, "the answer was not yes"),
     ] {
         let why = on(&town, answers, yes).unwrap_err();
@@ -297,6 +299,14 @@ async fn a_certificate_from_before_is_said_before_its_server_starts() {
         "{said:?}"
     );
     is_untouched(&town, ACME, "a no");
+
+    // A yes starts it, before any key.
+    let (done, _, asked) = town.turned_on(ACME);
+    assert_eq!((done, asked.len()), (Ok(()), 1));
+    town.is_settled(ACME, "a yes");
+    let log = town.log();
+    let at = |what: &str| log.iter().position(|l| l.contains(what)).unwrap();
+    assert!(at(ON) < at("read-key make"), "{log:#?}");
 }
 
 /// A server that does not serve is told with its status and the factory's own words,
