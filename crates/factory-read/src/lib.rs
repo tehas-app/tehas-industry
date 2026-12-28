@@ -16,6 +16,7 @@
 mod answers;
 mod client;
 mod commands;
+mod host;
 mod pages;
 mod pin;
 mod reads;
@@ -31,6 +32,10 @@ pub use client::{Ask, Client, Failure, Pin, Said};
 pub use commands::{
     Cert, CertMade, CertPin, CertShow, CertSwitched, Key, KeyGone, KeyId, KeyList, KeyMade,
     KeyName, KeyRow, KeyState, KeysRemoved, Place, PortState, PortWord,
+};
+pub use host::{
+    Answer, Asked, Did, Facts, Fault, Host, KeyFacts, KeyPlace, LastPass, Offer, Passed,
+    PlaceFault, Port, ProbeFault, Stood, Unasked,
 };
 pub use pages::{EventsPage, FactoryStatus, Hold, LogPart, RunFound, RunsPage};
 pub use pin::{NotTaken, Pinned};

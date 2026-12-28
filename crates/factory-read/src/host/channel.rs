@@ -1,0 +1,147 @@
+//! The factory's commands that set its read interface up, asked over the
+//! command channel. What a factory prints is bounded in bytes and in time and
+//! read into this crate's types; nothing else of it is kept, and none of its
+//! words is in an error.
+
+use std::fmt;
+use std::time::Duration;
+
+use factory_api::factory::Backend;
+use serde::{Deserialize, Serialize};
+use tokio::time::timeout;
+
+use crate::answers::{Body, Unread};
+use crate::commands::{
+    CertMade, CertPin, CertShow, CertSwitched, KeyId, KeyList, KeyMade, KeysRemoved,
+};
+use crate::record::Reader;
+
+/// How long one command may take. The host's own way to run one ends sooner.
+const TIME: Duration = Duration::from_secs(60);
+/// More than any of these commands prints: 64 keys, or two certificates.
+const MOST: usize = 64 << 10;
+
+/// Why a command gave no answer. A command that made a key may have printed it
+/// in any place, so nothing that was printed is told.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Unasked {
+    /// The command was not run.
+    NotRun,
+    /// It ended with this status, or by a signal.
+    Ended(Option<i32>),
+    Slow,
+    TooLarge,
+    /// What it printed is no answer of the command.
+    NotUnderstood,
+}
+
+impl fmt::Display for Unasked {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Unasked::NotRun => f.write_str("could not be run"),
+            Unasked::Ended(Some(status)) => write!(f, "ended with {status}"),
+            Unasked::Ended(None) => f.write_str("was ended by a signal"),
+            Unasked::Slow => f.write_str("took too long"),
+            Unasked::TooLarge => f.write_str("printed too much"),
+            Unasked::NotUnderstood => f.write_str("printed what was not understood"),
+        }
+    }
+}
+
+impl std::error::Error for Unasked {}
+
+impl From<Unread> for Unasked {
+    fn from(e: Unread) -> Self {
+        match e {
+            Unread::TooLarge { .. } => Unasked::TooLarge,
+            Unread::NotOurs | Unread::Damaged { .. } => Unasked::NotUnderstood,
+        }
+    }
+}
+
+/// The name that a reader's keys have at the factory. No other program's keys
+/// may have one of these: industry removes those that it does not hold.
+pub(super) fn key_name(reader: Reader) -> &'static str {
+    match reader {
+        Reader::Watch => "industry-watch",
+        Reader::Console => "industry-console",
+        Reader::Session => "industry-session",
+    }
+}
+
+/// What a reader's key may read.
+fn rights(reader: Reader) -> &'static str {
+    match reader {
+        Reader::Watch => "status,events",
+        Reader::Console => "status,runs,logs",
+        Reader::Session => "status,events,runs",
+    }
+}
+
+/// The commands of one factory.
+pub(super) struct Channel<'a, B> {
+    pub(super) commands: &'a B,
+    pub(super) factory: &'a str,
+}
+
+impl<B: Backend> Channel<'_, B> {
+    pub(super) async fn show(&self) -> Result<CertShow, Unasked> {
+        let args = ["read-cert", "show", "--json"];
+        self.ask(&args, |body| body.cert_show()).await
+    }
+
+    pub(super) async fn make_cert(&self) -> Result<CertMade, Unasked> {
+        let args = ["read-cert", "make", "--json"];
+        self.ask(&args, |body| body.cert_made()).await
+    }
+
+    pub(super) async fn switch(&self, to: &CertPin) -> Result<CertSwitched, Unasked> {
+        let args = ["read-cert", "switch", "--to", to.as_str(), "--json"];
+        self.ask(&args, |body| body.cert_switched()).await
+    }
+
+    pub(super) async fn keys(&self) -> Result<KeyList, Unasked> {
+        let args = ["read-key", "list", "--json"];
+        self.ask(&args, |body| body.key_list()).await
+    }
+
+    pub(super) async fn make_key(&self, reader: Reader) -> Result<KeyMade, Unasked> {
+        let (name, rights) = (key_name(reader), rights(reader));
+        let args = [
+            "read-key", "make", "--name", name, "--rights", rights, "--json",
+        ];
+        self.ask(&args, |body| body.key_made()).await
+    }
+
+    pub(super) async fn remove_key(&self, id: &KeyId) -> Result<KeysRemoved, Unasked> {
+        let args = ["read-key", "remove", id.as_str(), "--json"];
+        self.ask(&args, |body| body.keys_removed()).await
+    }
+
+    /// `tehas read confirm`, which has no answer but its exit status.
+    pub(super) async fn confirm(&self) -> Result<(), Unasked> {
+        self.run(&["read", "confirm"]).await.map(|_| ())
+    }
+
+    async fn ask<T>(
+        &self,
+        args: &[&str],
+        read: impl FnOnce(Body<'_>) -> Result<T, Unread>,
+    ) -> Result<T, Unasked> {
+        let printed = self.run(args).await?;
+        Ok(read(Body::new(&printed, MOST)?)?)
+    }
+
+    async fn run(&self, args: &[&str]) -> Result<Vec<u8>, Unasked> {
+        let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
+        let ran = timeout(TIME, self.commands.run(self.factory, &args)).await;
+        let out = ran
+            .map_err(|_| Unasked::Slow)?
+            .map_err(|_| Unasked::NotRun)?;
+        match out.ok() {
+            true => Ok(out.stdout),
+            false => Err(Unasked::Ended(out.status)),
+        }
+    }
+}

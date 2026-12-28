@@ -42,9 +42,18 @@ impl Writing {
     /// Another writer is waited for, for a bounded time, and then it is
     /// [`RecordError::Busy`].
     pub async fn take(records: &Path, factory: &str) -> Result<Writing, RecordError> {
+        Writing::take_for(records, factory, own_user()).await
+    }
+
+    /// The same for the user `owner`, whose the folder and the record are.
+    pub(crate) async fn take_for(
+        records: &Path,
+        factory: &str,
+        owner: Option<u32>,
+    ) -> Result<Writing, RecordError> {
         let end = Instant::now() + WAIT;
         loop {
-            match Writing::take_now(records, factory) {
+            match Writing::take_as(records, factory, owner) {
                 Err(RecordError::Busy) if Instant::now() < end => sleep(STEP).await,
                 taken => return taken,
             }
@@ -56,12 +65,7 @@ impl Writing {
         Writing::take_as(records, factory, own_user())
     }
 
-    /// The same for the user `owner`, whose the folder and the record are.
-    pub(crate) fn take_as(
-        records: &Path,
-        factory: &str,
-        owner: Option<u32>,
-    ) -> Result<Writing, RecordError> {
+    fn take_as(records: &Path, factory: &str, owner: Option<u32>) -> Result<Writing, RecordError> {
         if !is_factory(factory) {
             return Err(RecordError::Damaged("the factory's name"));
         }
@@ -94,6 +98,11 @@ impl Writing {
 
     pub(crate) fn folder(&self) -> &Path {
         &self.folder
+    }
+
+    /// Whose the folder and what is in it must be.
+    pub(crate) fn owner(&self) -> Option<u32> {
+        self.owner
     }
 
     /// The record as it stands, which only the host's own user may have

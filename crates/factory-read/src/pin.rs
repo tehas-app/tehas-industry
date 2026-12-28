@@ -58,6 +58,15 @@ impl Pinned {
         (ends - now <= LONGEST).then_some(Pinned { pin, ends })
     }
 
+    /// The same pin with the end `ends`, when that is the earlier one: the end
+    /// of a pin is never put off.
+    pub(crate) fn ending(&self, ends: DateTime<Utc>) -> Pinned {
+        Pinned {
+            pin: self.pin.clone(),
+            ends: self.ends.min(ends),
+        }
+    }
+
     pub fn pin(&self) -> &CertPin {
         &self.pin
     }

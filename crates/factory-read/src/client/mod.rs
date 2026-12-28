@@ -277,8 +277,7 @@ impl Client {
     /// The bytes are given as they came, also when there are none: whoever
     /// parses them refuses an empty body.
     pub async fn read(&self, key: &Secret, path: &str, ask: Ask) -> Result<Bytes, Failure> {
-        self.read_over(|| dial(self.at), key, path, ask)
-            .await
+        self.read_over(|| dial(self.at), key, path, ask).await
     }
 
     /// [`Client::read`] over the connections that `dial` makes.
