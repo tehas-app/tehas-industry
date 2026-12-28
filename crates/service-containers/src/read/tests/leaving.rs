@@ -56,8 +56,7 @@ impl Host {
             machine(&machines, name, pin_at(last));
         }
         machines.machine(&workshop(), Presence::Running);
-        let to = [BRIDGE.into(), BRIDGE.into()];
-        let to: Vec<_> = to.into_iter().zip([80, 8483]).map(Into::into).collect();
+        let to = [80, 8483].map(|port| (BRIDGE, port).into()).to_vec();
         let rules = crate::fence::rules(&[crate::fence::Fenced {
             user: "mill-1".to_owned(),
             uid: 901,

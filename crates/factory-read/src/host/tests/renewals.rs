@@ -339,9 +339,8 @@ async fn a_failed_read_behind_a_cut_switch_trusts_no_waiting_pin() {
             assert_eq!(stopped, crate::reads::ReadError::NoPin, "{says:?}");
         }
 
-        let mut state = bench.world().state();
-        (state.shows, state.says) = (None, None);
-        drop(state);
+        bench.world().state().shows = None;
+        bench.world().state().says = None;
         assert_eq!(host.pass(&asked).await.faults, [], "{says:?}");
         bench.is_settled("the next good pass").await;
     }
