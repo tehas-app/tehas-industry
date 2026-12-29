@@ -657,6 +657,9 @@ async fn a_person_signs_in_and_out() {
     assert!(link.expose().contains(STATE));
     let form = back.replace(':', "%3A").replace('/', "%2F");
     assert!(link.expose().contains(&form), "the way back");
+    let code_host = "https://github.com/login/oauth/authorize?";
+    assert!(link.expose().starts_with(code_host));
+    assert!(link.expose().contains("client_id=client-id"));
 
     let who = r.exchange("good").await.unwrap();
     assert_eq!((who.login.as_str(), who.ends_at), ("person-3", Some(FAR)));
@@ -881,6 +884,40 @@ async fn the_program_trades_in_the_places_of_the_web() {
     assert!(r.exchange("good").await.is_ok());
 }
 
+/// A trade gives its place back however it ends: with a person, with a code
+/// that is refused, and when it breaks off. A call with no code has none. More
+/// of each come than there are places, one after another.
+#[tokio::test]
+async fn a_place_comes_back_however_the_trade_ends() {
+    let row = Row::of(|code| match code {
+        "good" => Ok(signed_in("person-3", Some("9"), FAR)),
+        "breaks" => panic!("the test's own panic"),
+        _ => Err(Outcome::Forbidden),
+    });
+    let r = door(&row).await;
+    let more = 2 * TRADES_MAX;
+    for (code, want, trades) in [
+        ("good", 200, more),
+        ("refused", 403, more),
+        ("breaks", 503, more),
+        ("", 400, 0),
+    ] {
+        let exchange = async |code: &str| {
+            let body = json!({"site": landing(), "code": code}).to_string();
+            r.w.post("/v1/people/exchange", body).await.0
+        };
+        let (asked, people) = (row.asked(), r.w.app.people().count());
+        for n in 0..more {
+            assert_eq!(exchange(code).await, want, "{code:?}, {n}");
+        }
+        assert_eq!(row.asked() - asked, trades, "{code:?}");
+        if want != 200 {
+            assert_eq!(r.w.app.people().count(), people, "{code:?}");
+        }
+        assert_eq!(exchange("good").await, 200, "after {code:?}");
+    }
+}
+
 /// A trade is waited for forty seconds.
 #[tokio::test]
 async fn a_trade_is_waited_for_in_its_time() {
@@ -969,6 +1006,16 @@ async fn a_workshop_with_no_factory_says_so() {
         (503, true),
         "{said}"
     );
+}
+
+/// A workshop that was not told its client id sends nobody to the code host.
+#[tokio::test]
+async fn a_workshop_with_no_client_id_signs_nobody_in() {
+    let r = rig(false).await;
+    r.w.app.credential_via(Arc::new(Opener(Row::good())));
+    let (site, state, call) = (landing(), Secret::new(STATE), Call::none());
+    let link = r.inside.sign_in_link("github.com", &site, &state, &call);
+    assert_eq!(refused(link.await), (503, FAILED.to_owned()));
 }
 
 /// The look at the home row and the trade have threads of their own: with the

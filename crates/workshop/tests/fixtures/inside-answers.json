@@ -88,7 +88,7 @@
       "25 | 400 bad-request | The state is not one. | inside_people::a_sign_in_begins_on_its_own_sites_alone",
       "25 | 503 unavailable | The sign-in is starting. Try again in a minute. | inside_people::a_sign_in_waits_for_its_row",
       "25 | 503 unavailable | Nobody can sign in yet: this workshop has no factory. | inside_people::a_workshop_with_no_factory_says_so",
-      "25 | 503 unavailable | The sign-in did not finish. Try again. | none",
+      "25 | 503 unavailable | The sign-in did not finish. Try again. | inside_people::a_workshop_with_no_client_id_signs_nobody_in",
       "26 | 400 bad-request | The code is not one. | inside_people::a_sign_in_begins_on_its_own_sites_alone",
       "26 | 400 bad-request | This site signs nobody in. | inside_people::a_sign_in_begins_on_its_own_sites_alone",
       "26 | 503 unavailable | The sign-in did not finish. Try again. | inside_people::a_trade_is_waited_for_in_its_time",
