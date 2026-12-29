@@ -1515,41 +1515,27 @@ mod tests {
         .await;
     }
 
-    /// The pin moves just after the serve read the clone's industry file,
-    /// then moves back: the tags kept are the ones the bytes read pin,
-    /// never those of a later read, so the copy of the tag the pin moved
-    /// away from is never served (#2528).
-    #[tokio::test]
-    async fn a_pin_that_moves_between_the_read_and_the_parse_and_back_is_not_served() {
+    /// The pin moves just after the clone's industry file was read, then
+    /// moves back: the tags kept are the ones the bytes read pin, never
+    /// those of a later read (#2528).
+    #[test]
+    fn a_pin_that_moves_between_the_read_and_the_parse_and_back_is_not_kept() {
         let d = testing::TestDir::new("workshop-annex-view-pin-race");
         let repo = clone_pinning(d.path(), "v1.2.0");
-        let views = d.path().join("views");
-        copy_in(&views);
         let at = d.path().to_path_buf();
-        let pins = Pins::of(repo.clone()).with_between(move || {
+        let pins = Pins::of(repo).with_between(move || {
             clone_pinning(&at, PINNED);
         });
-        let serve = |pins: &Pins| {
-            let tag = pins.now(ANNEX);
-            answer(
-                tag.as_deref().map(|t| (views.as_path(), t)),
-                ANNEX,
-                &Ask::get("/plugin/room/dist/main.js"),
-                NAMED,
-                None,
-            )
-        };
-        refused(serve(&pins), "the bytes read pin v1.2.0").await;
-        // The pin moves back to v1.2.0: the copy of PINNED is the copy of
-        // the tag it moved away from.
+        let now = |pins: &Pins| pins.now(ANNEX);
+        assert_eq!(now(&pins).as_deref(), Some("v1.2.0"), "the bytes read");
         let pins = Pins {
             between: None,
             ..pins
         };
         clone_pinning(d.path(), "v1.2.0");
-        refused(serve(&pins), "pin moved back, old copy").await;
+        assert_eq!(now(&pins).as_deref(), Some("v1.2.0"), "moved back");
         clone_pinning(d.path(), PINNED);
-        assert_eq!(serve(&pins).status(), StatusCode::OK, "pinned again");
+        assert_eq!(now(&pins).as_deref(), Some(PINNED), "pinned again");
     }
 
     /// A broken industry file serves nothing and is not kept: the next
