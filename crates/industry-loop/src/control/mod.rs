@@ -79,7 +79,7 @@ pub fn observe(
     } else {
         listed.max(known_running)
     };
-    let report = (!s.stale && s.lists_every_cycle()).then(|| Report {
+    let report = s.lists_every_cycle().then(|| Report {
         // A limit that lasts until cleared starts nothing more, as a
         // pause does, and the loop does not replace it. Nor one in a
         // state industry does not know, which may hold the factory, nor

@@ -2521,6 +2521,48 @@ async fn a_factory_that_could_not_read_its_cycles_keeps_the_last_ones_known() {
     }
 }
 
+/// A status that goes stale says nothing new of what runs, and tehas 2.4 leaves `runningKnown`
+/// out of it: it takes no cycle away, as a factory that does not answer takes none.
+#[tokio::test]
+async fn a_stale_status_takes_no_running_cycle_away() {
+    let of = |issues: &[u64], stale: bool, known: Option<bool>| {
+        let issues: Vec<Value> = issues
+            .iter()
+            .map(|n| json!({"issue": n, "since": "2026-10-17T11:20:00Z"}))
+            .collect();
+        status(|v| {
+            v["running"] = json!(issues);
+            v["stale"] = json!(stale);
+            if let Some(known) = known {
+                v["runningKnown"] = json!(known);
+            }
+        })
+    };
+    let fake = Fake::default().with("a", machine());
+    let s = settings(4, &[("a", Priority::Normal)]);
+    let mut m = Memory::default();
+    for (after, status, counted, held) in [
+        (0, of(&[12, 14], false, Some(true)), 2, &[12, 14][..]),
+        (120, of(&[], false, Some(false)), 2, &[12, 14]),
+        (720, of(&[], true, None), 2, &[12, 14]),
+        (840, of(&[15], true, None), 2, &[12, 14, 15]),
+        // It reads its cycles again, and they are the whole of it.
+        (960, of(&[15], false, Some(true)), 1, &[15]),
+        // An older factory goes stale the same way.
+        (1080, of(&[], true, None), 1, &[15]),
+        (1200, of(&[], false, None), 0, &[]),
+    ] {
+        fake.set("a", |x| x.status = status);
+        let log = tick(&fake, &s, None, &UsageDb, &mut m, T + after).await;
+        assert_eq!(m.saved.running["a"], counted, "{after}: {log:?}");
+        assert_eq!(
+            m.running_issues["a"],
+            held.iter().copied().collect(),
+            "{after}"
+        );
+    }
+}
+
 /// The loop's state with the upgrades' marks the caller read: no budget
 /// is set, so the path is never read.
 fn upgrading(marks: &[(&str, Upgrading)]) -> StateDir<'static> {

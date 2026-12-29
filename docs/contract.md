@@ -5457,6 +5457,17 @@ asks each factory for that word and goes by the block, read by the factory's own
 | The hourly millwright leaves an issue without the block to a person where the factory needs one | behaviour | The people of a factory |
 | Industry asks for no refresh of a pull request whose issue has no block where the factory needs one. `industry status` shows it as `declined` with the reason, and it holds no other issue | behaviour | The host's owner; readers of the snapshot's `refreshes` |
 
+### A list of cycles that is not whole
+
+A factory of 2.4 says `runningKnown: false` where it lists some of its running cycles only. A stale
+status is no whole list either.
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| `Status::running_known` and `Status::lists_every_cycle` are added | `factory-api` field and method, added | Callers that build a `Status` by hand have the field to name; it is read from JSON as before |
+| Until a list is whole again, the count of a factory's running cycles in the snapshot does not go down | behaviour | The people of a pool; readers of the snapshot |
+| A pull request from `finish/issue-<n>` counts against the factory's `wip` and gets its state label | behaviour | The host's owner; the people of a factory |
+
 ## Contract changes by date
 
 Every pull request since v2.0.0-alpha.1 that changed this contract, the

@@ -457,9 +457,11 @@ pub struct Status {
 }
 
 impl Status {
-    /// The factory does not say that cycles may run beside those it lists.
+    /// Whether [`running`](Status::running) is all that runs: not where the
+    /// factory says that more may run, and not in a stale status, which says
+    /// nothing of now and leaves `running_known` out.
     pub fn lists_every_cycle(&self) -> bool {
-        self.running_known != Some(false)
+        !self.stale && self.running_known != Some(false)
     }
 
     pub fn parse(json: &str) -> Result<Self, Error> {
