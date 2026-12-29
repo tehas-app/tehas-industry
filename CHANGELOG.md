@@ -71,7 +71,7 @@ The steps are for a host on industry v2.3.2 whose factories run tehas v2.3.2. A 
 
 **After it**
 
-7. **Settings of 2.4,** where you want them: the factory's step 9, if cycles are to merge their own pull requests, and its step 10, for settings that do nothing any more. Change `instance.env` in the settings repository and merge. When the change is on the host, as in step 2, run `sudo industry factory drain <project>`, `sudo industry factory create <project>` and `sudo industry factory undrain <project>`. It worked when `tehas status` in the factory shows what the factory's step names.
+7. **Settings of 2.4,** where you want them: the factory's step 9, if cycles are to merge their own pull requests, and its step 10, for settings that do nothing any more. Change `instance.env` in the settings repository and merge. When the change is on the host, as in step 2, run `sudo industry factory drain <project>`, `sudo industry factory create <project>` and `sudo industry factory undrain <project>`. It worked when, in a new shell in the factory, `tehas status` has the merge line that the factory's step 9 names, and `tehas limit` names no setting that does nothing any more.
 
 8. **Look at the open issues that carry `tehas:refine`.** It starts nothing now, and while it is on it holds a start by `tehas:ready`, `tehas:blocked` or `tehas start`.
    - If you want no cycle, leave it on.
