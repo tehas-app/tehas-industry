@@ -7,19 +7,20 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use bytes::Bytes;
-use http_body_util::{BodyExt, Full};
+use http_body_util::Full;
 use hyper::Request;
 use hyper_util::rt::TokioIo;
 use serde::Deserialize;
 use serde_json::Value;
 use testing::TestDir;
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::TcpListener;
 use tokio::sync::broadcast;
 use workshop::web::{App, RELEASES_ITEM, RELEASES_LABEL, TICKET_LINK, bridge_answer};
 use workshop_auth::{Auth, Sites};
 use workshop_sessions::Sink;
 use workshop_sync::Store;
 
+use crate::doors::Doors;
 use crate::support::{FACTORY, Quiet, seconds};
 
 const FULL: &str = include_str!("../../../../vendor/tehas/api/host-bridge.full.json");
@@ -267,12 +268,12 @@ fn the_answer_has_the_samples_fields_and_passes_every_rule() {
 
 /// The workshop with one factory of [workshop] and its sign-in, but no
 /// ticket pages: those are in `ticket_page.rs`.
-async fn server() -> (TestDir, SocketAddr) {
+async fn server() -> (TestDir, Doors) {
     server_full(true, None).await
 }
 
 /// The same, with the sign-in only when `signin`, and the gate's `usage`.
-async fn server_full(signin: bool, usage: Option<Value>) -> (TestDir, SocketAddr) {
+async fn server_full(signin: bool, usage: Option<Value>) -> (TestDir, Doors) {
     let d = TestDir::new("workshop-bridge");
     let store = Arc::new(Store::open(&d.join("chat.db")).unwrap());
     let (notify, _) = broadcast::channel(64);
@@ -283,43 +284,34 @@ async fn server_full(signin: bool, usage: Option<Value>) -> (TestDir, SocketAddr
             .unwrap();
     }
     if signin {
-        app.sign_in_with(Arc::new(
-            Auth::new(Sites {
-                origin: "http://industry.example.org".into(),
-            })
-            .with_factories([FACTORY.to_owned()])
-            .with_host_sites(true),
-        ));
+        signed(&app);
     }
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(app.serve(listener));
-    (d, addr)
+    let doors = Doors::of(&app, d.path());
+    (d, doors)
 }
 
-async fn get(addr: SocketAddr, host: &str, path: &str) -> (u16, hyper::HeaderMap, String) {
-    let stream = TcpStream::connect(addr).await.unwrap();
-    let (mut tx, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
-        .await
-        .unwrap();
-    tokio::spawn(conn);
-    let req = Request::builder()
-        .uri(path)
-        .header("host", host)
-        .body(Full::new(Bytes::new()))
-        .unwrap();
-    let resp = tx.send_request(req).await.unwrap();
-    let status = resp.status().as_u16();
-    let headers = resp.headers().clone();
-    let body = resp.into_body().collect().await.unwrap().to_bytes();
-    (status, headers, String::from_utf8_lossy(&body).into_owned())
+/// Gives `app` the sign-in, and with it the names of its sites.
+fn signed(app: &App) {
+    app.sign_in_with(Arc::new(
+        Auth::new(Sites {
+            origin: "http://industry.example.org".into(),
+        })
+        .with_factories([FACTORY.to_owned()])
+        .with_host_sites(true),
+    ));
+}
+
+async fn get(doors: &Doors, host: &str, path: &str) -> (u16, hyper::HeaderMap, String) {
+    let got = doors.ask(("GET", host, path), None, &[], "").await;
+    let body = String::from_utf8_lossy(&got.body).into_owned();
+    (got.status, got.headers, body)
 }
 
 #[tokio::test]
 async fn a_factory_site_answers_the_bridge_without_a_session() {
-    let (_d, addr) = server().await;
+    let (_d, doors) = server().await;
     let host = format!("{FACTORY}.example.org");
-    let (status, headers, body) = get(addr, &host, "/host/bridge.json").await;
+    let (status, headers, body) = get(&doors, &host, "/host/bridge.json").await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(headers["cache-control"], "no-store");
     assert_eq!(headers["content-type"], "application/json");
@@ -328,13 +320,13 @@ async fn a_factory_site_answers_the_bridge_without_a_session() {
     // No ticket pages are kept for it here, so it names none.
     assert_eq!(b.ticket_link, None, "{body}");
     // With a port, as a test or a forwarded name has it.
-    let (status, _, _) = get(addr, &format!("{host}:8490"), "/host/bridge.json").await;
+    let (status, _, _) = get(&doors, &format!("{host}:8490"), "/host/bridge.json").await;
     assert_eq!(status, 200);
 }
 
 #[tokio::test]
 async fn a_factory_site_serves_only_host_paths() {
-    let (_d, addr) = server().await;
+    let (_d, doors) = server().await;
     let host = format!("{FACTORY}.example.org");
     for path in [
         "/",
@@ -349,21 +341,21 @@ async fn a_factory_site_serves_only_host_paths() {
         "/acme-web/ticket/1",
         "/host",
     ] {
-        let (status, _, body) = get(addr, &host, path).await;
-        assert_eq!(status, 404, "{path}: {body}");
+        let got = doors.passed_on(("GET", &host, path)).await;
+        assert_eq!(got.status, 404, "{path}: {got:?}");
     }
 }
 
 #[tokio::test]
 async fn the_bridge_is_on_factory_sites_alone() {
-    let (_d, addr) = server().await;
+    let (_d, doors) = server().await;
     for host in [
         "chat.example.org",
         "industry.example.org",
         "acme-api.example.org",
         "example.org",
     ] {
-        let (status, _, body) = get(addr, host, "/host/bridge.json").await;
+        let (status, _, body) = get(&doors, host, "/host/bridge.json").await;
         assert_ne!(status, 200, "{host}: {body}");
         assert!(!body.contains("ticketLink"), "{host}: {body}");
     }
@@ -385,17 +377,22 @@ fn usage_today() -> Value {
 }
 
 /// Token spend is shown in the workshop only: the bridge never carries
-/// `tokens`, even with a usage read and no sign-in, for any factory version.
+/// `tokens`, even with a usage read, for any factory version. With no sign-in
+/// the workshop knows no site of its own, and there is no bridge.
 #[tokio::test]
 async fn the_bridge_carries_no_tokens() {
     let host = format!("{FACTORY}.example.org");
     for signin in [false, true] {
-        let (_d, addr) = server_full(signin, Some(usage_today())).await;
-        let (status, _, body) = get(addr, &host, "/host/bridge.json").await;
+        let (_d, doors) = server_full(signin, Some(usage_today())).await;
+        let (status, _, body) = get(&doors, &host, "/host/bridge.json").await;
+        assert!(!body.contains("tokens"), "{signin}: {body}");
+        if !signin {
+            assert_eq!(status, 404, "{body}");
+            continue;
+        }
         assert_eq!(status, 200, "{body}");
         let b: Bridge = serde_json::from_str(&body).unwrap();
         assert_eq!(breaches(&b, seconds()), Vec::<&str>::new(), "{body}");
-        assert!(!body.contains("tokens"), "{signin}: {body}");
     }
 }
 
@@ -557,7 +554,7 @@ async fn server_obeya_at(
     door: Option<SocketAddr>,
     key: &str,
     on: &[&str],
-) -> (TestDir, SocketAddr, Arc<App>) {
+) -> (TestDir, Doors, Arc<App>) {
     let d = TestDir::new("workshop-bridge-obeya");
     let store = Arc::new(Store::open(&d.join("chat.db")).unwrap());
     let (notify, _) = broadcast::channel(64);
@@ -574,19 +571,23 @@ async fn server_obeya_at(
             .with_key("obeya".into(), key.to_owned())
             .with_grants("obeya".into(), crate::support::person_grants()),
     );
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(Arc::clone(&app).serve(listener));
-    (d, addr, app)
+    signed(&app);
+    let doors = Doors::of(&app, d.path());
+    (d, doors, app)
 }
 
 /// The workshop with Obeya at [`OBEYA_ORIGIN`], asked at `door`.
-async fn server_obeya(door: SocketAddr, key: &str, on: &[&str]) -> (TestDir, SocketAddr, Arc<App>) {
+async fn server_obeya(door: SocketAddr, key: &str, on: &[&str]) -> (TestDir, Doors, Arc<App>) {
     server_obeya_at(OBEYA_ORIGIN, Some(door), key, on).await
 }
 
-async fn bridge_of(addr: SocketAddr) -> Value {
-    let (status, _, body) = get(addr, &format!("{FACTORY}.example.org"), "/host/bridge.json").await;
+async fn bridge_of(doors: &Doors) -> Value {
+    let (status, _, body) = get(
+        doors,
+        &format!("{FACTORY}.example.org"),
+        "/host/bridge.json",
+    )
+    .await;
     assert_eq!(status, 200, "{body}");
     let v: Value = serde_json::from_str(&body).unwrap();
     let b: Bridge = serde_json::from_value(v.clone()).unwrap();
@@ -607,9 +608,9 @@ fn menu_ids(v: &Value) -> Vec<String> {
 async fn obeyas_fragment_reaches_the_bridge_and_its_last_good_one_is_kept() {
     let (door, says, asks) = fake_obeya().await;
     let origin = OBEYA_ORIGIN;
-    let (_d, addr, app) = server_obeya(door, OBEYA_KEY, &[FACTORY]).await;
+    let (_d, doors, app) = server_obeya(door, OBEYA_KEY, &[FACTORY]).await;
     // Not read yet: industry's answer alone.
-    let v = bridge_of(addr).await;
+    let v = bridge_of(&doors).await;
     assert!(
         v.get("menu").is_none() && v.get("ticketNotes").is_none(),
         "{v}"
@@ -620,7 +621,7 @@ async fn obeyas_fragment_reaches_the_bridge_and_its_last_good_one_is_kept() {
         (1, 0),
         "asked at its door, with the key and its name"
     );
-    let v = bridge_of(addr).await;
+    let v = bridge_of(&doors).await;
     assert_eq!(
         v["menu"],
         serde_json::json!([{"id": "obeya", "label": "Obeya", "url": format!("{origin}/f/{FACTORY}/"), "open": "page"}])
@@ -647,7 +648,7 @@ async fn obeyas_fragment_reaches_the_bridge_and_its_last_good_one_is_kept() {
             delay: std::time::Duration::ZERO,
         };
         app.read_fragments().await;
-        let v = bridge_of(addr).await;
+        let v = bridge_of(&doors).await;
         assert_eq!(
             (&v["menu"], &v["ticketNotes"]),
             (&good["menu"], &good["ticketNotes"])
@@ -660,7 +661,7 @@ async fn obeyas_fragment_reaches_the_bridge_and_its_last_good_one_is_kept() {
         delay: std::time::Duration::ZERO,
     };
     app.read_fragments().await;
-    let v = bridge_of(addr).await;
+    let v = bridge_of(&doors).await;
     assert!(
         v.get("menu").is_none() && v.get("ticketNotes").is_none(),
         "{v}"
@@ -672,27 +673,27 @@ async fn a_slow_dead_or_unkeyed_obeya_leaves_industrys_answer_as_it_is() {
     // Slow.
     let (door, says, _) = fake_obeya().await;
     says.lock().unwrap().delay = std::time::Duration::from_secs(5);
-    let (_d, addr, app) = server_obeya(door, OBEYA_KEY, &[FACTORY]).await;
+    let (_d, doors, app) = server_obeya(door, OBEYA_KEY, &[FACTORY]).await;
     let started = std::time::Instant::now();
     app.read_fragments().await;
     assert!(started.elapsed() < std::time::Duration::from_secs(4));
-    assert!(menu_ids(&bridge_of(addr).await).is_empty());
+    assert!(menu_ids(&bridge_of(&doors).await).is_empty());
     // Dead: nothing listens there.
     let gone = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let dead = gone.local_addr().unwrap();
     drop(gone);
-    let (_d, addr, app) = server_obeya(dead, OBEYA_KEY, &[FACTORY]).await;
+    let (_d, doors, app) = server_obeya(dead, OBEYA_KEY, &[FACTORY]).await;
     app.read_fragments().await;
-    assert!(menu_ids(&bridge_of(addr).await).is_empty());
+    assert!(menu_ids(&bridge_of(&doors).await).is_empty());
     // The wrong key: refused, so nothing.
     let (door, _, asks) = fake_obeya().await;
-    let (_d, addr, app) = server_obeya(door, "another-key", &[FACTORY]).await;
+    let (_d, doors, app) = server_obeya(door, "another-key", &[FACTORY]).await;
     app.read_fragments().await;
     assert_eq!(*asks.lock().unwrap(), (0, 1));
-    assert!(menu_ids(&bridge_of(addr).await).is_empty());
+    assert!(menu_ids(&bridge_of(&doors).await).is_empty());
     // Another name than Obeya's: refused, so nothing.
     let (door, _, asks) = fake_obeya().await;
-    let (_d, addr, app) = server_obeya_at(
+    let (_d, doors, app) = server_obeya_at(
         "https://elsewhere.example.org",
         Some(door),
         OBEYA_KEY,
@@ -701,27 +702,27 @@ async fn a_slow_dead_or_unkeyed_obeya_leaves_industrys_answer_as_it_is() {
     .await;
     app.read_fragments().await;
     assert_eq!(*asks.lock().unwrap(), (0, 1));
-    assert!(menu_ids(&bridge_of(addr).await).is_empty());
+    assert!(menu_ids(&bridge_of(&doors).await).is_empty());
     // Told no door: Obeya is not asked at all, not even at its public name.
     let (door, _, asks) = fake_obeya().await;
-    let (_d, addr, app) =
+    let (_d, doors, app) =
         server_obeya_at(&format!("http://{door}"), None, OBEYA_KEY, &[FACTORY]).await;
     app.read_fragments().await;
     assert_eq!(*asks.lock().unwrap(), (0, 0));
-    assert!(menu_ids(&bridge_of(addr).await).is_empty());
+    assert!(menu_ids(&bridge_of(&doors).await).is_empty());
     // Obeya on for another factory: this one is not asked about.
     let (door, _, asks) = fake_obeya().await;
-    let (_d, addr, app) = server_obeya(door, OBEYA_KEY, &["other"]).await;
+    let (_d, doors, app) = server_obeya(door, OBEYA_KEY, &["other"]).await;
     app.read_fragments().await;
     assert_eq!(*asks.lock().unwrap(), (1, 0));
-    assert!(menu_ids(&bridge_of(addr).await).is_empty());
+    assert!(menu_ids(&bridge_of(&doors).await).is_empty());
 }
 
 #[tokio::test]
 async fn the_bridge_answers_while_a_poll_of_obeya_waits() {
     let (door, says, asks) = fake_obeya().await;
     says.lock().unwrap().delay = std::time::Duration::from_millis(1500);
-    let (_d, addr, app) = server_obeya(door, OBEYA_KEY, &[FACTORY]).await;
+    let (_d, doors, app) = server_obeya(door, OBEYA_KEY, &[FACTORY]).await;
     let poll = tokio::spawn({
         let app = Arc::clone(&app);
         async move { app.read_fragments().await }
@@ -730,13 +731,13 @@ async fn the_bridge_answers_while_a_poll_of_obeya_waits() {
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
     let started = std::time::Instant::now();
-    assert!(menu_ids(&bridge_of(addr).await).is_empty());
+    assert!(menu_ids(&bridge_of(&doors).await).is_empty());
     assert!(
         started.elapsed() < std::time::Duration::from_millis(500),
         "the bridge waited on Obeya"
     );
     poll.await.unwrap();
-    assert_eq!(menu_ids(&bridge_of(addr).await), ["obeya"]);
+    assert_eq!(menu_ids(&bridge_of(&doors).await), ["obeya"]);
 }
 
 #[tokio::test]
@@ -744,16 +745,13 @@ async fn an_obeya_note_link_goes_on_to_the_tickets_page() {
     let origin = "http://obeya.example.org";
     let host = format!("{FACTORY}.example.org");
     let ticketed = async |on: &[&str]| {
-        let (d, addr, app) = server_obeya_at(origin, None, OBEYA_KEY, on).await;
-        app.sign_in_with(Arc::new(workshop_auth::Auth::new(workshop_auth::Sites {
-            origin: "http://industry.example.org".to_owned(),
-        })));
+        let (d, doors, app) = server_obeya_at(origin, None, OBEYA_KEY, on).await;
         let setup = crate::landing_reads::setup_of(FACTORY, "acme/web");
         app.keep_tickets(vec![setup], std::collections::BTreeMap::new());
-        (d, addr)
+        (d, doors)
     };
-    let (_d, addr) = ticketed(&[FACTORY]).await;
-    let (status, headers, _) = get(addr, &host, "/host/obeya/ticket/42").await;
+    let (_d, doors) = ticketed(&[FACTORY]).await;
+    let (status, headers, _) = get(&doors, &host, "/host/obeya/ticket/42").await;
     assert_eq!(status, 303);
     assert_eq!(
         headers["location"],
@@ -767,21 +765,21 @@ async fn an_obeya_note_link_goes_on_to_the_tickets_page() {
         "/host/obeya/ticket/42/more",
         "/host/obeya/",
     ] {
-        let (status, _, body) = get(addr, &host, path).await;
+        let (status, _, body) = get(&doors, &host, path).await;
         assert_eq!(status, 404, "{path}: {body}");
     }
     // Obeya on for other factories only, or not run at all.
-    let (_d, addr) = ticketed(&["other"]).await;
-    assert_eq!(get(addr, &host, "/host/obeya/ticket/42").await.0, 404);
+    let (_d, doors) = ticketed(&["other"]).await;
+    assert_eq!(get(&doors, &host, "/host/obeya/ticket/42").await.0, 404);
     // Where the factory has no ticket pages there is none to go to.
-    let (_d, addr, _app) = server_obeya_at(origin, None, OBEYA_KEY, &[FACTORY]).await;
-    assert_eq!(get(addr, &host, "/host/obeya/ticket/42").await.0, 404);
-    let (_d, addr) = server().await;
-    assert_eq!(get(addr, &host, "/host/obeya/ticket/42").await.0, 404);
+    let (_d, doors, _app) = server_obeya_at(origin, None, OBEYA_KEY, &[FACTORY]).await;
+    assert_eq!(get(&doors, &host, "/host/obeya/ticket/42").await.0, 404);
+    let (_d, doors) = server().await;
+    assert_eq!(get(&doors, &host, "/host/obeya/ticket/42").await.0, 404);
     // Never on the industry site.
-    let (_d, addr) = ticketed(&[FACTORY]).await;
+    let (_d, doors) = ticketed(&[FACTORY]).await;
     assert_ne!(
-        get(addr, "industry.example.org", "/host/obeya/ticket/42")
+        get(&doors, "industry.example.org", "/host/obeya/ticket/42")
             .await
             .0,
         303
@@ -857,14 +855,13 @@ async fn the_workshops_asks_of_obeya_send_the_annex_key_when_the_2_0_key_is_ther
     let app = App::new(store, notify, vec![(FACTORY.to_owned(), sink)]);
     app.obeya_with(access);
     app.annex_keys_with(boot.keys);
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(Arc::clone(&app).serve(listener));
+    signed(&app);
+    let doors = Doors::of(&app, d.path());
     app.read_fragments().await;
     assert_eq!(
         *asks.lock().unwrap(),
         (1, 0),
         "the ask carried the annex file's value, not the 2.0 file's"
     );
-    assert_eq!(menu_ids(&bridge_of(addr).await), vec!["obeya".to_owned()]);
+    assert_eq!(menu_ids(&bridge_of(&doors).await), vec!["obeya".to_owned()]);
 }
