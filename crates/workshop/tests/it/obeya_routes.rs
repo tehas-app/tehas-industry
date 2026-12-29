@@ -29,7 +29,7 @@ use tokio::net::TcpListener;
 use tokio::sync::broadcast;
 use workshop::web::App;
 use workshop::web::{BODY_MAX, page_ask};
-use workshop_auth::{Auth, Person, Sites, challenge};
+use workshop_auth::{Person, Sites, challenge};
 use workshop_sessions::{Input, Sink};
 use workshop_sync::AnswerFault;
 use workshop_sync::Answering;
@@ -45,7 +45,9 @@ use workshop_sync::{By, Floor, GatePlace as Place, Places};
 use crate::doors::{Ask, Doors, PERSON};
 use crate::ports_forward::PassWrites;
 use crate::samples;
-use crate::support::{FACTORY, JULES, LANDING, OBEYA, OBEYA_KEY, OFF, REPO, item, padded, person};
+use crate::support::{
+    FACTORY, JULES, LANDING, OBEYA, OBEYA_KEY, OFF, REPO, cookie_of_a_handle, item, padded, person,
+};
 
 mod frames;
 mod half_done;
@@ -1325,7 +1327,6 @@ struct Rig {
     tracker: Arc<Tracker>,
     heard: Arc<Heard>,
     store: Arc<Store>,
-    auth: Arc<Auth>,
 }
 
 /// The workshop with Obeya on for `FACTORY` alone, jules signed in; synced and
@@ -1404,11 +1405,8 @@ async fn rig_reporting(
         notify,
         vec![(FACTORY.to_string(), sink)],
     );
-    let sites = Sites {
-        origin: format!("http://{LANDING}"),
-    };
-    let auth = Arc::new(Auth::new(sites).with_factories([FACTORY.to_owned()]));
-    app.sign_in_with(Arc::clone(&auth));
+    let sites = Sites::new(format!("http://{LANDING}"));
+    app.sign_in_with(sites.with_factories([FACTORY.to_owned()]));
     app.obeya_with(
         ObeyaAccess::new(OBEYA.into(), OBEYA_KEY.into()).with_factories([FACTORY.to_string()]),
     );
@@ -1503,7 +1501,6 @@ async fn rig_reporting(
         tracker,
         heard,
         store,
-        auth,
     }
 }
 
@@ -1661,7 +1658,7 @@ async fn every_route_wants_the_key_then_the_session() {
             &[
                 ("x-industry-annex", "obeya"),
                 ("x-industry-annex-key", OBEYA_KEY),
-                ("cookie", &format!("industry_session={}", r.mine)),
+                ("cookie", &cookie_of_a_handle(&r.mine)),
                 (PERSON, &r.mine),
             ],
             None,

@@ -25,7 +25,7 @@ use testing::TestDir;
 use tokio::sync::broadcast;
 use workshop::Moment;
 use workshop::web::{App, Chatless, NOT_A_LABELLER};
-use workshop_auth::{Auth, Person, Sites};
+use workshop_auth::{Person, Sites};
 use workshop_sessions::Sink;
 use workshop_sync::milestones::Setup as MilestoneSetup;
 use workshop_sync::ticket_chat::Setup as TicketSetup;
@@ -210,13 +210,7 @@ async fn just_started(public: bool) -> Rig {
     let (notify, _) = broadcast::channel(8);
     let sink: Arc<dyn Sink> = Arc::new(Quiet);
     let app = App::new(store, notify, vec![(FACTORY.to_string(), sink)]);
-    let auth = Arc::new(
-        Auth::new(Sites {
-            origin: format!("http://{LANDING}"),
-        })
-        .with_factories([FACTORY.to_owned()]),
-    );
-    app.sign_in_with(Arc::clone(&auth));
+    app.sign_in_with(Sites::new(format!("http://{LANDING}")).with_factories([FACTORY.to_owned()]));
     app.set_known(Known {
         factories: [FACTORY.to_string()].into(),
         repos: BTreeMap::from([(FACTORY.to_string(), REPO.to_string())]),
@@ -235,10 +229,7 @@ async fn just_started(public: bool) -> Rig {
         .ticket(1, |t| t.title("A ticket of the factory"));
     let gate = GateSite::new(Arc::new(FakeSite::new(&world)));
     let person = GateSite::new(gate.site());
-    *person.lender.lock().unwrap() = Some(workshop::web::people_lender(
-        Arc::clone(&auth),
-        app.people(),
-    ));
+    *person.lender.lock().unwrap() = Some(workshop::web::people_lender(app.people()));
     app.keep_tickets(
         vec![TicketSetup {
             factory: FACTORY.into(),

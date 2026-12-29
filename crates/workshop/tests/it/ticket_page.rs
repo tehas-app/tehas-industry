@@ -19,13 +19,13 @@ use tokio::sync::broadcast;
 use workshop::pages;
 use workshop::web::{self, App};
 use workshop::{Moment, TICKET_JS};
-use workshop_auth::{Auth, COOKIE, HOST_COOKIE, Person, Sites};
+use workshop_auth::{Person, Sites};
 use workshop_sessions::Sink;
 use workshop_sync::{By, Floor, GatePlace as Place, Places};
 
 use crate::doors::Doors;
 use crate::ports_fake;
-use crate::support::{Quiet, item, page_file, person, seconds};
+use crate::support::{Quiet, cookie_of_a_handle, item, page_file, person, seconds};
 use workshop_sync::ticket_chat::{self, Fut, Setup};
 use workshop_sync::{ChatKind, ChatRow, HistoryRow, Store, Whose};
 
@@ -469,12 +469,10 @@ async fn server_read(
     );
     app.synced(MANAGED, view(), Vec::new()).await.unwrap();
     app.synced(LABELS, view(), Vec::new()).await.unwrap();
-    let auth = Arc::new(
-        Auth::new(Sites {
-            origin: landing.into(),
-        })
-        .with_factories([MANAGED.to_owned(), LABELS.to_owned()])
-        .with_host_sites(host_sites),
+    app.sign_in_with(
+        Sites::new(landing.into())
+            .with_factories([MANAGED.to_owned(), LABELS.to_owned()])
+            .with_host_sites(host_sites),
     );
     let jules = person("jules", "tok-jules");
     // Each has an account of their own: a refusal of a token ends each sign-in
@@ -482,7 +480,6 @@ async fn server_read(
     let ghost = person("ghost", "tok-ghost");
     let mate = person("teammate", "tok-mate");
     let reader = person("reader", "tok-reader");
-    app.sign_in_with(auth);
     let fake = Arc::new(Fake::default());
     // The World knows each by the key of their own sign-in. `ghost` is
     // signed in to the workshop, and GitHub no longer takes their token:
@@ -2677,10 +2674,10 @@ async fn the_page_reads_its_ticket_from_one_stream_alone() {
 #[tokio::test]
 async fn with_host_sites_a_factory_site_holds_no_session_and_links_on() {
     let s = server_on("https://industry.example.org", true).await;
-    // The landing session, as if another site were handed it.
-    let cookies = [COOKIE, HOST_COOKIE].map(|name| format!("{name}={}", s.jules));
+    // A good handle in it, by either name that a session's cookie has.
+    let cookie = cookie_of_a_handle(&s.jules);
     let there = "https://industry.example.org/f/acme-web/t/398";
-    for cookie in [None, Some(&cookies[0]), Some(&cookies[1])] {
+    for cookie in [None, Some(&cookie)] {
         let mut headers = vec![("origin", "https://acme-web.example.org")];
         headers.extend(cookie.map(|c| ("cookie", c.as_str())));
         for (method, path, want) in [

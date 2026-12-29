@@ -730,7 +730,7 @@ async fn with_views(who: Who, dir: &TestDir) -> Front {
     // Nothing here asks at the door.
     let door = std::net::SocketAddr::from(([127, 0, 0, 1], 9));
     let w = Workshop::read_with_lists(&[FACTORY], ViewListAnnexes::of(&s, &repo), door).await;
-    w.0.app.annex_views_in(views.clone());
+    w.app.annex_views_in(views.clone());
     Front::in_front_of(w, who, &views).await
 }
 

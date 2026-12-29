@@ -16,7 +16,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
 use workshop::web::{App, MESSAGE_MAX, MESSAGES_PER_HOUR, Sender};
-use workshop_auth::{Auth, Person, Sites};
+use workshop_auth::{Person, Sites};
 use workshop_sessions::{Keep, Kind, Sink};
 use workshop_sync::{Known, SENT_KEPT, Store};
 
@@ -61,9 +61,7 @@ async fn server(dir: &Path) -> Server {
         factories: BTreeSet::from([FACTORY.to_owned()]),
     };
     app.senders_with(vec![sender("one", ONE), sender("two", TWO)]);
-    app.sign_in_with(Arc::new(Auth::new(Sites {
-        origin: format!("http://{LANDING}"),
-    })));
+    app.sign_in_with(Sites::new(format!("http://{LANDING}")));
     app.set_known(Known {
         factories: [FACTORY.to_owned()].into(),
         repos: BTreeMap::from([(FACTORY.to_owned(), "acme/web".to_owned())]),

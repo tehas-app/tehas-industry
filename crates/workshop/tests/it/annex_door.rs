@@ -15,7 +15,7 @@ use testing::TestDir;
 use tokio::sync::broadcast;
 use workshop::AnnexAccess;
 use workshop::web::App;
-use workshop_auth::{Auth, Person, Served, Sites, challenge};
+use workshop_auth::{Person, Served, Sites, challenge};
 use workshop_sessions::Sink;
 use workshop_sync::obeya::{Admit, AnnexKeys, Asks, Grant, Grants, ObeyaAccess};
 use workshop_sync::{Known, Store};
@@ -50,9 +50,7 @@ async fn rig_with(obeya: bool, grants: &[&str]) -> Rig {
     let (notify, _) = broadcast::channel(8);
     let sink: Arc<dyn Sink> = Arc::new(Quiet);
     let app = App::new(store, notify, vec![(FACTORY.to_owned(), sink)]);
-    app.sign_in_with(Arc::new(Auth::new(Sites {
-        origin: format!("http://{LANDING}"),
-    })));
+    app.sign_in_with(Sites::new(format!("http://{LANDING}")));
     let mut keys = AnnexKeys::new();
     if obeya {
         app.obeya_with(

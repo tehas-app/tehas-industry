@@ -1,7 +1,7 @@
 [package]
 name = "workshop-auth"
 version = "0.1.0"
-description = "The workshop's sign-in: sessions, cookies, the hand-offs between its sites, frame sign-ins, and who is at a chat's controls"
+description = "What the workshop knows of a signed-in person: who they are, the ends of their sign-ins, the names of its sites, and who is at a chat's controls"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -11,8 +11,6 @@ publish.workspace = true
 base64.workspace = true
 redact = { path = "../redact" }
 settings = { path = "../settings" }
-# The address a sign-in comes back to, which the App's setup registers too.
-site = { path = "../site" }
 sha2.workspace = true
 
 [lints]

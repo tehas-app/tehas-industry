@@ -145,7 +145,6 @@ impl App {
     /// The refusal of a person whose sign-in has ended, in the words of one that
     /// the code host takes no more.
     fn signed_out(&self, person: &auth::Person) -> Option<Response<Out>> {
-        self.auth.get()?;
         let r = ticket_acts::signed_out();
         let refused = || replied(r.status, StatusCode::UNAUTHORIZED, &r.body);
         (!self.is_signed_in(person)).then(refused)
@@ -174,6 +173,7 @@ mod tests {
 
     use super::super::reader::tests::shop;
     use super::*;
+    use crate::people::Moment;
 
     /// A signed-in person, and a workshop whose code host fails at once.
     fn failing(d: &testing::TestDir) -> (Arc<App>, auth::Person) {
@@ -181,9 +181,8 @@ mod tests {
         let world = World::new().private().person(person.key(), "person-1");
         let facts = Op::CodeHost(CodeHostOp::Facts);
         let site = Faulty::new(FakeSite::new(&world)).on(facts, Fault::Timeout);
-        let (app, auth) = shop(d, site);
-        auth.session_for(person.clone(), super::super::now())
-            .unwrap();
+        let app = shop(d, site);
+        app.people.open(person.clone(), Moment::now()).unwrap();
         (app, person)
     }
 
@@ -233,9 +232,8 @@ mod tests {
         let d = testing::TestDir::new("in-doubt-public");
         let person = auth::Person::new("person-1".into(), "made-up".into());
         let world = World::new().person(person.key(), "person-1");
-        let (app, auth) = shop(&d, FakeSite::new(&world));
-        auth.session_for(person.clone(), super::super::now())
-            .unwrap();
+        let app = shop(&d, FakeSite::new(&world));
+        app.people.open(person.clone(), Moment::now()).unwrap();
         assert_eq!(press(&app, &person, "no-such").await.0, 502);
         app.read_public_words(&app.tickets.get().unwrap().sites)
             .await;
@@ -248,8 +246,7 @@ mod tests {
     async fn a_sign_in_that_ends_meanwhile_is_told_on_any_name() {
         let d = testing::TestDir::new("in-doubt-signed-out");
         let (app, person) = failing(&d);
-        let auth = app.auth.get().unwrap();
-        auth.end_sign_in(&person, super::super::now());
+        app.refused_by_provider(&person);
         assert_eq!(press(&app, &person, "no-such").await.0, 401);
     }
 
@@ -257,9 +254,7 @@ mod tests {
     fn sign_in(app: &App, login: &str, account: &str) -> auth::Person {
         let (login, account) = (login.to_owned(), account.to_owned());
         let person = auth::Person::signed_in(login, account, "made-up".into(), i64::MAX);
-        let auth = app.auth.get().unwrap();
-        auth.session_for(person.clone(), super::super::now())
-            .unwrap();
+        app.people.open(person.clone(), Moment::now()).unwrap();
         person
     }
 

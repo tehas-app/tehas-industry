@@ -186,7 +186,7 @@ impl People {
             return Err(NoHandle::Full);
         }
         let sign_in = SignIn {
-            person: person.held_by_handle().opened(),
+            person: person.opened(),
             made: now.steady,
         };
         held.sign_ins.insert(Hashed::of(&handle), sign_in);
@@ -243,10 +243,7 @@ impl People {
     /// ([`Person::runs_out`]), says nothing of the others, and ends alone. It is
     /// the same where the sign-in ended since the question began, and
     /// where it was over before, or was lent no token for the question, nothing
-    /// was refused: [`Auth::end_sign_in`]'s rule. Each answer is told here once.
-    /// Whether a sign-in ended by it.
-    ///
-    /// [`Auth::end_sign_in`]: workshop_auth::Auth::end_sign_in
+    /// was refused. Each answer is told here once. Whether a sign-in ended by it.
     pub fn end_refused(&self, asked: &Person, now: Moment) -> bool {
         let key = asked.key();
         let mut held = self.held();
@@ -467,6 +464,37 @@ mod tests {
             assert!(people.end_refused(&asked, now), "{what}");
             assert!(!lives(&there) && lives(&other), "{what}");
             assert_eq!(people.count(), newer - 1, "{what}: a newer one went");
+        }
+    }
+
+    /// Two questions under way with a sign-in that opened between them, both
+    /// refused: whichever answer comes first, those that were there when the later
+    /// one began end, and one that opened since stays.
+    #[test]
+    fn two_refusals_end_the_same_sign_ins_in_either_order() {
+        for later_first in [true, false] {
+            for of_the_same in [true, false] {
+                let (people, now) = (People::default(), start());
+                let open = |account| people.open(person(account, FAR), now).unwrap();
+                let named = |handle: &Secret| people.person(handle.expose(), now);
+                let (older, own, other) = (open("1"), open("1"), open("2"));
+                let first = named(&own).unwrap();
+                let between = open("1");
+                let second = named(if of_the_same { &own } else { &older }).unwrap();
+                let newer = open("1");
+                let mut answers = [&first, &second];
+                if later_first {
+                    answers.reverse();
+                }
+                for refused in answers {
+                    people.end_refused(refused, now);
+                }
+                let case = format!("later first: {later_first}, of the same: {of_the_same}");
+                for ended in [&older, &own, &between] {
+                    assert!(named(ended).is_none(), "{case}");
+                }
+                assert!(named(&newer).is_some() && named(&other).is_some(), "{case}");
+            }
         }
     }
 

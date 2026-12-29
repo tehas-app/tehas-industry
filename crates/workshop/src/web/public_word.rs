@@ -368,9 +368,7 @@ mod tests {
         let (notify, _) = broadcast::channel(16);
         let sink = |f: &&str| ((*f).to_owned(), Arc::new(Still) as Arc<dyn Sink>);
         let app = App::new(store, notify, names.iter().map(sink).collect());
-        app.sign_in_with(Arc::new(Auth::new(auth::Sites {
-            origin: "http://industry.tehas".to_owned(),
-        })));
+        app.sign_in_with(auth::Sites::new("http://industry.tehas".to_owned()));
         app.set_known(known(names));
         let site = Arc::new(Faulty::new(FakeSite::new(&World::new())));
         let reach = |f: &&str| {

@@ -823,9 +823,7 @@ fn ready(s: &Serve, sign_in: SignIn) -> Result<Ready, Vec<String>> {
     }
     let gate = Gate::ssh(&s.secrets.join(GATE_KEY), &s.gate);
     let shift = workshop_sessions::millwright(workshop.shift_hours, workshop.shift_context_tokens);
-    let sites = auth::Sites {
-        origin: workshop.url.clone().unwrap_or_default(),
-    };
+    let sites = auth::Sites::new(workshop.url.clone().unwrap_or_default());
     Ok(Ready {
         asked_from: settings::bridge::bridge(&settings).map(|(at, _)| at),
         senders,
@@ -897,11 +895,11 @@ async fn a_socket_ended(answering: &mut JoinSet<String>) -> String {
     }
 }
 
-/// Whose tokens the sites are lent: of the people signed in on the web and of
-/// those of the program, whose ended sign-ins are freed from now on.
-fn people_of(app: &Arc<App>, auth: &Arc<auth::Auth>) -> Arc<dyn tehas_adapter_api::site::Lender> {
+/// Whose tokens the sites are lent: of the people signed in, whose ended
+/// sign-ins are freed from now on.
+fn people_of(app: &Arc<App>) -> Arc<dyn tehas_adapter_api::site::Lender> {
     tokio::spawn(Arc::clone(app).keep_people());
-    web::people_lender(Arc::clone(auth), app.people())
+    web::people_lender(app.people())
 }
 
 async fn serve(s: Serve, handed: Option<SignIn>, sockets: workshop::HandedSockets) -> ExitCode {
@@ -1153,16 +1151,15 @@ async fn serve(s: Serve, handed: Option<SignIn>, sockets: workshop::HandedSocket
     // credential host of the home row (I-P15b): the workshop asks no secret
     // of the sign-in and holds none, and the token of a signed-in person
     // lives in this process's memory alone.
-    // The seam's sites lend persons from these sessions: a press asks its
+    // The seam's sites lend persons from these sign-ins: a press asks its
     // host, the host asks the lender, and the lender answers with the
-    // session's own token, for that pass alone.
-    let auth = Arc::new(
-        auth::Auth::new(r.sites)
+    // sign-in's own token, for that pass alone.
+    sites.lend_people(people_of(&app));
+    app.sign_in_with(
+        r.sites
             .with_factories(page_sites)
             .with_host_sites(r.workshop.url.is_some()),
     );
-    sites.lend_people(people_of(&app, &auth));
-    app.sign_in_with(auth);
     app.sign_in_via(r.client_id);
     if let Some((ip, word)) = r.proxy {
         app.behind(ip, word);
@@ -1845,9 +1842,7 @@ mod tests {
         let store = workshop_sync::Store::open(&dir.path().join("chat.db")).unwrap();
         let (notify, _) = tokio::sync::broadcast::channel(1);
         let app = workshop::web::App::new(std::sync::Arc::new(store), notify, Vec::new());
-        let origin = "https://industry.example.org".to_owned();
-        let auth = workshop_auth::Auth::new(workshop_auth::Sites { origin });
-        let lender = people_of(&app, &std::sync::Arc::new(auth));
+        let lender = people_of(&app);
 
         let (people, now) = (app.people(), workshop::Moment::now());
         let lives = a_person(now.wall + 3600);

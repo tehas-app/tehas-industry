@@ -16,7 +16,7 @@ use testing::TestDir;
 use tokio::net::TcpListener;
 use tokio::sync::broadcast;
 use workshop::web::{App, RELEASES_ITEM, RELEASES_LABEL, TICKET_LINK, bridge_answer};
-use workshop_auth::{Auth, Sites};
+use workshop_auth::Sites;
 use workshop_sessions::Sink;
 use workshop_sync::Store;
 
@@ -292,13 +292,11 @@ async fn server_full(signin: bool, usage: Option<Value>) -> (TestDir, Doors) {
 
 /// Gives `app` the sign-in, and with it the names of its sites.
 fn signed(app: &App) {
-    app.sign_in_with(Arc::new(
-        Auth::new(Sites {
-            origin: "http://industry.example.org".into(),
-        })
-        .with_factories([FACTORY.to_owned()])
-        .with_host_sites(true),
-    ));
+    app.sign_in_with(
+        Sites::new("http://industry.example.org".into())
+            .with_factories([FACTORY.to_owned()])
+            .with_host_sites(true),
+    );
 }
 
 async fn get(doors: &Doors, host: &str, path: &str) -> (u16, hyper::HeaderMap, String) {

@@ -114,10 +114,10 @@ mod tests {
         let tab: Arc<dyn workshop_sessions::Sink> = Arc::new(Still);
         let app = App::new(store, notify, vec![("acme-web".to_owned(), tab)]);
         let origin = "http://industry.example.org".to_owned();
-        let auth = workshop_auth::Auth::new(workshop_auth::Sites { origin })
+        let sites = workshop_auth::Sites::new(origin)
             .with_factories(["acme-web".to_owned()])
             .with_host_sites(true);
-        app.sign_in_with(Arc::new(auth));
+        app.sign_in_with(sites);
         app.behind(Ipv4Addr::LOCALHOST, redact::Secret::new("5ec2e7"));
         let with = format!(
             "cookie: a=b\r\n{CALLER_HEADER}: 203.0.113.7\r\n{CALLER_WORD}: 5ec2e7\r\nx-other: 1\r\n"

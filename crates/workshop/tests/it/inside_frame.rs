@@ -70,7 +70,7 @@ async fn taken(w: &Workshop, annex: &str, key: &[(&str, &str)], code: &str) -> S
 /// annex a session of that person for it: once, and no other annex's.
 #[tokio::test]
 async fn a_code_is_good_at_the_door_of_its_annex() {
-    let (w, _) = workshop().await;
+    let w = workshop().await;
     let handle = handle_of(&w, PERSON);
     let inside = Inside::new(&w.socket);
     let call = Call::none().person(PersonHandle::new(&handle));
@@ -99,7 +99,7 @@ async fn a_code_is_good_at_the_door_of_its_annex() {
 /// The answer is the code alone, which nothing on the way may keep.
 #[tokio::test]
 async fn the_code_is_the_whole_answer() {
-    let (w, _) = workshop().await;
+    let w = workshop().await;
     let handle = handle_of(&w, PERSON);
     let got = asked(&w, &[&handle], &ask(OBEYA, &challenge(VERIFIER))).await;
     assert_eq!(got.status, 200, "{got:?}");
@@ -122,7 +122,7 @@ async fn the_code_is_the_whole_answer() {
 async fn a_page_that_may_not_ask_gets_no_code() {
     const ORIGIN: &str = "This page may not ask for a sign-in.";
     const CHALLENGE: &str = "The sign-in of this page does not read. Open it again.";
-    let (w, _) = workshop().await;
+    let w = workshop().await;
     let handle = handle_of(&w, PERSON);
     let good = challenge(VERIFIER);
     let look_alikes = |origin: &str| {
@@ -171,7 +171,7 @@ async fn a_page_that_may_not_ask_gets_no_code() {
 /// A code is made by a `POST` alone.
 #[tokio::test]
 async fn another_method_is_no_call() {
-    let (w, _) = workshop().await;
+    let w = workshop().await;
     let handle = handle_of(&w, PERSON);
     let with = [("x-industry-person", handle.as_str())];
     let whole = ask(OBEYA, &challenge(VERIFIER));
@@ -205,7 +205,7 @@ async fn with_no_open_door_there_is_nothing_to_sign_in_to() {
 /// comes first: the body is not read, and need not come.
 #[tokio::test]
 async fn without_a_good_handle_nothing_is_read() {
-    let (w, _) = workshop().await;
+    let w = workshop().await;
     let (good, ended) = (handle_of(&w, PERSON), handle_of(&w, PERSON));
     w.app.people().end(&ended);
     let unknown = "0".repeat(64);
@@ -238,7 +238,7 @@ async fn without_a_good_handle_nothing_is_read() {
 /// A sign-in that ends while its call's body is under way gets no code.
 #[tokio::test]
 async fn a_sign_in_that_ends_before_the_body_gets_no_code() {
-    let (w, _) = workshop().await;
+    let w = workshop().await;
     let handle = handle_of(&w, PERSON);
     let whole = ask(OBEYA, &challenge(VERIFIER));
     let (first, rest) = whole.split_at(20);
@@ -266,7 +266,7 @@ async fn a_sign_in_that_ends_before_the_body_gets_no_code() {
 /// before its end, and one that does not come after five seconds.
 #[tokio::test]
 async fn a_body_that_is_none_is_refused() {
-    let (w, _) = workshop().await;
+    let w = workshop().await;
     let handle = handle_of(&w, PERSON);
     let unread = (
         400,
@@ -298,7 +298,7 @@ async fn a_body_that_is_none_is_refused() {
 /// more, the program's next call for that person says that they are signed out.
 #[tokio::test]
 async fn a_token_refused_in_a_frame_signs_the_person_out_of_the_program() {
-    let (w, _) = workshop().await;
+    let w = workshop().await;
     let (handle, other) = (handle_of(&w, "person-2"), handle_of(&w, PERSON));
     let whole = ask(OBEYA, &challenge(VERIFIER));
     let code = asked(&w, &[&handle], &whole).await;

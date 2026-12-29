@@ -113,11 +113,8 @@ fn kept_order(s: &Setup) -> queue::Order {
 /// A frame session of the person at Obeya's door, as Obeya gets one.
 async fn frame(s: &Setup, cookie: &str, door: &[(&str, &str)]) -> String {
     let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
-    let path = format!(
-        "/auth/frame?origin={}&challenge={}",
-        workshop_auth::form("http://obeya.tehas"),
-        workshop_auth::challenge(verifier)
-    );
+    let asked = workshop_auth::challenge(verifier);
+    let path = format!("/auth/frame?origin=http%3A%2F%2Fobeya.tehas&challenge={asked}");
     let ask = ("GET", "industry.tehas", path.as_str());
     let (status, page) = send(s, ask, &[("cookie", cookie)], None).await;
     assert_eq!(status, 200, "{page}");

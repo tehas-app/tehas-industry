@@ -390,7 +390,7 @@ fn is_ticket(name: &str) -> bool {
 
 #[tokio::test]
 async fn every_call_of_the_client_is_answered_or_named() {
-    let (w, _) = Workshop::read().await;
+    let w = Workshop::read().await;
     let person = w.person.clone().unwrap();
     w.people.lock().unwrap().insert(HANDLE.to_owned(), person);
     let mut calls = Vec::new();
@@ -412,7 +412,7 @@ async fn every_call_of_the_client_is_answered_or_named() {
 /// there.
 #[tokio::test]
 async fn a_call_that_is_not_there_says_so() {
-    let (w, _) = Workshop::read().await;
+    let w = Workshop::read().await;
     let ask = async |method: &str, path: &str| {
         let (status, headers, body) = w.call_with_headers(method, path).await;
         let allow = headers.get("allow").map(|v| v.to_str().unwrap());

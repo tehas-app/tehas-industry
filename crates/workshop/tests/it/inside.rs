@@ -28,8 +28,9 @@ use testing::{Port, TestDir};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpStream, UnixStream};
 use tokio::sync::{broadcast, oneshot};
+use workshop::Moment;
 use workshop::web::{App, ViewListAnnexes};
-use workshop_auth::{Auth, Person, Sites, challenge};
+use workshop_auth::{Person, Sites, challenge};
 use workshop_sessions::Sink;
 use workshop_sync::obeya::ObeyaAccess;
 use workshop_sync::{
@@ -129,11 +130,9 @@ pub(crate) struct Workshop {
     /// The people a handle on the socket names, beside those the workshop
     /// has signed in: nobody, until a test says.
     pub(crate) people: Arc<Mutex<BTreeMap<String, Person>>>,
-    /// The web's sessions, of [`Workshop::at`].
-    pub(crate) auth: Option<Arc<Auth>>,
     /// Whether the milestones were not read yet.
     pub(crate) milestones_unread: bool,
-    /// Who the session cookie of [`Workshop::at`] is of.
+    /// Somebody who is signed in, of [`Workshop::at`].
     pub(crate) person: Option<Person>,
 }
 
@@ -179,20 +178,19 @@ impl Workshop {
             _port: held,
             agent,
             people,
-            auth: None,
             milestones_unread: false,
             person: None,
         }
     }
 
     /// One whose reads all came.
-    pub(crate) async fn read() -> (Workshop, String) {
+    pub(crate) async fn read() -> Workshop {
         Workshop::at(State::Read).await
     }
 
     /// One in `state`, else as the route snapshots build it, with Obeya in its
-    /// registry and with the session cookie of [`PERSON`].
-    pub(crate) async fn at(state: State) -> (Workshop, String) {
+    /// registry and with [`PERSON`] signed in.
+    pub(crate) async fn at(state: State) -> Workshop {
         let w = Workshop::bare(own_uid()).await;
         let dir = TestDir::new("inside-registry");
         let settings = crate::annex_door::settings_with(&dir, &[], None);
@@ -204,13 +202,13 @@ impl Workshop {
     /// [`Workshop::read`] with a second factory of its own, `other`, which has a
     /// chat, a repository and a place in all that the board holds, and no ticket
     /// setup.
-    pub(crate) async fn of_two(other: &str) -> (Workshop, String) {
+    pub(crate) async fn of_two(other: &str) -> Workshop {
         let w = Workshop::bare_of(own_uid(), &[FACTORY, other]).await;
         let dir = TestDir::new("inside-registry");
         let settings = crate::annex_door::settings_with(&dir, &[], None);
         let annexes = ViewListAnnexes::of(&settings, &dir.join("repo"));
         w.app.view_list_annexes(annexes);
-        let (w, cookie) = w.in_state(State::Read).await;
+        let w = w.in_state(State::Read).await;
         let app = &w.app;
         let known = app.board().known.lock().unwrap().clone();
         let repos = [(FACTORY, REPO), (other, "acme/another-repo")];
@@ -240,7 +238,7 @@ impl Workshop {
         view.loose.insert(9, item(9, queue::State::CanStart));
         app.synced(other, view, vec![9]).await.unwrap();
         app.note(other, &format!("one of {other}"));
-        (w, cookie)
+        w
     }
 
     /// [`Workshop::read`] of `factories` with the annexes of `annexes`, whose own
@@ -249,7 +247,7 @@ impl Workshop {
         factories: &[&str],
         annexes: ViewListAnnexes,
         door: SocketAddr,
-    ) -> (Workshop, String) {
+    ) -> Workshop {
         let w = Workshop::bare_of(own_uid(), factories).await;
         let access = ObeyaAccess::new(OBEYA.into(), OBEYA_KEY.into());
         w.app
@@ -258,21 +256,18 @@ impl Workshop {
         w.in_state(State::Read).await
     }
 
-    async fn in_state(mut self, state: State) -> (Workshop, String) {
+    async fn in_state(mut self, state: State) -> Workshop {
         let w = &mut self;
         let app = &w.app;
         let mut view = queue::View::default();
         view.loose.insert(9, item(9, queue::State::CanStart));
         app.synced(FACTORY, view, vec![9]).await.unwrap();
         let origin = format!("https://{LANDING}");
-        let auth = Arc::new(
-            Auth::new(Sites {
-                origin: origin.clone(),
-            })
-            .with_factories(app.board().tabs.keys().cloned())
-            .with_host_sites(true),
+        app.sign_in_with(
+            Sites::new(origin)
+                .with_factories(app.board().tabs.keys().cloned())
+                .with_host_sites(true),
         );
-        app.sign_in_with(Arc::clone(&auth));
         app.obeya_with(
             ObeyaAccess::new(OBEYA.into(), OBEYA_KEY.into()).with_factories([FACTORY.to_owned()]),
         );
@@ -320,18 +315,17 @@ impl Workshop {
             app.board().set_live(live, net::now());
         }
         let person = Person::signed_in(PERSON.into(), ACCOUNT.into(), "made-up".into(), i64::MAX);
-        let id = auth.session_for(person.clone(), net::now()).unwrap();
-        let cookie = format!("{}={id}", workshop_auth::cookie_names(&origin).0);
+        let people = w.app.people();
+        people.open(person.clone(), Moment::now()).unwrap();
         w.person = Some(person);
         w.milestones_unread = state == State::MilestonesUnread;
-        w.auth = Some(auth);
-        (self, cookie)
+        self
     }
 
     /// The same, whose factories have public repositories, and take work from
     /// [`PERSON`].
-    pub(crate) async fn open(state: State) -> (Workshop, String) {
-        let (w, cookie) = Workshop::at(state).await;
+    pub(crate) async fn open(state: State) -> Workshop {
+        let w = Workshop::at(state).await;
         let repos = [
             (FACTORY, REPO),
             (OFF, "acme/acme-api"),
@@ -348,7 +342,7 @@ impl Workshop {
             .lock()
             .unwrap()
             .insert(HANDLE.to_owned(), w.person.clone().unwrap());
-        (w, cookie)
+        w
     }
 
     /// Its two doors, as `doors.rs` asks at them.
@@ -491,7 +485,7 @@ async fn a_foreign_uid_is_refused_before_any_answer() {
 
 #[tokio::test]
 async fn each_call_answers_its_model() {
-    let (w, _) = Workshop::open(State::Read).await;
+    let w = Workshop::open(State::Read).await;
     let mut want: status::View = serde_json::from_value(status()).unwrap();
     // The whole pool's running cycles, which the pages draw beside its limit.
     for pool in &mut want.pools {
@@ -517,7 +511,7 @@ async fn each_call_answers_its_model() {
     assert_eq!(hello.proxy, Proxied::Unnamed);
     // A word that somebody wrote by hand is told apart from none, so that the
     // program's log can name the cure, and it goes no further.
-    let (odd, _) = Workshop::open(State::Read).await;
+    let odd = Workshop::open(State::Read).await;
     odd.app
         .behind([192, 0, 2, 1].into(), redact::Secret::new("n0t-hex"));
     let hello: Hello = odd.model("/v1/hello").await;
@@ -568,8 +562,7 @@ async fn each_call_answers_its_model() {
 async fn hello_names_a_milestones_view_only_where_there_is_one() {
     let w = Workshop::bare_of(own_uid(), &[FACTORY, "acme-api"]).await;
     let origin = format!("https://{LANDING}");
-    w.app
-        .sign_in_with(Arc::new(Auth::new(Sites { origin }).with_host_sites(true)));
+    w.app.sign_in_with(Sites::new(origin).with_host_sites(true));
     keep_milestones(&w.app);
     let hello: Hello = w.model("/v1/hello").await;
     assert_eq!(hello.factories, ["acme-api", FACTORY]);
@@ -580,7 +573,7 @@ async fn hello_names_a_milestones_view_only_where_there_is_one() {
 /// the machine's: each age in it is counted from there, and what is stale.
 #[tokio::test]
 async fn the_line_s_rows_are_worked_out_at_the_page_s_moment() {
-    let (w, _) = Workshop::open(State::Read).await;
+    let w = Workshop::open(State::Read).await;
     let cell = |line: &LineRows, label: &str, at: usize| {
         let row = line.rows.iter().find(|(l, _)| l == label);
         row.unwrap_or_else(|| panic!("{label}: {line:?}")).1[at].clone()
@@ -609,7 +602,7 @@ async fn the_line_s_rows_are_worked_out_at_the_page_s_moment() {
 /// here. The count beside it, which the pages draw, and the rows go over.
 #[tokio::test]
 async fn the_token_use_goes_over_without_the_text_of_a_record() {
-    let (w, _) = Workshop::open(State::Read).await;
+    let w = Workshop::open(State::Read).await;
     let mut used = fixture("usage.json");
     used["unreadable"] = json!(3);
     used["first_error"] = json!("line 7: what somebody wrote");
@@ -627,7 +620,7 @@ async fn the_token_use_goes_over_without_the_text_of_a_record() {
 /// whole, and the last one that read goes over as before.
 #[tokio::test]
 async fn a_token_use_that_does_not_read_changes_nothing() {
-    let (w, _) = Workshop::read().await;
+    let w = Workshop::read().await;
     let good = include_str!("../fixtures/usage.json");
     let good: Value = serde_json::from_str(good).unwrap();
     let read = |v: Value| serde_json::from_value::<wire::Answer>(v);
@@ -697,7 +690,7 @@ async fn how_old_a_read_is_and_what_failed_since_go_over() {
             (None, None, failed(Locked)),
         ),
     ] {
-        let (w, _) = Workshop::at(state).await;
+        let w = Workshop::at(state).await;
         let inside = Inside::new(&w.socket);
         let got = inside.usage(&Call::none()).await.unwrap();
         let got = (got.0.last.map(|_| ()), got.0.age, got.0.failed);
@@ -753,7 +746,7 @@ async fn a_read_that_was_not_made_yet_has_one_kind() {
 /// Of two failures in a row the last is the one that is said, with its time.
 #[tokio::test]
 async fn the_last_failure_is_the_one_that_is_said() {
-    let (w, _) = Workshop::read().await;
+    let w = Workshop::read().await;
     let board = w.app.board();
     let at = NOW - 3;
     for f in [
@@ -778,7 +771,7 @@ async fn the_last_failure_is_the_one_that_is_said() {
 /// A clock that went back since a read makes it no younger than now.
 #[tokio::test]
 async fn a_clock_that_goes_back_gives_no_age_below_zero() {
-    let (w, _) = Workshop::read().await;
+    let w = Workshop::read().await;
     let used = serde_json::from_value(fixture("usage.json")).unwrap();
     w.app.set_usage(used, NOW + 60).unwrap();
     w.app.board().set_activity(Vec::new(), NOW + 60);
@@ -791,7 +784,7 @@ async fn a_clock_that_goes_back_gives_no_age_below_zero() {
 /// A good read ends what was said of the failed one before it.
 #[tokio::test]
 async fn a_good_read_ends_the_word_of_a_failed_one() {
-    let (w, _) = Workshop::at(State::ActivityFailed).await;
+    let w = Workshop::at(State::ActivityFailed).await;
     let board = w.app.board();
     board.usage_failed(failed(FailureKind::NoAnswer));
     board.set_activity(Vec::new(), NOW - 5);
@@ -812,7 +805,7 @@ async fn a_good_read_ends_the_word_of_a_failed_one() {
 /// one too old to draw does not.
 #[tokio::test]
 async fn the_token_use_carries_the_last_line_of_seconds() {
-    let (w, _) = Workshop::open(State::Seconds).await;
+    let w = Workshop::open(State::Seconds).await;
     let line = |v: &Value| v.get("live_line").cloned();
     let sent: Value = w.model("/v1/usage").await;
     assert_eq!(line(&sent), Some(live_line(true)));
@@ -874,7 +867,7 @@ async fn no_text_of_an_error_reaches_a_page() {
         for said in [of_gate, of_memory.to_string()] {
             assert!(said.contains(WORD), "{said}: it shows nothing");
         }
-        let (w, _) = Workshop::open(State::UsageUnread).await;
+        let w = Workshop::open(State::UsageUnread).await;
         let usage = keep_usage(Arc::clone(&w.app), gate, WORD.to_owned());
         let path = memory.clone();
         let activity = keep_activity(Arc::clone(&w.app), move |_| path.clone());
@@ -916,7 +909,7 @@ async fn no_text_of_an_error_reaches_a_page() {
 fn the_program_finds_the_socket_of_a_workshop_started_again() {
     let runtime = || tokio::runtime::Runtime::new().unwrap();
     let (first, second, own) = (runtime(), runtime(), runtime());
-    let (w, _) = first.block_on(Workshop::read());
+    let w = first.block_on(Workshop::read());
     let program = own.block_on(Program::start(&w));
     let page = |cookie: &str| {
         own.block_on(async {
@@ -933,7 +926,7 @@ fn the_program_finds_the_socket_of_a_workshop_started_again() {
     // Asked while nobody answers, whatever it says of that.
     page(&cookie);
 
-    let (new, _) = second.block_on(Workshop::read());
+    let new = second.block_on(Workshop::read());
     let person = new.person.clone().unwrap();
     let handle = "made-up".to_owned();
     new.people.lock().unwrap().insert(handle, person);
@@ -950,7 +943,7 @@ fn the_program_finds_the_socket_of_a_workshop_started_again() {
 /// one every line of the root's `Cargo.toml` pins and the program's are one.
 #[tokio::test]
 async fn hello_names_the_pinned_tag_and_industrys_version() {
-    let (w, _) = Workshop::read().await;
+    let w = Workshop::read().await;
     let hello: Hello = w.model("/v1/hello").await;
     assert_eq!(hello.api, interface_program::API_VERSION);
     assert_eq!(hello.interface, interface_program::INTERFACE_TAG);

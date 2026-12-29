@@ -460,9 +460,7 @@ mod tests {
         let dir = testing::TestDir::new("workshop-who");
         let store = Arc::new(Store::open(&dir.path().join("chat.db")).unwrap());
         let app = App::new(store, broadcast::channel(16).0, Vec::new());
-        app.sign_in_with(Arc::new(Auth::new(auth::Sites {
-            origin: "http://industry.tehas".to_owned(),
-        })));
+        app.sign_in_with(Sites::new("http://industry.tehas".to_owned()));
         let access = ObeyaAccess::new("http://obeya.tehas".to_owned(), key_of(OBEYA));
         app.obeya_with(access.with_factories([WEB.to_owned()]));
         let other = crate::AnnexAccess::new("http://b.tehas".to_owned(), [WEB.to_owned()]);

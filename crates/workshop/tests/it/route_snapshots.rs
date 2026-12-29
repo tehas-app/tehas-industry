@@ -34,7 +34,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
 use workshop::web::{App, Sender};
-use workshop_auth::{Auth, Person, Sites, challenge};
+use workshop_auth::{Person, Sites, challenge};
 use workshop_sessions::{Relay, Sink};
 use workshop_sync::Known;
 use workshop_sync::Store;
@@ -122,13 +122,10 @@ impl Rig {
             key: Secret::new(KEY),
             factories: BTreeSet::from([FACTORY.to_owned()]),
         }]);
-        let sites = Sites {
-            origin: format!("http://{INDUSTRY}"),
-        };
-        let auth = Auth::new(sites)
+        let sites = Sites::new(format!("http://{INDUSTRY}"))
             .with_factories([FACTORY.to_owned()])
             .with_host_sites(true);
-        app.sign_in_with(Arc::new(auth));
+        app.sign_in_with(sites);
         app.obeya_with(
             ObeyaAccess::new(OBEYA.into(), OBEYA_KEY.into()).with_factories([FACTORY.to_owned()]),
         );

@@ -20,7 +20,7 @@ use tehas_ports::{AccountKind, Actor, Caller, Outcome, PersonKey, Scope, Site, S
 use tokio::net::{TcpStream, UnixStream};
 use tokio::sync::watch;
 use workshop::web::page_ask;
-use workshop_auth::{Auth, Person, Sites};
+use workshop_auth::{Person, Sites};
 use workshop_sync::obeya::{NOT_A_READER, ObeyaAccess};
 use workshop_sync::ticket_chat::{Fut, Setup};
 use workshop_sync::{Answering, Floor, GatePlace as Place, Known};
@@ -169,7 +169,7 @@ async fn rig() -> Rig {
         endpoints: Vec::new(),
     });
     let origin = format!("http://{LANDING}");
-    w.app.sign_in_with(Arc::new(Auth::new(Sites { origin })));
+    w.app.sign_in_with(Sites::new(origin));
     w.app.obeya_with(
         ObeyaAccess::new(OBEYA.into(), OBEYA_KEY.into()).with_factories([FACTORY.to_owned()]),
     );

@@ -217,9 +217,8 @@ impl App {
         // share its answer have it: they came later, as other sign-ins may.
         if let Err(r) = &got
             && r.signed_out
-            && let Some(auth) = self.auth.get()
         {
-            self.refused_by_provider(auth, person);
+            self.refused_by_provider(person);
         }
         let ended = got.as_ref().map(|_| ());
         self.rights.ended(f, person, began.elapsed(), ended);
@@ -383,7 +382,6 @@ impl App {
         person: &auth::Person,
         f: &str,
     ) -> Option<Response<Out>> {
-        self.auth.get()?;
         let known = lock(&self.board.known).clone();
         if !known.repos.contains_key(f) {
             let theirs = known.factories.contains(f) && self.shows_labeller(f, &person.login);
@@ -533,7 +531,7 @@ pub(super) mod tests {
         let held = gate.0;
         let site = Faulty::new(FakeSite::new(&world))
             .on(Op::CodeHost(CodeHostOp::Facts), Fault::Held(held));
-        let (app, _) = shop(&d, site);
+        let app = shop(&d, site);
         let asks = tokio::spawn({
             let (app, jules) = (Arc::clone(&app), jules.clone());
             async move { app.read_gate(&jules, "acme-web").await }
@@ -764,13 +762,10 @@ pub(super) mod tests {
     pub(in crate::web) fn shop(
         d: &testing::TestDir,
         site: impl tehas_ports::Site + 'static,
-    ) -> (Arc<App>, Arc<Auth>) {
+    ) -> Arc<App> {
         let store = Arc::new(Store::open(&d.path().join("chat.db")).unwrap());
         let app = App::new(store, broadcast::channel(16).0, Vec::new());
-        let auth = Arc::new(Auth::new(auth::Sites {
-            origin: "http://industry.tehas".to_owned(),
-        }));
-        app.sign_in_with(Arc::clone(&auth));
+        app.sign_in_with(Sites::new("http://industry.tehas".to_owned()));
         app.set_known(Known {
             factories: BTreeSet::from(["acme-web".to_owned()]),
             repos: BTreeMap::from([("acme-web".to_owned(), "acme/acme-web".to_owned())]),
@@ -789,7 +784,7 @@ pub(super) mod tests {
                 Arc::new(site) as Arc<dyn tehas_ports::Site>,
             )]),
         );
-        (app, auth)
+        app
     }
 
     /// What GitHub said of a person counts for [`ticket_acts::KEEP`]: a
@@ -804,8 +799,8 @@ pub(super) mod tests {
         let site = Faulty::new(FakeSite::new(&world))
             .on(facts, Fault::Forbidden)
             .after(1);
-        let (app, auth) = shop(&d, site);
-        auth.session_for(jules.clone(), now()).unwrap();
+        let app = shop(&d, site);
+        app.people.open(jules.clone(), Moment::now()).unwrap();
         let ask = || async {
             let got = app.read_gate(&jules, "acme-web").await;
             got.map_or(Ok(()), |r| Err(r.status()))
@@ -830,7 +825,7 @@ pub(super) mod tests {
         let site = Faulty::new(FakeSite::new(&world))
             .on(Op::CodeHost(CodeHostOp::Facts), Fault::Forbidden)
             .by(me);
-        let app = shop(&d, site).0;
+        let app = shop(&d, site);
         app.board().set_activity(
             vec![workshop_sync::Act {
                 seq: 1,
@@ -870,7 +865,7 @@ pub(super) mod tests {
     ) -> (Arc<App>, auth::Person) {
         let person = auth::Person::new("person-1".into(), "made-up".into());
         let world = World::new().private().person(person.key(), "person-1");
-        (shop(d, site(&world)).0, person)
+        (shop(d, site(&world)), person)
     }
 
     /// A question that got no word is asked again after half a minute.
@@ -932,8 +927,7 @@ pub(super) mod tests {
     async fn a_kept_word_is_not_waited_for() {
         let d = testing::TestDir::new("reader-turn");
         let (app, person) = one_factory(&d, |world| Faulty::new(FakeSite::new(world)));
-        let auth = app.auth.get().unwrap();
-        auth.session_for(person.clone(), now()).unwrap();
+        app.people.open(person.clone(), Moment::now()).unwrap();
         assert!(app.press_gate(&person, "acme-web").await.is_none());
         let _asks_again = app.rights.turn("acme-web", &person).await;
         let gate = app.press_gate(&person, "acme-web");
