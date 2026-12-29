@@ -1773,6 +1773,10 @@ async fn a_path_that_is_not_plain_under_the_door_says_the_served_apis() {
             "{path}: {:?}",
             resp.headers()
         );
+        // The port says them with every answer, so it tells no annex by them.
+        let got = r.doors.at_the_port(("GET", LANDING, path), &key, "").await;
+        assert_eq!(got.headers["x-industry-apis"], want, "{path}");
+        assert!([400, 404].contains(&got.status), "{path}: {got:?}");
     }
 }
 
@@ -8226,8 +8230,7 @@ async fn a_long_output_is_filed_with_its_newest_lines() {
 
 /// The same doors give a body that stops coming its time, ten seconds for a
 /// press and thirty for a report and a sign-in, and say to send it again. The
-/// connection is closed. Those of thirty are asked at the old web server: the
-/// port gives a body that rests the same thirty seconds, and says less.
+/// connection is closed.
 #[tokio::test]
 async fn the_obeya_post_doors_give_a_body_its_time() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -8251,10 +8254,7 @@ async fn the_obeya_post_doors_give_a_body_its_time() {
     let doors = doors.map(|rest| format!("/annex/obeya/f/{FACTORY}/{rest}"));
     for path in doors.into_iter().chain(["/annex/obeya/take".to_owned()]) {
         let slow = path.ends_with("/report") || path.ends_with("/take");
-        let mut c = match slow {
-            true => TcpStream::connect(r.addr).await.unwrap(),
-            false => r.doors.port_line().await,
-        };
+        let mut c = r.doors.port_line().await;
         let head = format!(
             "POST {path} HTTP/1.1\r\nhost: {LANDING}\r\nx-industry-annex: obeya\r\n\
              x-industry-annex-key: {OBEYA_KEY}\r\nx-industry-session: {session}\r\n\
