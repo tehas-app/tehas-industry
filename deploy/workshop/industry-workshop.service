@@ -12,7 +12,7 @@
 # not run as millwright: each session is asked of the agent's socket and
 # runs in a unit of its own, as the agent's user.
 [Unit]
-Description=industry-workshop: a millwright per factory, the chat and the landing page
+Description=industry-workshop: a millwright per factory and the chat beside its queue
 After=network-online.target industry-workshop-relay.service
 Wants=network-online.target industry-workshop-relay.service
 

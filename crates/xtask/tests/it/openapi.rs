@@ -531,7 +531,7 @@ fn doc_schemes(text: &str) -> BTreeMap<String, BTreeMap<String, String>> {
 /// read through the reader itself: the mapping shares the table's owner. A
 /// public route of no source there, the senders', has no owner, so [`NAMED`]
 /// alone says where each of its faults is. The routes that the Interface's
-/// program answers are not here: its own tests hold what they say.
+/// program answers are not here but in [`THEIRS`].
 fn route_owners() -> BTreeMap<String, Vec<(String, String)>> {
     let sources: Vec<&str> = ROUTES
         .iter()
@@ -1463,6 +1463,87 @@ fn the_documented_faults_answer_in_the_code() {
         }
     }
     assert!(checked > 40, "the faults checked: {checked}");
+}
+
+const RELAY_GET: &str = "GET /relay/<annex>/<path>";
+const RELAY_POST: &str = "POST /relay/<annex>/<path>";
+const VIEW: &str = "GET /v/<part>/<view>";
+const FRAME: &str = "GET /auth/frame";
+const PROGRAM_RELAY: &str = "crates/program/src/relay.rs";
+
+/// The faults the document names for the routes of the landing site that the
+/// Interface's program answers, each with the function there that says it, or the
+/// one here whose answer the program passes on.
+#[rustfmt::skip]
+const THEIRS: [(&str, u16, &str, &str, &str); 27] = [
+    (RELAY_GET, 400, PROGRAM_RELAY, "answer", "a relay header named twice, a path or a version"),
+    (RELAY_GET, 401, PROGRAM_RELAY, "answer", "no session"),
+    (RELAY_GET, 403, PROGRAM_RELAY, "answer", "a call that is not the page's own"),
+    (RELAY_GET, 404, PROGRAM_RELAY, "answer", "no annex of the name"),
+    (RELAY_GET, 409, PROGRAM_RELAY, "industrys", "reload"),
+    (RELAY_GET, 429, PROGRAM_RELAY, "no_stream", "no place for a stream"),
+    (RELAY_GET, 502, PROGRAM_RELAY, "unreadable", "an answer that is not passed on"),
+    (RELAY_GET, 503, PROGRAM_RELAY, "not_answering", "down"),
+    (RELAY_GET, 504, PROGRAM_RELAY, "failed", "no answer in time"),
+    (RELAY_POST, 400, PROGRAM_RELAY, "answer", "as the read, and a method"),
+    (RELAY_POST, 401, PROGRAM_RELAY, "answer", "no session"),
+    (RELAY_POST, 403, PROGRAM_RELAY, "answer", "a call that is not the page's own"),
+    (RELAY_POST, 404, PROGRAM_RELAY, "answer", "no annex of the name"),
+    (RELAY_POST, 409, PROGRAM_RELAY, "industrys", "reload"),
+    (RELAY_POST, 413, PROGRAM_RELAY, "json_of", "a body over the limit"),
+    (RELAY_POST, 429, PROGRAM_RELAY, "no_call", "no place for a press"),
+    (RELAY_POST, 502, PROGRAM_RELAY, "unreadable", "an answer that is not passed on"),
+    (RELAY_POST, 503, PROGRAM_RELAY, "not_answering", "down"),
+    (RELAY_POST, 504, PROGRAM_RELAY, "failed", "no answer in time"),
+    (VIEW, 404, "crates/program/src/web.rs", "not_found", "view_page -> not_found_of"),
+    (VIEW, 429, "crates/program/src/door.rs", "words", "no_page, one's own share"),
+    (VIEW, 502, "crates/program/src/reader.rs", "unsure", "view_page -> unsure or awaited"),
+    (VIEW, 503, "crates/program/src/door.rs", "words", "no_page, all places"),
+    (FRAME, 400, "crates/auth/src/sign_in.rs", "frame", "an origin or a challenge that is none"),
+    (FRAME, 404, INSIDE_FRAME, "frame", "no annex's door is open: industry's answer, passed on"),
+    (FRAME, 429, "crates/program/src/door.rs", "words", "no_page, one's own share"),
+    (FRAME, 503, INSIDE_FRAME, "frame", "no code: industry's answer, passed on"),
+];
+const INSIDE_FRAME: &str = "crates/workshop/src/inside/frame.rs";
+
+/// What the document says of the routes of [`THEIRS`] is what the Interface that
+/// industry is built with answers: the same faults, no more and no fewer, and
+/// each said by its function. The relay's file says no fault that is not named.
+#[test]
+fn the_documented_faults_of_the_interface_s_routes_answer_in_its_code() {
+    let ops = doc_ops(&doc_text());
+    let theirs = checkout(&root()).unwrap_or_else(|e| panic!("{e}"));
+    let text = |file: &str| {
+        let folder = if file == INSIDE_FRAME {
+            root()
+        } else {
+            theirs.clone()
+        };
+        let raw = std::fs::read_to_string(folder.join(file)).unwrap();
+        code_only(raw.split("#[cfg(test)]\nmod ").next().unwrap())
+    };
+    for (route, n, file, func, why) in THEIRS {
+        assert!(
+            answers(&text(file), file, func, n),
+            "{route} {n}, {file} {func}: {why}"
+        );
+    }
+    let named = |of: &str| -> BTreeSet<u16> {
+        let its = THEIRS.iter().filter(|(route, ..)| *route == of);
+        its.map(|(_, n, ..)| *n).collect()
+    };
+    for route in [RELAY_GET, RELAY_POST, VIEW, FRAME] {
+        let faults = ops[route].statuses.iter().filter(|n| **n >= 400);
+        assert_eq!(
+            faults.copied().collect::<BTreeSet<_>>(),
+            named(route),
+            "{route}"
+        );
+    }
+    let relay = text(PROGRAM_RELAY);
+    let said = (400..600).filter(|n| status_name(*n).is_some() && says(&relay, PROGRAM_RELAY, *n));
+    let both = &named(RELAY_GET) | &named(RELAY_POST);
+    assert_eq!(said.collect::<BTreeSet<_>>(), both, "the relay's own file");
 }
 
 /// The other way of the refs above: no schema published in `api/` may be

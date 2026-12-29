@@ -2084,3 +2084,43 @@ NO_PARK_REFINE	#3472
 prototype/oracle	tehas-app/tehas-interface#186
 oracle-fixture	tehas-app/tehas-interface#186
 ViewListAnnexes::one_at	tehas-app/tehas-interface#186
+
+# The workshop's old web server: the pages it drew, its bar, its relay for a
+# page, its files of the annexes' views and its shares of live streams. The
+# Interface's program answers people.
+App::usage_json	tehas-app/tehas-interface#186
+\bWORKSHOP_MOST\b	tehas-app/tehas-interface#186
+\bWORKSHOP_KEPT\b	tehas-app/tehas-interface#186
+\bCORE_MENU\b	tehas-app/tehas-interface#186
+\bCORE_PART\b	tehas-app/tehas-interface#186
+\bCoreItem\b	tehas-app/tehas-interface#186
+\bCoreShown\b	tehas-app/tehas-interface#186
+\bOfferedAt\b	tehas-app/tehas-interface#186
+\bMETHOD_HEADER\b	tehas-app/tehas-interface#186
+\bACCOUNT_HEADER\b	tehas-app/tehas-interface#186
+\bOTHER_PERSON_HEADER\b	tehas-app/tehas-interface#186
+\bticket_links\b	tehas-app/tehas-interface#186
+\bh_landing\b	tehas-app/tehas-interface#186
+\bh_landing_live\b	tehas-app/tehas-interface#186
+\bh_factory_page\b	tehas-app/tehas-interface#186
+\bh_milestones_page\b	tehas-app/tehas-interface#186
+\bh_releases_page\b	tehas-app/tehas-interface#186
+\bh_chat_data\b	tehas-app/tehas-interface#186
+\bh_view_page\b	tehas-app/tehas-interface#186
+\bh_usage_json\b	tehas-app/tehas-interface#186
+\bh_signin\b	tehas-app/tehas-interface#186
+\bh_signout\b	tehas-app/tehas-interface#186
+\bh_callback\b	tehas-app/tehas-interface#186
+\blanding_router\b	tehas-app/tehas-interface#186
+\bchat_router\b	tehas-app/tehas-interface#186
+\bfactory_router\b	tehas-app/tehas-interface#186
+\bhost_router\b	tehas-app/tehas-interface#186
+\bauth_router\b	tehas-app/tehas-interface#186
+\bshell_bar\b	tehas-app/tehas-interface#186
+\bframing_policy\b	tehas-app/tehas-interface#186
+\bplugin_views\b	tehas-app/tehas-interface#186
+\brelay_session\b	tehas-app/tehas-interface#186
+\bstream_place\b	tehas-app/tehas-interface#186
+\bstart_sign_in\b	tehas-app/tehas-interface#186
+\bfinish_sign_in\b	tehas-app/tehas-interface#186
+site::gzip	tehas-app/tehas-interface#186

@@ -740,6 +740,37 @@ mod tests {
         assert_eq!(said.matches("event: signed_out").count(), 1, "{said}");
     }
 
+    /// A stream of a factory without a chat, whose repository the workshop does
+    /// not know, goes on for the people on the factory's own list alone.
+    #[tokio::test(start_paused = true)]
+    async fn a_chatless_factorys_stream_ends_for_who_leaves_its_list() {
+        const API: &str = "acme-api";
+        let r = rig(9).await;
+        lock(&r.app.board.known).factories.insert(API.to_owned());
+        let file = r._d.path().join("instance.env");
+        let listed = |names: &str| {
+            std::fs::write(&file, format!("TEHAS_ALLOWED_LABELERS=\"{names}\"\n")).unwrap();
+            let setup = TicketSetup {
+                factory: API.to_owned(),
+                repo: String::new(),
+                tickets: settings::Tickets::Managed,
+                markers: Default::default(),
+                machine: Default::default(),
+            };
+            let instance = file.clone();
+            r.app
+                .read_labellers(&[labellers::Chatless { setup, instance }]);
+        };
+        listed("jules mona");
+        let (_tx, rx) = mpsc::channel(1);
+        let (app, answer) = (Arc::clone(&r.app), Response::new(Out::new(Sse(rx))));
+        let held = app.watched(answer, r.person(), Session::Frame(r.frame()), API);
+        let mut body = held.into_body();
+        assert!(!ends(&mut body, 40).await, "it ended for one on the list");
+        listed("mona");
+        assert!(ends(&mut body, 16).await, "it went on");
+    }
+
     /// A sign-out ends the frame sessions of its sign-in. Their streams end with
     /// that word and ask nothing, and the person's sign-in in another browser
     /// stays.

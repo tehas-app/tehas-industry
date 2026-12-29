@@ -194,6 +194,32 @@ mod tests {
         assert!(size_of_val(&app.keyed(nothing)) < 2048);
     }
 
+    /// A site where people sign in goes by its whole name, under the suffix of
+    /// the settings. A factory's own site holds no session, and goes by any.
+    #[test]
+    fn a_site_with_a_session_goes_by_its_whole_name() {
+        let dir = testing::TestDir::new("passed-on-names");
+        let store = Arc::new(Store::open(&dir.path().join("chat.db")).unwrap());
+        let (notify, _) = tokio::sync::broadcast::channel(1);
+        let tab: Arc<dyn workshop_sessions::Sink> = Arc::new(Still);
+        let app = App::new(store, notify, vec![("acme-web".to_owned(), tab)]);
+        let origin = "http://industry.example.org".to_owned();
+        let auth = Auth::new(auth::Sites { origin }).with_factories(["acme-web".to_owned()]);
+        app.sign_in_with(Arc::new(auth));
+        for (name, own, elsewhere) in [
+            ("industry", true, false),
+            ("chat", true, false),
+            ("acme-web", true, true),
+        ] {
+            let is = |suffix: &str| app.site_of(&format!("{name}.{suffix}")).is_some();
+            assert_eq!(
+                (is("example.org"), is("example.net")),
+                (own, elsewhere),
+                "{name}"
+            );
+        }
+    }
+
     /// The two lists, on every kind of site: what one site has, no other has,
     /// an annex's view site and a host site nothing.
     #[test]

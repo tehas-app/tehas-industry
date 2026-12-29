@@ -1,18 +1,14 @@
-//! The HTTP side of industry-workshop: the pages, each factory's lines and
-//! queue, the stream that keeps every window in step, and who is at the
-//! controls.
+//! What industry-workshop knows and does for the people the Interface's program
+//! answers: each factory's lines and queue, the tickets and the milestones, who
+//! may read and press, and who is at the controls. The program asks for it on its
+//! own socket (`inside/`); the annexes and the senders ask here with their keys.
 //!
-//! The site is chosen by the `Host` header's first label: `chat` for the
-//! chat, `industry` for the landing page and each factory's token page, a
-//! factory of `[workshop]` for that factory's site, where only `/host/` is
-//! served (spec `docs/specs/2026-11-08-host-bridge.md`): the host bridge's
-//! answer and a way on to the host site, and no session. `<factory>-host` is
-//! that factory's host site, where the ticket page and its session are.
-//! `<annex>-view` is an annex's view site, its embedded plugin files read
-//! only from the vouched copy, with no session (`annex_view`, #2528).
-//! Anything else is not found. Every window of a factory sees the same lines
-//! and queue; only the window at the controls may send a message or move the
-//! queue, and the server, not the page, decides that.
+//! The site a call is for is chosen by the `Host` header's first label: `chat`,
+//! `industry` for the landing site, a factory of `[workshop]` for its own site,
+//! `<factory>-host` for its host site and `<annex>-view` for an annex's view
+//! site. Any other name is not found. Every window of a factory sees the same
+//! lines and queue; only the window at the controls may send a message or move
+//! the queue, and the workshop, not the page, decides that.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::convert::Infallible;
@@ -98,7 +94,6 @@ pub(crate) mod relay;
 mod seen;
 mod streams;
 mod trade;
-mod view_page;
 // The 409 a held comment key answers, said by the tests through its owner
 // rather than a copy of the words.
 pub use obeya::KEY_ON_WAY;

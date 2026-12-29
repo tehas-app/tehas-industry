@@ -9,7 +9,6 @@
 //! secret readers, hex, the constant-time compare and random bytes are
 //! `settings::secrets`.
 
-pub mod gzip;
 pub mod modules;
 
 pub use interface_site::{escape, markdown, theme};

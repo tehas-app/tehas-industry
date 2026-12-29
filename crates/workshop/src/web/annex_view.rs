@@ -1,63 +1,28 @@
-//! An annex's view site, `<annex>-view` (tehas-app/tehas-industry#2528):
-//! the annex's embedded plugin files, served read only from the copy
-//! industry vouched for, on one exact origin per annex, so a later step
-//! can frame them. Nothing frames them yet.
+//! Which version of an annex's view may be framed (tehas-app/tehas-industry#2528).
+//! The Interface's program serves the files of a view; the workshop says which
+//! release of them is vouched for and pinned now, and refuses the calls of a
+//! frame of another one.
 //!
-//! `industry annex apply` pushes the copy into this container, root's and
-//! read only, under [`FOLDER`], one folder per annex: the annex's vouched
-//! set, the tag it was vouched at among it, and its `plugin/<name>/`
-//! files. Beside each copy,
-//! not in it, the apply writes the copy's set in the same swap, root's and
-//! read only ([`SET_BESIDE`]). [`FOLDER`] is root's and outside the
-//! workshop's state, so the workshop's user, who runs the sessions, can
-//! neither change a copy or its set nor rename either aside. The copy is
-//! never trusted on its own: every serve reads the set beside it, never
-//! the one inside it, serves only while that set names the tag the
-//! workshop's settings clone pins now, read from the clone's
-//! `industry.toml` at serve time, not at boot ([`Pins`]), checks the
-//! plugin's index against its package digest there and the file against
-//! its line in the index, and refuses a link anywhere on the way. So once
-//! the pin moves, the old copy is not served; once the apply has swapped
-//! in the copy of the new tag and the clone pins that tag, that copy is
-//! served at once, with no restart (the apply pulls the clone, reads its
-//! pin and names one that is not its tag). A clone whose `industry.toml`
-//! cannot be read or parsed serves nothing.
+//! `industry annex apply` pushes a copy of the annex's embedded plugins into this
+//! container, root's and read only, under [`FOLDER`], one folder for each annex.
+//! Beside each copy, not in it, the apply writes the copy's set in the same swap,
+//! root's and read only ([`SET_BESIDE`]): the annex, the tag it was vouched at
+//! and each plugin's package digest. [`FOLDER`] is outside the workshop's state,
+//! so the workshop's user, who runs the sessions, can change neither. A set
+//! counts only while it names the tag that the settings clone pins now, read
+//! from the clone's `industry.toml` at each look, not at boot ([`Pins`]). A
+//! clone that cannot be read or parsed pins nothing.
 //!
-//! The site reads no session and sets no cookie: it never reaches the
-//! gate, the sign-in or a table. It answers `GET` alone, with
-//! a policy of its own origin alone ([`policy`]), `nosniff`, a type from
-//! [`KINDS`] and a `frame-ancestors` of the landing site alone. Anything else, an
-//! annex this industry does not serve, one off or removed when the
-//! workshop started, a copy of a release the clone's pin moved away from,
-//! a clone that cannot be read, a path that is not plain, a path not in the index, a digest that does not match, a
-//! link, a type not listed, a file larger than [`LARGEST`]: 404, with the
-//! one body every other unknown path has.
-//!
-//! Each file is served at `/plugin/<name>/<path>` and under its version,
-//! `/_v/<version>/plugin/<name>/<path>` (#2582), the scheme the factory's
-//! plugin gate has (tehas-app/tehas-factory#4617). The version is the
-//! first 16 hex digits of the plugin's package digest in the set beside
-//! the copy, so it changes whenever a byte of the plugin does. A file
-//! that is not a page, under that version, is kept for good; a page and
-//! a file on a plain path are `no-store`, and a refusal keeps
-//! `no-cache`; no answer has an `ETag`. Another version
-//! is the one 404, never the bytes installed now, so a room left open
-//! across an apply fails where it shows and a reload gets the new version
-//! whole. A navigation to a plain path is a 303 to the same path and
-//! query under the version, and the view's relative URLs then resolve
-//! under it by themselves. A plugin whose vouched manifest declares view
-//! modules may compile WebAssembly; no other may.
-//!
-//! The site serves no kit. If it comes to serve one for a 2.x view, it
-//! serves it at `/_kit/_v/<kit version>/<file>`, the version being the
-//! first 16 hex digits of the sha256 of the kit's `MANIFEST`, and the
-//! page's import map names the kit there, as the factory does
-//! (tehas-app/tehas-factory#4618).
+//! A version is the first 16 hex digits of the plugin's package digest in the
+//! set, so it changes whenever a byte of the plugin does, and a room left open
+//! across an apply is told to load again.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+
+use super::App;
 
 /// The folder that holds the annexes' view copies, one folder per annex
 /// named for it, each with its set beside it: what service-containers'
@@ -70,17 +35,16 @@ pub(crate) const FOLDER: &str = "/var/lib/industry-annex-views";
 /// (service-containers' `workshop::ANNEX_VIEW_SET`).
 const SET_BESIDE: &str = ".set.json";
 
-/// The most bytes the site reads of one file of a copy, its set or an
-/// index (#2557). Every serve reads and hashes the file it answers with,
-/// so this bounds the cost of one; a larger file is refused, with its
-/// reason in the workshop's log, and never read whole.
+/// The most bytes that are read of a set (#2557). Each look reads the whole
+/// file, so this bounds the cost of one; a larger file vouches for nothing, with
+/// its reason in the workshop's log, and is never read whole.
 const LARGEST: u64 = 16 * 1024 * 1024;
 
-/// The annexes whose view files this workshop serves: those of the
+/// The annexes whose views this workshop vouches for: those of the
 /// registry the settings register with a release and turn on for at least
 /// one factory, read when the workshop starts. One off or removed is not
 /// among them. The tag each is pinned at is not taken from here but read
-/// at serve time ([`Pins`], #2528).
+/// at each look ([`Pins`], #2528).
 pub(crate) fn served(s: &settings::Settings) -> BTreeSet<String> {
     s.registry
         .iter()
@@ -195,6 +159,25 @@ impl Pins {
     }
 }
 
+impl App {
+    /// The factories annex `annex` is on for ([`App::annex_on_for`]), by
+    /// name. None for an annex whose door is shut.
+    pub(crate) fn annex_factories(&self, annex: &str) -> Vec<&str> {
+        self.board
+            .tabs
+            .keys()
+            .map(String::as_str)
+            .filter(|f| self.annex_on_for(annex, f))
+            .collect()
+    }
+
+    /// Whether annex `annex` is on for factory `f`: a factory this
+    /// workshop runs that the annex, one whose door this run holds, serves.
+    pub(super) fn annex_on_for(&self, annex: &str, f: &str) -> bool {
+        self.board.tabs.contains_key(f) && self.door(annex).is_some_and(|d| d.access.serves(f))
+    }
+}
+
 /// The annex whose view site `first`, a host's first label, names:
 /// `<annex>-view` ([`settings::view::annex::VIEW_LABEL`]), of the built-in
 /// registry or one `registered` says the settings' registry holds.
@@ -286,11 +269,10 @@ fn read_plain(copy: &Path, parts: &[&str]) -> Option<Vec<u8>> {
     Some(bytes)
 }
 
-/// Says in the workshop's log that the file at `at` is not served for
-/// its size.
+/// Says in the workshop's log that the file at `at` is too large to be read.
 fn too_large(at: &Path) {
     eprintln!(
-        "industry-workshop: annex view: {} is larger than {LARGEST} bytes, the most the view site reads; not served",
+        "industry-workshop: annex view: {} is larger than {LARGEST} bytes, the most that is read of it; it vouches for nothing",
         at.display()
     );
 }
@@ -341,6 +323,28 @@ mod tests {
         // path no test host has: the copy carries one that reads beside it.
         testing::give_example_listener_cert(&repo, settings::adapter_cert_set);
         repo
+    }
+
+    /// A view's site is named by the annex's name and the label after it, whole, and
+    /// by an annex that is there.
+    #[test]
+    fn a_view_site_is_named_by_a_registered_annex_alone() {
+        let of = |first: &str| annex_of(first, |name| name == "memo");
+        assert_eq!(of("memo-view").as_deref(), Some("memo"));
+        let built_in = format!("{ANNEX}-view");
+        assert_eq!(of(&built_in).as_deref(), Some(ANNEX));
+        for first in [
+            "memo",
+            "memo-view-view",
+            "xmemo-view",
+            "memo-viewx",
+            "-view",
+            "",
+            "Memo-view",
+            "other-view",
+        ] {
+            assert_eq!(of(first), None, "{first:?}");
+        }
     }
 
     /// The industry file of the settings at `repo`, by the name settings

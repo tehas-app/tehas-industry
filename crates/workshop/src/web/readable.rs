@@ -261,9 +261,6 @@ impl Readable {
     }
 }
 
-#[cfg(test)]
-impl Readable {}
-
 /// Whom an answer is for: their login, or None for nobody signed in, and what
 /// they may read.
 #[derive(Clone, Debug, Default)]
