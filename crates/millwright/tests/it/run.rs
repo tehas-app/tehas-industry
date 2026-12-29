@@ -67,6 +67,7 @@ fn factory() -> Factory {
         // dave can write to the repository but is not on the list.
         allowed: vec!["alice".into(), "carol".into(), "scribe[bot]".into()],
         bot_id: None,
+        needs_spec: false,
     }
 }
 
@@ -449,6 +450,44 @@ impl HostStart for Host {
     async fn start(&self, project: &str, issue: u64) -> Result<(), NotStarted> {
         self.asked.borrow_mut().push((project.to_owned(), issue));
         self.fails.clone().map_or(Ok(()), Err)
+    }
+}
+
+/// A factory of tehas 2.4 skips a host start of an issue without a spec block and says so in
+/// its log alone, so millwright leaves the issue to a person with the reason, park or no park,
+/// and starts nothing. With the block, or on an older factory, it starts as before.
+#[tokio::test(flavor = "current_thread")]
+async fn an_issue_without_a_spec_block_is_a_persons_where_the_factory_needs_one() {
+    let block = "```pi-spec v1\n{\"problem\": \"p\"}\n```\n";
+    let two = format!("{block}\n{block}");
+    for (needs_spec, text, with_marker, starts) in [
+        (true, "Add an export.", true, false),
+        (true, "Add an export.", false, false),
+        (true, "```pi-spec v1\nno json\n```", true, false),
+        (true, two.as_str(), true, false),
+        (true, block, true, true),
+        (false, "Add an export.", true, true),
+    ] {
+        let w = parked(world(), 7, with_marker).ticket(7, |t| t.text(text));
+        let s = site(&w);
+        let index = synced(&s, BASE).await;
+        let host = Host::default();
+        let f = Factory {
+            needs_spec,
+            ..factory()
+        };
+        let model = canned(RETRY);
+        millwright::run(&s, &Said::default(), &model, &index, &f, &host)
+            .await
+            .unwrap();
+        assert_eq!(host.asked.borrow().len(), usize::from(starts), "{text}");
+        let all = writes(&w);
+        let (_, said, _) = note_of(&all[0]).unwrap();
+        assert_eq!(said.contains("`pi-spec v1` block"), !starts, "{said}");
+        let left = all
+            .iter()
+            .any(|x| matches!(x, Write::Mark { mark, .. } if *mark == facts::LEFT_TO_PERSON));
+        assert_eq!(left, !starts, "{text}");
     }
 }
 

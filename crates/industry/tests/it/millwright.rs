@@ -200,8 +200,12 @@ fn a_start_needs_host_start_in_the_factory_s_api() {
 
     assert_eq!(
         can_start(answered(0, &api_with(&factory_api::NEEDED), "")),
-        Ok(())
+        Ok(false)
     );
+    // A factory of tehas 2.4 starts an issue by its spec block alone.
+    let mut lean = factory_api::NEEDED.to_vec();
+    lean.push(factory_api::LEAN);
+    assert_eq!(can_start(answered(0, &api_with(&lean), "")), Ok(true));
     let without: Vec<&str> = factory_api::NEEDED
         .into_iter()
         .filter(|f| *f != factory_api::HOST_START)

@@ -93,29 +93,38 @@ fn scoped(text: &str) -> Option<String> {
     repo_path(named).map(str::to_owned)
 }
 
+/// Whether `body` has what a factory of tehas 2.4 starts an issue for: one
+/// `pi-spec v1` block and no more, of valid JSON. What it holds is the driver's
+/// to judge.
+pub fn has_spec(body: &str) -> bool {
+    match spec_blocks(body).as_slice() {
+        [one] => serde_json::from_str::<serde::de::IgnoredAny>(one).is_ok(),
+        _ => false,
+    }
+}
+
 /// The text of each fenced block of `body` named [`SPEC`], by the factory's own
-/// walk of the fences (`spec_block` of its console/core/src/plan.rs): one inside
-/// a longer fence is an example, and a fence of tildes is none. A line of dashes
-/// or stars at its start is a rule that pi-rukas writes there.
+/// walk of the fences (`spec_block` of its console/core/src/plan.rs), so both
+/// read the same of a body: one inside a longer fence is an example, a fence of
+/// tildes is none, a fence with no name opens nothing, and a line of a fence
+/// inside a block is no part of it. A line of dashes or stars at its start is a
+/// rule that pi-rukas writes there.
 fn spec_blocks(body: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut open: Option<(char, usize, bool, Vec<&str>)> = None;
     for line in body.lines() {
         match (fence(line), open.as_mut()) {
+            (None, Some((_, _, _, lines))) => lines.push(line),
             (Some((ch, run, "")), Some((of, len, _, _))) if ch == *of && run >= *len => {
                 if let Some((_, _, true, lines)) = open.take() {
-                    out.push(lines.join("\n"));
+                    let from = usize::from(lines.first().is_some_and(|l| rule(l)));
+                    out.push(lines[from..].join("\n"));
                 }
             }
-            (Some((ch, run, info)), None) => {
+            (Some((ch, run, info)), None) if !info.is_empty() => {
                 open = Some((ch, run, ch == '`' && info == SPEC, Vec::new()));
             }
-            (_, Some((_, _, _, lines))) => {
-                if !(lines.is_empty() && rule(line)) {
-                    lines.push(line);
-                }
-            }
-            (None, None) => {}
+            _ => {}
         }
     }
     out

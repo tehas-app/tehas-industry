@@ -1,6 +1,6 @@
 //! The paths an issue names: industry's one reading, both grammars.
 
-use queue::{meets, path, paths, shared};
+use queue::{has_spec, meets, path, paths, shared};
 
 fn v(items: &[&str]) -> Vec<String> {
     items.iter().map(|s| (*s).to_owned()).collect()
@@ -103,6 +103,38 @@ fn a_quoted_or_a_renamed_block_is_not_read() {
         block(r#"{"paths": ["src/x.rs"]}"#)
     );
     assert_eq!(paths(&both), v(&["src/a.rs"]));
+}
+
+/// The rule of the factory's `spec_block`, by its own cases.
+#[test]
+fn a_body_has_a_spec_when_it_has_one_block_of_json() {
+    let one = "```pi-spec v1\n{\"a\": 1}\n```\n";
+    for has in [
+        one.to_owned(),
+        format!("Text.\n\n   {one}More."),
+        one.replace("v1\n", "v1\n---\n"),
+        one.replace("```", "`````"),
+        one.replace("{\"a\": 1}", "[1]"),
+        one.replace('\n', "\r\n"),
+        // A fence with no name opens nothing, so the block behind it is read.
+        format!("````\n{one}"),
+    ] {
+        assert!(has_spec(&has), "{has}");
+    }
+    for none in [
+        String::new(),
+        "pi-spec v1 {}".to_owned(),
+        format!("{one}{one}"),
+        one.replace("{\"a\": 1}", "not json"),
+        one.replace("v1\n", "v1\n---\n***\n"),
+        one.replace("v1", "v2"),
+        one.replace("```", "~~~"),
+        format!("    {one}"),
+        format!("````markdown\n{one}````\n"),
+        "```pi-spec v1\n{}\n".to_owned(),
+    ] {
+        assert!(!has_spec(&none), "{none}");
+    }
 }
 
 #[test]
