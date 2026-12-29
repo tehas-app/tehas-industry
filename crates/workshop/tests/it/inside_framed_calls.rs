@@ -719,6 +719,10 @@ async fn a_doubt_is_no_refusal() {
         (Outcome::Forbidden, refused(404, NOTHING)),
     ] {
         let j = joined(Who::Reader).await;
+        // The page that the sign-in drew asks for the right too, and waits for no answer:
+        // one that comes after the right has run out gives it again. A call waits for it.
+        let (got, _) = j.ask(&read("memo/a").of(FACTORY)).await;
+        assert_eq!(got.status, 200, "{got:#?}");
         j.front.r.persons.facts_fail(Some(o.clone()));
         j.front.r.w.app.rights_run_out();
         let through = || of_annex(200, Some(JSON), "{}");
