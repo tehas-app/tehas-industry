@@ -68,6 +68,8 @@
 //! again. The 2.3 one does as the 2.2 one, with its own Interface program in
 //! front. `cargo xtask hop 2.1 2.2` runs those it names, side by side. Each
 //! needs the network the first time.
+//! `cargo xtask sandboxed` runs every test that needs a sandbox, where one must
+//! be, and fails when fewer ran than are written down ([`sandboxed`]).
 //! `cargo xtask pins` is a check before a release is tagged: whatever this
 //! tree pins holds the newest published patch of the line before it, asked
 //! of the pinned repositories' own history ([`pins`]). It needs the network.
@@ -96,6 +98,9 @@ mod api_versions;
 /// The check of the pins before a tag, binary-only like the ones above.
 mod pins;
 
+/// The run of the tests that need a sandbox, binary-only like the ones above.
+mod sandboxed;
+
 /// The check of what moved to the Interface, binary-only like the ones above.
 mod pairs;
 
@@ -119,6 +124,7 @@ const USAGE: &str = "usage: cargo xtask tehas pull <tag> [--key <file>]
        cargo xtask api-versions [check | --rewrite]
        cargo xtask config-check --settings <path> [--render <out>]
        cargo xtask hop [2.0] [2.1] [2.2] [2.3]
+       cargo xtask sandboxed
        cargo xtask pins [<checkout>]
        cargo xtask pairs check
        cargo xtask quick [base]
@@ -151,6 +157,7 @@ fn main() -> ExitCode {
         ["api-versions", "--rewrite"] => api_versions(true),
         ["api-versions", "check"] => api_versions_check(),
         ["hop", from @ ..] if from.iter().all(|f| hop::HOPS.contains(f)) => hop::run(from),
+        ["sandboxed"] => sandboxed::run(&root()),
         ["pins"] => pins::run(&root()),
         ["pins", checkout] => pins::run(std::path::Path::new(checkout)),
         ["pairs", "check"] => pairs::run(&root()),
