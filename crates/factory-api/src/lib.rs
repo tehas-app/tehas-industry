@@ -149,6 +149,11 @@ pub const PLUGIN_FLEET: &str = "plugin-fleet";
 /// A factory without it is managed and is handed no list.
 pub const PLUGIN_LIST: &str = "plugin-list";
 
+/// The factory's cycles run on the lean driver, from tehas 2.4 on: it starts no
+/// issue whose text has no `pi-spec v1` block, and refreshes no pull request of
+/// one. A factory without the word reads the whole text, as before.
+pub const LEAN: &str = "lean";
+
 /// What industry needs a factory to have before it manages it. Every tehas
 /// from [`LOWEST`] lists them all, and the vendored kit's
 /// `api/features.txt` names each (the law
@@ -175,7 +180,7 @@ pub const NEEDED: [&str; 16] = [
 /// What industry uses when a factory has it. [`ANALYTICS`] stays here: tehas
 /// 2.0's beta takes its cost and its views out, so industry does not hold
 /// a factory to it.
-pub const OPTIONAL: [&str; 1] = [ANALYTICS];
+pub const OPTIONAL: [&str; 2] = [ANALYTICS, LEAN];
 
 /// The words of the plugin fleet release, which no released factory sends
 /// yet: [`PLUGIN_FLEET`] gates the push of the plugin lines and the gate's

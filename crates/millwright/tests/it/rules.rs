@@ -26,6 +26,7 @@ fn factory() -> Factory {
         me: "acme-millwright".into(),
         allowed: vec!["alice".into(), "carol".into()],
         bot_id: Some(tehas_ports::AccountId::new("id-acme-bot")),
+        needs_spec: false,
     }
 }
 
@@ -1229,6 +1230,7 @@ fn a_park_counts_only_from_the_factory_s_bot_by_its_id() {
     // With no id read, nothing is the bot's.
     let none = Factory {
         bot_id: None,
+        needs_spec: false,
         ..factory()
     };
     match facts::read(&item::item(&parked(), &none), &none, &BTreeSet::new()) {

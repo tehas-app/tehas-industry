@@ -214,6 +214,7 @@ fn pull(n: u64, head: &str) -> Open {
             marks: vec![Mark::State(State::AwaitingMerge)],
             labels: Default::default(),
             paths: Vec::new(),
+            spec: true,
         }],
         closes_read: true,
         files: Vec::new(),
@@ -362,6 +363,71 @@ async fn exit_3_is_kept_as_declined() {
     assert_eq!(fake.refreshes().len(), 1);
     turn(&fake, &mut m, T + 120, vec![pull(1, HEAD)]).await;
     assert!(fake.refreshes().is_empty());
+}
+
+/// A factory of tehas 2.4 takes an ask for a pull request whose issue has no spec block and drops
+/// it at its poll. Taken, it holds every issue with a path in common, again at each ask. So it is
+/// not sent and is kept as declined, which holds nothing; the others of the turn are sent.
+#[tokio::test]
+async fn a_pull_request_whose_issue_has_no_spec_block_is_not_asked_of_a_lean_factory() {
+    let bare = |n: u64| {
+        let mut p = pull(n, HEAD);
+        p.closes[0].spec = false;
+        p
+    };
+    let lean: Vec<&str> = V029.iter().copied().chain(["lean"]).collect();
+    let fake = Fake::new(&lean);
+    let mut m = Memory::default();
+    let log = turn(&fake, &mut m, T, vec![bare(1), pull(2, HEAD), bare(3)]).await;
+    let calls = fake.take();
+    assert!(
+        !calls
+            .iter()
+            .any(|c| c == "refresh --pr 1" || c == "refresh --pr 3")
+    );
+    assert!(calls.iter().any(|c| c == "refresh --pr 2"), "{calls:?}");
+    for n in [1, 3] {
+        assert!(
+            matches!(outcome(&m, n), Some(Outcome::Declined { why }) if why.contains("pi-spec v1")),
+            "{:?}",
+            outcome(&m, n)
+        );
+    }
+    assert_eq!(outcome(&m, 2), Some(&Outcome::Asked));
+    assert!(
+        log.iter().any(|l| l.contains("#1 at abc1234 declined: ")),
+        "{log:?}"
+    );
+
+    // The block came since: asked at the next time due.
+    turn(&fake, &mut m, T + 660, vec![pull(1, HEAD)]).await;
+    assert_eq!(fake.refreshes(), ["refresh --pr 1"]);
+
+    // An older factory reads the whole text and is asked as before.
+    let fake = Fake::new(V029);
+    let mut m = Memory::default();
+    turn(&fake, &mut m, T, vec![bare(1)]).await;
+    assert_eq!(fake.refreshes(), ["refresh --pr 1"]);
+}
+
+/// Whether the factory needs the block is not guessed: with no answer nothing is sent, and the
+/// ask is made again.
+#[tokio::test]
+async fn no_answer_to_what_the_factory_needs_sends_no_refresh() {
+    let mut fake = Fake::new(V029);
+    let mut m = Memory::default();
+    turn(&fake, &mut m, T, vec![]).await;
+    fake.take();
+    fake.api = "no json".to_owned();
+    let mut p = pull(1, HEAD);
+    p.closes[0].spec = false;
+    let log = turn(&fake, &mut m, T + 120, vec![p]).await;
+    assert!(fake.refreshes().is_empty());
+    assert!(
+        log.iter()
+            .any(|l| l.contains("refresh ask of #1 at abc1234 failed")),
+        "{log:?}"
+    );
 }
 
 #[tokio::test]

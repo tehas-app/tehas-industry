@@ -76,7 +76,8 @@ should use, and where a key should live, are not: those stay the owner's.
 
 Plan only what needs a split or a design. A body that already has
 Deliverables with paths and Acceptance criteria is a cycle's issue as it is:
-the planner calls it a duplicate of itself. Label it `tehas:ready` instead.
+the planner calls it a duplicate of itself. Label it `tehas:ready` instead. A
+factory of tehas 2.4 also needs the `pi-spec v1` block in it (writing-issues.md).
 
 ## Telling the two parked cases apart
 

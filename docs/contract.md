@@ -5457,6 +5457,19 @@ them. Its exit is that of the failing checks, which was the last section's.
 | --- | --- | --- |
 | `park-evidence`'s last two sections | output removed | The millwright's agent. The skill no longer sends it to them |
 
+### A factory of 2.4 works from the spec block of an issue
+
+A factory whose `tehas api --json` lists `lean` starts an issue only where its text has one
+`pi-spec v1` block of valid JSON, and refreshes no pull request of an issue without one. Industry
+asks each factory for that word and goes by the block, read by the factory's own rule.
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| `factory_api::LEAN` (`lean`) is added, and `OPTIONAL` holds it, so its length is 2 | `factory-api` const (its value and array length), added; `feature-word`, added | Callers that list the optional words. The end-to-end tests use neither |
+| The files of an issue are read from `scope.paths` of its block too, beside its `[paths: ...]` lists. Where the block names a path, the code spans of the text are not read | behaviour | The start order, the refreshes and `industry-millwright overlap` |
+| The hourly millwright leaves an issue without the block to a person where the factory needs one | behaviour | The people of a factory |
+| Industry asks for no refresh of a pull request whose issue has no block where the factory needs one. `industry status` shows it as `declined` with the reason, and it holds no other issue | behaviour | The host's owner; readers of the snapshot's `refreshes` |
+
 ## Contract changes by date
 
 Every pull request since v2.0.0-alpha.1 that changed this contract, the

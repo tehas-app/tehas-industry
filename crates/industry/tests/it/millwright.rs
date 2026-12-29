@@ -190,6 +190,47 @@ fn api_with(features: &[&str]) -> String {
         .to_string()
 }
 
+/// A factory that gives one answer to `tehas api --json`.
+struct Says(String);
+
+impl factory_api::factory::Backend for Says {
+    async fn run(&self, factory: &str, args: &[String]) -> io::Result<Output> {
+        assert_eq!((factory, args[0].as_str()), ("web", "api"));
+        answered(0, &self.0, "")
+    }
+
+    async fn refresh(&self, _: &str, _: u64) -> io::Result<Output> {
+        panic!("no refresh is asked")
+    }
+}
+
+/// What the run goes by at a factory is what the factory itself said just now.
+#[tokio::test]
+async fn a_run_takes_from_the_factory_whether_it_needs_a_spec_block() {
+    use industry::millwright::ask_can_start;
+
+    let mut web = factories(&millwright(), "app[bot]")
+        .into_iter()
+        .find(|f| f.project == "web")
+        .unwrap();
+    assert!(!web.needs_spec);
+    let mut lean = factory_api::NEEDED.to_vec();
+    lean.push(factory_api::LEAN);
+    ask_can_start(&Says(api_with(&lean)), &mut web)
+        .await
+        .unwrap();
+    assert!(web.needs_spec);
+    ask_can_start(&Says(api_with(&factory_api::NEEDED)), &mut web)
+        .await
+        .unwrap();
+    assert!(!web.needs_spec);
+    assert!(
+        ask_can_start(&Says("no json".to_owned()), &mut web)
+            .await
+            .is_err()
+    );
+}
+
 /// Every start is the factory's `tehas start` (#819): millwright starts work
 /// only where the factory's api lists `host-start` with the rest of
 /// `NEEDED`. A factory without it, or an answer that does not read, starts
@@ -200,8 +241,12 @@ fn a_start_needs_host_start_in_the_factory_s_api() {
 
     assert_eq!(
         can_start(answered(0, &api_with(&factory_api::NEEDED), "")),
-        Ok(())
+        Ok(false)
     );
+    // A factory of tehas 2.4 starts an issue by its spec block alone.
+    let mut lean = factory_api::NEEDED.to_vec();
+    lean.push(factory_api::LEAN);
+    assert_eq!(can_start(answered(0, &api_with(&lean), "")), Ok(true));
     let without: Vec<&str> = factory_api::NEEDED
         .into_iter()
         .filter(|f| *f != factory_api::HOST_START)

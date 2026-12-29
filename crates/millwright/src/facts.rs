@@ -59,6 +59,10 @@ pub struct Factory {
     /// factory has one (`bot` is not `me`): read by its login once a run
     /// (`run::run`), so its parks are told by id. None reads none as its.
     pub bot_id: Option<AccountId>,
+    /// It starts an issue only where the text has a `pi-spec v1` block
+    /// (`factory_api::LEAN`), and says nothing of a host start it skips. Asked
+    /// of the factory once a run.
+    pub needs_spec: bool,
 }
 
 /// How many cycles millwright starts on an issue after a person approved
@@ -588,7 +592,12 @@ pub fn read(item: &WorkItem, f: &Factory, writers: &BTreeSet<String>) -> Read {
         _ => false,
     };
     let in_doubt = doubt && !settled;
-    let only_person = if starts >= MAX_STARTS {
+    let no_spec = f.needs_spec && !queue::has_spec(text(item));
+    let only_person = if no_spec {
+        Some(format!(
+            "its text has no one `pi-spec v1` block of valid JSON, and the factory starts nothing without it: write the block, then apply `{READY}`"
+        ))
+    } else if starts >= MAX_STARTS {
         Some(format!(
             "millwright has started {starts} cycles on it since a person approved it, the limit"
         ))
@@ -612,7 +621,7 @@ pub fn read(item: &WorkItem, f: &Factory, writers: &BTreeSet<String>) -> Read {
     }
     actions.push(Action::Person);
     // A doubt alone leaves millwright free to ask a person about it.
-    let may_ask = only_person.is_none() || (in_doubt && !same && starts < MAX_STARTS);
+    let may_ask = only_person.is_none() || (in_doubt && !same && !no_spec && starts < MAX_STARTS);
     if may_ask && answer.is_none() {
         actions.push(Action::Ask);
     }
@@ -635,7 +644,8 @@ pub fn read(item: &WorkItem, f: &Factory, writers: &BTreeSet<String>) -> Read {
             || comment::question_of(&m.comment.body)
                 .is_some_and(|q| comment::norm(&q) == comment::norm(NO_PARK_QUESTION))
     });
-    let unclear = parks.is_empty() && !same;
+    // Nothing an answer says starts an issue without the block.
+    let unclear = parks.is_empty() && !same && !no_spec;
     let script_question =
         (unclear && answer.is_none() && !asked_no_park).then(|| no_park.to_owned());
 

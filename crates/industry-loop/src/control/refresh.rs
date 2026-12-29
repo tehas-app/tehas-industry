@@ -58,6 +58,9 @@ pub struct Closing {
     pub labels: BTreeSet<String>,
     /// The paths its body names ([`queue::paths`]).
     pub paths: Vec<String>,
+    /// Its body has the `pi-spec v1` block that a factory of tehas 2.4 wants
+    /// ([`queue::has_spec`]).
+    pub spec: bool,
 }
 
 /// One open pull request of the factory's repository, as the scheduler
@@ -199,6 +202,9 @@ pub struct Ask {
     pub head_sha: String,
     /// [`Open::seen`] when it was decided.
     pub seen: Vec<String>,
+    /// [`Closing::spec`] of the issue it closes. Without it the caller asks
+    /// the factory first whether it needs the block.
+    pub spec: bool,
 }
 
 /// An issue whose paths no refresh may meet: a cycle runs on it, or the
@@ -627,6 +633,7 @@ pub fn decide(pulls: &[Open], records: &Records, line: &Line, now: Seconds) -> D
             pr: p.number,
             head_sha: p.head_sha.clone(),
             seen: p.seen(),
+            spec: p.closes.iter().all(|c| c.spec),
         })
         .collect::<Vec<_>>();
     // A record not asked for keeps what this read saw, so a label that goes
@@ -756,6 +763,7 @@ mod tests {
                 marks: vec![Mark::State(State::AwaitingMerge)],
                 labels: Default::default(),
                 paths: Vec::new(),
+                spec: true,
             }],
             closes_read: true,
             files: Vec::new(),
@@ -871,6 +879,7 @@ mod tests {
                 marks: Vec::new(),
                 labels: Default::default(),
                 paths: Vec::new(),
+                spec: true,
             });
         });
         shape_agrees("the issue closed", |p| p.closes[0].open = false);
@@ -1116,6 +1125,7 @@ mod tests {
                 marks: Vec::new(),
                 labels: Default::default(),
                 paths: Vec::new(),
+                spec: true,
             }],
             all_files: false,
             ..pull(3)
