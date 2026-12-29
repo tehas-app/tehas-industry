@@ -7,9 +7,9 @@ use std::sync::Mutex;
 
 use factory_api::factory::Output;
 use industry_loop::{
-    ALERTS_KEPT, ANSWER_MAX, FactoryReading, LivenessReading, Probe, RESTART_WINDOW, RESTARTS,
-    Restarts, Service, State, Verdict, factory_alerts, liveness_gather, parts, read_show, step,
-    verdicts,
+    ALERTS_KEPT, ANSWER_MAX, FactoryReading, LivenessReading, PULL_ALERT, PULL_WHY, Probe,
+    RESTART_WINDOW, RESTARTS, Restarts, Service, State, Verdict, factory_alerts, liveness_gather,
+    parts, pull_verdict, read_show, step, verdicts,
 };
 use testing::TestDir;
 use wire::Beat;
@@ -733,7 +733,7 @@ fn each_failure_is_an_alert_on_the_pages_it_affects() {
     step(&mut state, &v, T + MAX + 120);
     let factories = ["acme-web".to_owned(), "acme-api".to_owned()];
     let page = |name: &str| (name != "gone").then(|| format!("https://{name}.example.org/"));
-    let by = factory_alerts(&state, &factories, page);
+    let by = factory_alerts(&state, &factories, &factories, page);
     // The workshop's service is on both pages; acme-web's millwright on its
     // own alone.
     let api = &by["acme-api"];
@@ -756,5 +756,41 @@ fn each_failure_is_an_alert_on_the_pages_it_affects() {
     let id = industry_loop::alerts::message(&api[0]).id;
     assert!(id.starts_with("industry-liveness-"), "{id}");
 
-    assert!(factory_alerts(&State::default(), &factories, page).is_empty());
+    assert!(factory_alerts(&State::default(), &factories, &factories, page).is_empty());
+}
+
+/// The settings pull's refusal (tehas-app/tehas-industry#3458): a part that
+/// fails while a refused commit is kept out, on the page of every factory of
+/// the settings, not only those of `[workshop]`; that works again once when
+/// the refusal is gone; and that a host whose pull refuses nothing never
+/// shows. All that the loop says of it is in its own words.
+#[test]
+fn a_refused_settings_pull_fails_on_every_factory_page_until_it_is_gone() {
+    let mut state = State::default();
+    assert_eq!(pull_verdict(&state, false), None, "nothing refused");
+
+    let v: Vec<Verdict> = pull_verdict(&state, true).into_iter().collect();
+    let said = step(&mut state, &v, T);
+    assert_eq!(said, [format!("settings pull: failing: {PULL_WHY}")]);
+    assert_eq!(state.alerts[0].text, said[0]);
+    let shown = parts(&state, &v);
+    assert_eq!(shown[0].why.as_deref(), Some(PULL_WHY));
+
+    let workshop = ["acme-web".to_owned()];
+    let all = ["acme-web".to_owned(), "acme-api".to_owned()];
+    let page = |name: &str| Some(format!("https://{name}.example.org/"));
+    let by = factory_alerts(&state, &workshop, &all, page);
+    for name in &all {
+        let alerts = &by[name];
+        assert_eq!(alerts.len(), 1, "{name}: {alerts:?}");
+        assert_eq!(alerts[0].text, PULL_ALERT);
+    }
+
+    // Gone: working again, once, and then no part at all.
+    let v: Vec<Verdict> = pull_verdict(&state, false).into_iter().collect();
+    assert_eq!(v.len(), 1);
+    let said = step(&mut state, &v, T + 300);
+    assert_eq!(said, ["settings pull: working again after 5 min"]);
+    assert_eq!(pull_verdict(&state, false), None);
+    assert!(factory_alerts(&state, &workshop, &all, page).is_empty());
 }

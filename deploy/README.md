@@ -370,7 +370,7 @@ write them.
 | --- | --- |
 | `industry-gateway.service` | The model gateway, from the settings' `[gateway]` |
 | `industry-loop.service` | The loop: every factory's limit, every 30 seconds |
-| `industry-pull.timer` | `git pull --ff-only` in the settings checkout, every five minutes, then `industry init --units-only` |
+| `industry-pull.timer` | `industry settings pull` every five minutes: fetches the merged commit of the settings, checks it on a copy as `industry settings check` does, and fast-forwards the checkout to it only when it passes, then `industry init --units-only`. A commit the check refuses stays out and the last good one stays live: the run fails with 78, and `journalctl -u industry-pull` lists every problem once per refused commit, then one line on each later run. `sudo industry status` on the host lists every problem too. The loop shows the part `settings pull` failing until a commit that passes is merged; a factory's page and chat, and the workshop, say only that it fails |
 | `industry-disk.timer` | `industry disk guard --once`, every minute: reads the disk that holds the Incus pool and what each running cycle writes (`tehas disk --cycles --json` as the factory's user when its `tehas api` names a factory industry manages; industry makes no Docker call inside a factory), and writes the finding to `/var/lib/industry/state/disk/disk.json`. When the prune step is on, at most once an hour, it runs each factory's own cleaner, `tehasbot clean`, as the factory's user when industry manages it: the factory prunes its build cache and keeps its two newest sandbox images by its own rules. While its hold step is on, the disk cannot be read, or the finding is more than five minutes old (the guard may have stopped), the loop reads the finding and gives every factory a limit of 0, whose reason says which of the three it is: running cycles go on and no new one starts, until the guard reads the disk back under the hold's undo line and reports again. On a low disk the factory's own stop acts: tehas ends the cycle whose scratch is the largest at the cap `disk` (`TEHAS_CYCLE_STOP_FREE`, `TEHAS_SCRATCH_MAX`) and starts none under `TEHAS_CYCLE_MIN_FREE`. Each turn the guard reads what ended since the last one (`tehas history --json --after <cursor>`), and a factory that stopped a cycle at the cap `disk` runs its cleaner on that turn, whatever the prune step says; a run that fails is tried again an hour later. The guard freezes nothing (#828) |
 | `industry-millwright.timer` | One run of millwright, every hour, when the settings have `[millwright]` |
 | `industry-archive@<project>.timer` | `industry factory archive <project>`, once a day at a random time in the first four hours after midnight. A template: every host has it and `init` enables no instance. See "Archiving a factory's history" |
@@ -3279,12 +3279,27 @@ Look at the checkout as its owner, with `sudo -u industry git -C
 /var/lib/industry/settings log -1`. As root, git refuses it for dubious
 ownership. Do not add a `safe.directory` exception.
 
-When it says `Your local changes to the following files would be overwritten
-by merge`, read the line of `industry` below it. An upgrade writes a factory's
-new tag into the checkout, and leaves it there for you to merge from a clone of
-your own. Once the merged file is the same as the one on the host, the pull
-passes over it and says `the settings checkout is brought forward`: there is
-nothing to do.
+When it says `the settings at <commit> are refused, so the checkout stays at
+<commit>`, the check does not take what was merged. The lines below it name
+every problem, and so does `sudo industry status --state
+/var/lib/industry/state/loop`; a later run says only that the commit is still
+refused. The host goes on with the last settings that passed. Put
+it right in the settings repository and merge: the next pull checks the new commit
+as a whole.
+
+A plugin's line there can say that its version was never confirmed to this host:
+its repository did not answer. The commit waits, with all else it brings, until
+the repository answers; each pull asks again. To ask at once, check that commit
+in a clone of the settings repository on the host:
+
+```
+sudo industry settings check --repo <the settings' folder in the clone>
+```
+
+An upgrade writes a factory's new tag into the checkout, and leaves it there for
+you to merge from a clone of your own. Once the merged file is the same as the one
+on the host, the pull passes over it and says `the settings checkout is at
+<commit>, checked, and brought forward`: there is nothing to do.
 
 When it says `the settings checkout is left as it is` and names a file, that
 file holds a change that is not the one that was merged: another tag, or a line
@@ -3305,6 +3320,50 @@ sudo systemctl start industry-pull.service
 
 Do not take back a tag that is not merged yet: an upgrade that runs again reads
 it.
+
+When it says that a file has a conflict that is not settled, a `git stash pop`
+or another git command there stopped at it. Put the file right and `git add` it.
+The pull touches nothing until then.
+
+When it says that the repository does not have the branch any more, the branch
+was renamed or deleted, and nothing that is merged arrives. Bring it back, or
+follow the one in its place:
+
+```
+sudo -u industry git -C /var/lib/industry/settings fetch origin
+sudo -u industry git -C /var/lib/industry/settings branch --set-upstream-to=origin/<branch>
+```
+
+When it says that the checkout holds a commit that the repository does not, one
+was made on the host, or the repository's history was written anew. Merge the
+host's commit in the repository. When nothing of it is wanted, take the checkout
+back to the last commit that both have; the next pull checks what is merged and
+goes on from there:
+
+```
+sudo -u industry sh -c 'cd /var/lib/industry/settings && git reset --keep $(git merge-base HEAD @{upstream})'
+```
+
+When it says `another git is at work in it` at each run and names the file
+`index.lock`, or names another file that ends in `.lock`, a git command there was
+killed and left it. Remove the file once no git runs there. A pull that was killed
+itself needs no hand: the next one brings it to its end. After a way back to a
+release that has no `industry settings pull`, remove the `index.lock` that such a
+pull left. A pull that is killed again and again within a few seconds starts ten
+times, and then waits for the timer.
+
+When it says that a file or folder `cannot be moved away`, the commit takes it
+away or puts something else in its place, and the user `industry` may not write
+it or the folder it is in, as when root made that folder. Nothing that is merged
+arrives until it may. `<folder>` is the folder that the named one is in, or the
+named one itself where it stands at the top of the checkout:
+
+```
+sudo chown -R industry: /var/lib/industry/settings/<folder>
+sudo -u industry chmod -R u+rwX /var/lib/industry/settings/<folder>
+```
+
+The pull runs none of the hooks that git runs for a merge, such as `post-merge`.
 
 `industry doctor` checks everything again and changes nothing.
 

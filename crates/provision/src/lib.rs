@@ -101,7 +101,9 @@ pub use journal::{FACTORY, GATE, args, line, write as journal_write};
 pub use plugin_change::{
     Order as PluginOrder, Stop as PluginStop, What as PluginWhat, change as change_plugin,
 };
-pub use plugin_pins::refused as plugin_versions_refused;
+pub use plugin_pins::{
+    refused as plugin_versions_refused, refused_as as plugin_versions_refused_as,
+};
 
 pub use incus::argv::{
     AFTER_SETUP_SH, ALONE_SH, BRIDGE, Line, PUT_AS_USER_SH, PUT_SH, SETUP_SH, at_work_in,
