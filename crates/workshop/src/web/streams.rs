@@ -233,9 +233,10 @@ impl Watch {
     fn signed_in(&self) -> bool {
         match &self.session {
             Session::Handle(lives) => lives(),
-            Session::Frame(id) => self.app.auth.get().is_some_and(|a| {
-                self.app.frame_alive(a, Seat::Obeya, id) && !self.person.ended(now())
-            }),
+            Session::Frame(id) => {
+                let (people, obeya) = (&self.app.people, settings::view::annex::NAME);
+                people.frame_alive(obeya, id, Moment::now())
+            }
         }
     }
 
@@ -421,9 +422,7 @@ mod tests {
         let (notify, _) = broadcast::channel(16);
         let sink: Arc<dyn Sink> = Arc::new(Still);
         let app = App::new(store, notify, vec![(WEB.to_owned(), sink)]);
-        app.sign_in_with(Arc::new(Auth::new(auth::Sites {
-            origin: "http://industry.example.org".to_owned(),
-        })));
+        app.sign_in_with(Sites::new("http://industry.example.org".to_owned()));
         let access = workshop_sync::obeya::ObeyaAccess::new(String::new(), "key".into());
         app.obeya_with(access.with_factories([WEB.to_owned()]));
         app.set_known(Known {
@@ -489,7 +488,7 @@ mod tests {
         /// A frame session of the sign-in at Obeya.
         fn frame(&self) -> String {
             let (verifier, now) = ("v".repeat(64), Moment::now());
-            let (people, obeya) = (&self.app.people, Seat::Obeya.name());
+            let (people, obeya) = (&self.app.people, settings::view::annex::NAME);
             let asked = auth::challenge(&verifier);
             let code = people.frame_code(&self.handle, obeya, &asked, now).unwrap();
             let id = people.frame_take(obeya, code.expose(), &verifier, now);
@@ -735,7 +734,7 @@ mod tests {
         r.app.obeya_kept.answered(true);
         let id = r.frame();
         let body = open(id.clone()).await.into_body();
-        assert!(r.app.people.frame_end(Seat::Obeya.name(), &id));
+        assert!(r.app.people.frame_end(settings::view::annex::NAME, &id));
         let said = rest(body).await;
         assert_eq!(said.matches("event: signed_out").count(), 1, "{said}");
     }

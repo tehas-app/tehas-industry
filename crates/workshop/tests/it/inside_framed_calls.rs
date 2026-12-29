@@ -47,7 +47,7 @@ async fn joined(who: Who) -> Joined {
     let set = json!({"annex": "memo", "tag": "v1.0.0",
         "plugins": [{"name": "room", "package_sha256": digest}]});
     std::fs::write(views.join("memo.set.json"), set.to_string()).unwrap();
-    w.0.app.annex_views_in(views);
+    w.app.annex_views_in(views);
     let front = Front::by(w, who, COPIES.as_ref(), SignsIn::Industry).await;
     let cookie = front.cookie(Site::Landing).await;
     Joined {

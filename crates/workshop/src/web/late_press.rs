@@ -169,9 +169,7 @@ fn shop_of(lost: bool, tickets: settings::Tickets) -> Shop {
         broadcast::channel(16).0,
         vec![(F.to_owned(), Arc::clone(&said) as Arc<dyn Sink>)],
     );
-    app.sign_in_with(Arc::new(Auth::new(auth::Sites {
-        origin: "http://industry.tehas".to_owned(),
-    })));
+    app.sign_in_with(Sites::new("http://industry.tehas".to_owned()));
     app.set_known(Known {
         factories: BTreeSet::from([F.to_owned()]),
         repos: BTreeMap::from([(F.to_owned(), "acme/acme-web".to_owned())]),
@@ -420,7 +418,6 @@ async fn a_withdrawal_that_is_refused_counts_from_its_own_question() {
     let walk = Walk {
         kept: &s.app.obeya_kept,
         access: &access,
-        auth: s.app.auth.get().unwrap(),
     };
     let asked = json!({"reason": "gone"});
     let which = ticket_acts::Walk::Withdraw;

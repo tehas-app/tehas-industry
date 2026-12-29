@@ -45,7 +45,7 @@ use site::markdown::{Refs, render};
 use site::param;
 use wire::View as Status;
 use workshop_auth::presence::{Act, Window};
-use workshop_auth::{self as auth, Auth, Seat};
+use workshop_auth::{self as auth, Sites};
 use workshop_sessions::{Input, Keep, Kind, Line, Sink};
 
 use workshop_sync::milestones::{self, Press, Refused, Setup};
@@ -74,11 +74,8 @@ mod lender;
 mod logbook;
 /// The lender the adapter's hosts ask for a person's token (I-P15b): the
 /// one way in, as the module that owns it stays the workshop's own.
-pub fn people_lender(
-    auth: Arc<Auth>,
-    people: Arc<People>,
-) -> Arc<dyn tehas_adapter_api::site::Lender> {
-    lender::Sessions::new(auth, people)
+pub fn people_lender(people: Arc<People>) -> Arc<dyn tehas_adapter_api::site::Lender> {
+    lender::SignIns::new(people)
 }
 mod labellers;
 mod nobody;
@@ -269,16 +266,6 @@ fn allowed_of(status: &Status, factory: &str) -> Option<u32> {
 struct Walk<'a> {
     access: &'a dyn auth::Served,
     kept: &'a ticket_acts::Kept,
-    auth: &'a SignedIn,
-}
-
-/// The sign-in as the App holds it: the sessions. GitHub's side of a
-/// sign-in goes through the home row's credential host
-/// ([`App::sign_in_via`] and [`App::credential_via`]), and a signed-in
-/// person's presses through the factories' sites as them (I4 slice 20b,
-/// I-P15b).
-pub(crate) struct SignedIn {
-    auth: Arc<Auth>,
 }
 
 /// The workshop's side of the sign-in: the client id the authorize link
@@ -306,14 +293,6 @@ pub trait CredentialOpener: Send + Sync {
     /// How the row stands now, by one look that sends nothing and waits for
     /// no host that starts.
     fn home_row(&self) -> HomeRow;
-}
-
-impl std::ops::Deref for SignedIn {
-    type Target = Auth;
-
-    fn deref(&self) -> &Auth {
-        &self.auth
-    }
 }
 
 /// A ticket page's JSON, with the state it shows and its place in an epic.
@@ -418,7 +397,7 @@ struct What {
 }
 
 /// The person of a press, told by the account's number, and by the login only
-/// where there is no number, as [`auth::Person::is`] tells them.
+/// where there is no number.
 #[derive(PartialEq)]
 struct Presser {
     account: String,
@@ -553,10 +532,11 @@ pub struct App {
     /// The names of the headers of each call that came to [`App::answered`].
     #[cfg(test)]
     pub(crate) heard: Mutex<Vec<Vec<String>>>,
-    /// The sign-in, once `serve` sets it. Without it the pages answer as
-    /// before, which only a test's server does: `serve` refuses to start
-    /// without the App's client secret.
-    pub(crate) auth: OnceLock<SignedIn>,
+    /// The sites people come to, once `serve` sets them. Without them nobody
+    /// signs in and no annex's door opens, which only a test's server does.
+    pub(crate) sites: OnceLock<Sites>,
+    /// The places to trade a sign-in's code in.
+    trades: auth::Trades,
     /// The people signed in through the Interface's program.
     people: Arc<People>,
     /// The client id the sign-in's link names, once boot read it: what
@@ -670,7 +650,7 @@ pub struct Sender {
     pub factories: BTreeSet<String>,
 }
 
-/// Who asks about a ticket: the person the page's cookie signs in.
+/// Who asks about a ticket.
 pub(crate) struct Asker {
     pub(crate) person: auth::Person,
 }
@@ -837,9 +817,9 @@ pub(crate) fn served_apis() -> String {
         .join(",")
 }
 
-/// `POST /annex/<name>/take`: `seat`'s program trades a frame's code and its
-/// verifier for a frame session.
-async fn take<B>(app: &App, auth: &Auth, seat: Seat<'_>, req: Request<B>) -> Response<Out>
+/// `POST /annex/<name>/take`: `annex` trades a frame's code and its verifier for
+/// a frame session.
+async fn take<B>(app: &App, annex: &str, req: Request<B>) -> Response<Out>
 where
     B: Body<Data = Bytes> + Send + 'static,
     B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
@@ -857,8 +837,9 @@ where
             "the body needs a code and a verifier",
         );
     };
-    match app.frame_trade(auth, seat, code, verifier) {
-        Some(id) => json_answer(StatusCode::OK, &json!({ "session": id })),
+    let session = app.people.frame_take(annex, code, verifier, Moment::now());
+    match session {
+        Some(id) => json_answer(StatusCode::OK, &json!({ "session": id.expose() })),
         None => error(
             StatusCode::UNAUTHORIZED,
             "the code is not one the workshop gave for this verifier, or it took too long",
@@ -868,7 +849,8 @@ where
 
 /// One annex's door, as [`App::door`] finds it.
 struct Door<'a> {
-    seat: Seat<'a>,
+    /// The annex's name.
+    name: &'a str,
     /// What the shared `who` asks: whether the annex is on for a factory,
     /// and the sentence that says it is not.
     access: &'a dyn workshop_auth::Served,
@@ -1269,7 +1251,8 @@ impl App {
             board: Board::new(notify, tabs, book),
             #[cfg(test)]
             heard: Mutex::default(),
-            auth: OnceLock::new(),
+            sites: OnceLock::new(),
+            trades: auth::Trades::default(),
             people: Arc::default(),
             sign_in: OnceLock::new(),
             credential: OnceLock::new(),
@@ -1710,7 +1693,7 @@ impl App {
         self.milestones.get()?.sites.get(factory)
     }
 
-    /// The key of `person`'s session, which their presses name: the
+    /// The key of `person`'s sign-in, which their presses name: the
     /// workshop's lender knows them by it and lends its token for the
     /// pass alone.
     fn hold_person(&self, person: &auth::Person) -> tehas_ports::PersonKey {
@@ -1733,12 +1716,8 @@ impl App {
     /// The code host takes `person`'s token no more, as they were looked up
     /// before it was asked. The sign-ins of that person up to the question
     /// end, and a refusal of one that has ended already leaves nothing to do.
-    fn refused_by_provider(&self, auth: &Auth, person: &auth::Person) {
-        if person.by_handle() {
-            self.people.end_refused(person, Moment::now());
-        } else {
-            auth.end_sign_in(person, now());
-        }
+    fn refused_by_provider(&self, person: &auth::Person) {
+        self.people.end_refused(person, Moment::now());
     }
 
     /// Where the factory's dashboard frames the Releases view, and that
@@ -1746,7 +1725,7 @@ impl App {
     /// sign-in that names both sites.
     fn releases_frame(&self, factory: &str) -> Option<(String, String)> {
         self.milestone_setup(factory)?;
-        let site = self.auth.get()?.sites.site(false);
+        let site = self.landing_site()?;
         let dashboard = settings::dashboard_origin(&site, factory)?;
         Some((format!("{site}/factory/{factory}/releases"), dashboard))
     }
@@ -1775,9 +1754,9 @@ impl App {
         let _ = self.report_site.set(site);
     }
 
-    /// From now on nothing is served without a GitHub sign-in.
-    pub fn sign_in_with(&self, auth: Arc<Auth>) {
-        let _ = self.auth.set(SignedIn { auth });
+    /// From now on people sign in on `sites`.
+    pub fn sign_in_with(&self, sites: Sites) {
+        let _ = self.sites.set(sites);
     }
 
     /// From now on Obeya may sign people in through the landing site, and
@@ -1868,7 +1847,7 @@ impl App {
         );
         entry
             .and_then(|entry| {
-                let back = auth::callback(here);
+                let back = site::callback(here);
                 tehas_ports::reach::pages::sign_in(&entry.reach, &s.client_id, &back, state)
                     .map_err(|why| why.to_string())
             })
@@ -1883,6 +1862,11 @@ impl App {
         }
     }
 
+    /// A place to trade a code in, or None while each is taken.
+    pub fn place_to_trade(&self) -> Option<auth::Trade> {
+        self.trades.place()
+    }
+
     /// The person of `code`, which came back to `here`, traded once in
     /// `place` on the home row's credential port. Nothing is kept of it.
     pub(crate) async fn trade(
@@ -1894,24 +1878,18 @@ impl App {
         let Some(opener) = self.credential.get().cloned() else {
             return Err(NoTrade::Silent);
         };
-        let back = https_back(&auth::callback(here));
+        let back = https_back(&site::callback(here));
         trade::person(place, opener, code, back).await
     }
 
-    /// The program whose origin `origin` is, of those this run serves.
-    fn seat_of(&self, origin: &str) -> Option<(Seat<'_>, &str)> {
-        self.obeya
-            .get()
-            .filter(|o| o.origin == origin)
-            .map(|o| (Seat::Obeya, o.origin.as_str()))
-            .or_else(|| {
-                let (name, a) = self
-                    .annexes
-                    .get()?
-                    .iter()
-                    .find(|(_, a)| a.origin == origin)?;
-                Some((Seat::Annex(name), a.origin.as_str()))
-            })
+    /// The annex whose origin `origin` is, of those this run serves.
+    fn annex_at(&self, origin: &str) -> Option<&str> {
+        if self.obeya.get().is_some_and(|o| o.origin == origin) {
+            return Some(settings::view::annex::NAME);
+        }
+        let mut annexes = self.annexes.get()?.iter();
+        let (name, _) = annexes.find(|(_, a)| a.origin == origin)?;
+        Some(name)
     }
 
     /// Whether any annex's door is open.
@@ -1919,12 +1897,12 @@ impl App {
         self.obeya.get().is_some() || self.annexes.get().is_some_and(|a| !a.is_empty())
     }
 
-    /// The door of the annex `name`: its seat and what it is on for. None
+    /// The door of the annex `name`: what it is on for. None
     /// for a name this run opens no door for.
     fn door(&self, name: &str) -> Option<Door<'_>> {
         if name == settings::view::annex::NAME {
             return self.obeya.get().map(|o| Door {
-                seat: Seat::Obeya,
+                name: settings::view::annex::NAME,
                 access: o,
                 served: o.served().collect(),
                 key: o.key(),
@@ -1934,7 +1912,7 @@ impl App {
         }
         let (name, a) = self.annexes.get()?.get_key_value(name)?;
         Some(Door {
-            seat: Seat::Annex(name),
+            name,
             access: a,
             served: a.served(),
             key: a.key(),
@@ -1977,7 +1955,7 @@ impl App {
             annex_door::KEY_REFUSED
         };
         let unknown = || error(StatusCode::UNAUTHORIZED, refused);
-        let (Some(auth), Some(door)) = (self.auth.get(), self.door(at)) else {
+        let (Some(_), Some(door)) = (self.sites.get(), self.door(at)) else {
             return unknown();
         };
         // The annex names itself at the door and its key opens only its
@@ -2008,7 +1986,7 @@ impl App {
             Some(Admit::AsBefore | Admit::AsItself) | None => {}
         }
         if method == Method::POST && rest == "take" {
-            return take(&self, auth, door.seat, req).await;
+            return take(&self, door.name, req).await;
         }
         if method == Method::GET && rest == "serves" {
             return json_answer(StatusCode::OK, &json!({ "factories": door.served }));
@@ -2016,7 +1994,9 @@ impl App {
         let Some(session) = session else {
             return error(StatusCode::UNAUTHORIZED, "sign in first");
         };
-        let Some(person) = self.frame_person(auth, door.seat, &session) else {
+        let people = &self.people;
+        let signed_in = || people.frame_person(door.name, &session, Moment::now());
+        let Some(person) = signed_in() else {
             return error(StatusCode::UNAUTHORIZED, "sign in first");
         };
         // The factory routes are Obeya's alone today. Another annex's `f/`
@@ -2035,7 +2015,7 @@ impl App {
                 Err(refused) => return as_problem(*refused),
             };
             // Whoever signed out while the body came presses nothing.
-            let Some(person) = self.frame_person(auth, door.seat, &session) else {
+            let Some(person) = signed_in() else {
                 return error(StatusCode::UNAUTHORIZED, "sign in first");
             };
             return Arc::clone(&self)
@@ -2044,7 +2024,7 @@ impl App {
         }
         match (method, rest) {
             (&Method::POST, "signout") => {
-                self.frame_end(auth, door.seat, &session);
+                self.people.frame_end(door.name, &session);
                 json_answer(StatusCode::OK, &json!({ "signed_out": true }))
             }
             (&Method::GET, "who") => {
@@ -2071,7 +2051,7 @@ impl App {
                 let person = person.looked_up();
                 let mut r = ticket_acts::who(&env, &query, &person).await;
                 if r.signed_out {
-                    self.refused_by_provider(auth, &person);
+                    self.refused_by_provider(&person);
                 }
                 if r.status == 200
                     && let Some(f) = param(&query, "factory").filter(|f| !f.is_empty())
@@ -2410,7 +2390,7 @@ impl App {
             host,
             |f| self.board.tabs.contains_key(f),
             |first| {
-                self.auth
+                self.sites
                     .get()?
                     .host_factory(first)
                     .filter(|f| self.board.tabs.contains_key(*f))
@@ -2418,10 +2398,7 @@ impl App {
             },
             |name| self.annex_names.get().is_some_and(|n| n.contains(name)),
         )?;
-        let auth = self.auth.get();
-        let Some(url) = auth.map(|a| a.sites.site(false)) else {
-            return Some(named);
-        };
+        let url = self.landing_site()?;
         // A factory's own site and an annex's view site hold no session, and
         // the first leads to the workshop's own address from any name.
         if matches!(named, Site::Factory(_) | Site::AnnexView(_)) || under(&url, host) {
@@ -2447,14 +2424,14 @@ impl App {
     /// The landing site's origin, which names each factory's own site,
     /// where its ticket pages are, once the sign-in is set up.
     pub(crate) fn landing_site(&self) -> Option<String> {
-        self.auth.get().map(|a| a.sites.site(false))
+        self.sites.get().map(|sites| sites.site(false))
     }
 
     /// The chat's own site, once the sign-in is set up and while the
     /// landing origin names one apart from itself (`Sites::site(true)`
     /// answers the landing origin when it does not).
     pub(crate) fn chat_site(&self) -> Option<String> {
-        let sites = &self.auth.get()?.sites;
+        let sites = self.sites.get()?;
         let chat = sites.site(true);
         (chat != sites.site(false)).then_some(chat)
     }
@@ -2462,7 +2439,7 @@ impl App {
     /// `f`'s own site, where its ticket pages are, once the sign-in is set
     /// up and while `f` is a factory of `[workshop]`.
     fn factory_origin(&self, f: &str) -> Option<String> {
-        self.auth.get()?.factory_site(f)
+        self.sites.get()?.factory_site(f)
     }
 
     /// The ticket pages' setup of `f` and the issue `n` names, or the
@@ -2926,7 +2903,7 @@ impl App {
         let r = ticket_acts::walk(&env, which, asked.as_bytes(), person).await;
         if r.status != 200 {
             if r.signed_out {
-                self.refused_by_provider(walk.auth, person);
+                self.refused_by_provider(person);
             }
             return Err(Box::new(replied(
                 r.status,
@@ -3072,14 +3049,7 @@ impl App {
 
     /// Whether the sign-in `person` came with has not ended.
     fn is_signed_in(&self, person: &auth::Person) -> bool {
-        let now = Moment::now();
-        match person.by_handle() {
-            true => self.people.is_there(person.key(), now),
-            false => {
-                let auth = self.auth.get();
-                auth.is_some_and(|auth| auth.is_there(person.key(), now.wall))
-            }
-        }
+        self.people.is_there(person.key(), Moment::now())
     }
 
     /// [`App::ticket_act_as`] once the asker and the press are known.
@@ -3536,10 +3506,8 @@ impl App {
         };
         self.tell_ticket(t, f, n);
         let cut = keep(&done);
-        if why == Some(tehas_ports::Outcome::SignedOut)
-            && let Some(auth) = self.auth.get()
-        {
-            self.refused_by_provider(auth, person);
+        if why == Some(tehas_ports::Outcome::SignedOut) {
+            self.refused_by_provider(person);
         }
         let on: Vec<String> = cut
             .finish()
@@ -3738,10 +3706,8 @@ impl App {
         let started = base.map_or_else(now, |c| c.at);
         let failed = |o: &tehas_ports::Outcome, says: String| {
             eprintln!("industry-workshop: {f}: #{n}: a press: {says}");
-            if *o == tehas_ports::Outcome::SignedOut
-                && let Some(auth) = self.auth.get()
-            {
-                self.refused_by_provider(auth, person);
+            if *o == tehas_ports::Outcome::SignedOut {
+                self.refused_by_provider(person);
                 return refuse(StatusCode::UNAUTHORIZED, "sign in first");
             }
             // Of one that may have begun, `begun` takes this mark away.
@@ -4084,14 +4050,14 @@ impl App {
         &self,
         name: &str,
         (m, setup): (&Milestones, &Setup),
-        (auth, person): (&Auth, &auth::Person),
+        person: &auth::Person,
         body: &[u8],
     ) -> Response<Out> {
         let Ok(what) = serde_json::from_slice::<Press>(body) else {
             return error(StatusCode::BAD_REQUEST, "not a press of this view");
         };
         // The program names the version of every release it asks for.
-        if person.by_handle() && what.names_no_version() {
+        if what.names_no_version() {
             return error(StatusCode::BAD_REQUEST, NO_VERSION);
         }
         if matches!(what, Press::Pull { .. })
@@ -4129,7 +4095,7 @@ impl App {
             // Obeya's with them, as the ticket page's presses do.
             Err(Refused::SignedOut(why)) => {
                 eprintln!("industry-workshop: {name}: milestones: {why}");
-                self.refused_by_provider(auth, person);
+                self.refused_by_provider(person);
                 error(StatusCode::UNAUTHORIZED, "sign in first")
             }
             Err(Refused::Failed(why)) => {
@@ -4139,7 +4105,7 @@ impl App {
             Err(Refused::Begun { why, signed_out }) => {
                 eprintln!("industry-workshop: {name}: milestones: {why}");
                 if signed_out {
-                    self.refused_by_provider(auth, person);
+                    self.refused_by_provider(person);
                 }
                 let said = format!(
                     "It is not known how much of this was done: {why}. Look at the milestones \

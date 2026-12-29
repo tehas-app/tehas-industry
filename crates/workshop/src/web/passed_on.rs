@@ -9,8 +9,7 @@ use super::*;
 
 /// Whether the call `method` of `path` on `site` is one of the public
 /// routes the program passes on: a factory's host bridge, which is for
-/// everybody (`docs/contract.md`, "What is public"). It does not read the
-/// workshop's session cookie.
+/// everybody (`docs/contract.md`, "What is public"). It reads no cookie.
 fn passes(site: &Site, method: &Method, path: &str) -> bool {
     matches!(site, Site::Factory(_)) && *method == Method::GET && path.starts_with("/host/")
 }
@@ -19,8 +18,8 @@ fn passes(site: &Site, method: &Method, path: &str) -> bool {
 /// with a key of its own: an annex's door on the landing site, and the
 /// senders' messages on the chat's. This is the whole list of what the port
 /// for the annexes and the senders answers, and each checks its key. None
-/// reads the workshop's session cookie, so whatever wants a person signed in
-/// to the workshop is not among them.
+/// reads a cookie, so whatever wants a person signed in to the workshop is not
+/// among them.
 fn asked_with_a_key(site: &Site, method: &Method, path: &str) -> bool {
     match site {
         Site::Industry => annex_path(path).is_some(),
@@ -144,8 +143,7 @@ mod tests {
         let tab: Arc<dyn workshop_sessions::Sink> = Arc::new(Still);
         let app = App::new(store, notify, vec![("acme-web".to_owned(), tab)]);
         let origin = "http://industry.example.org".to_owned();
-        let auth = Auth::new(auth::Sites { origin }).with_factories(["acme-web".to_owned()]);
-        app.sign_in_with(Arc::new(auth));
+        app.sign_in_with(Sites::new(origin).with_factories(["acme-web".to_owned()]));
         app.senders_with(vec![Sender {
             name: "ci".to_owned(),
             key: redact::Secret::new("5ecre7"),
@@ -204,8 +202,7 @@ mod tests {
         let tab: Arc<dyn workshop_sessions::Sink> = Arc::new(Still);
         let app = App::new(store, notify, vec![("acme-web".to_owned(), tab)]);
         let origin = "http://industry.example.org".to_owned();
-        let auth = Auth::new(auth::Sites { origin }).with_factories(["acme-web".to_owned()]);
-        app.sign_in_with(Arc::new(auth));
+        app.sign_in_with(Sites::new(origin).with_factories(["acme-web".to_owned()]));
         for (name, own, elsewhere) in [
             ("industry", true, false),
             ("chat", true, false),
@@ -218,6 +215,25 @@ mod tests {
                 "{name}"
             );
         }
+    }
+
+    /// Without its sites a workshop answers on no name, not even one that it
+    /// would know with them.
+    #[test]
+    fn a_workshop_without_its_sites_answers_on_no_name() {
+        let dir = testing::TestDir::new("passed-on-no-sites");
+        let store = Arc::new(Store::open(&dir.path().join("chat.db")).unwrap());
+        let (notify, _) = tokio::sync::broadcast::channel(1);
+        let tab: Arc<dyn workshop_sessions::Sink> = Arc::new(Still);
+        let app = App::new(store, notify, vec![("acme-web".to_owned(), tab)]);
+        let names = [
+            "industry.example.org",
+            "chat.example.org",
+            "acme-web.example.org",
+        ];
+        assert!(names.iter().all(|name| app.site_of(name).is_none()));
+        app.sign_in_with(Sites::new("http://industry.example.org".to_owned()));
+        assert!(names.iter().all(|name| app.site_of(name).is_some()));
     }
 
     /// The two lists, on every kind of site: what one site has, no other has,

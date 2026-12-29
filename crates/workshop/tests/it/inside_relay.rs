@@ -230,7 +230,7 @@ const ALL: [&str; 5] = ["obeya", "memo", "notes", "plans", "third"];
 
 /// The workshop of [`rig_on`], with its settings in `dir`, and the session of
 /// its person.
-pub(crate) async fn with_annexes(memo: &Annex, dir: &TestDir, on: &[&str]) -> (Workshop, String) {
+pub(crate) async fn with_annexes(memo: &Annex, dir: &TestDir, on: &[&str]) -> Workshop {
     registered(memo, dir, on, &ALL, None).await
 }
 
@@ -242,7 +242,7 @@ async fn registered(
     on: &[&str],
     own: &[&str],
     notes: Option<&Annex>,
-) -> (Workshop, String) {
+) -> Workshop {
     settings_with(dir, &ALL[1..], Some(own));
     let repo = dir.join("repo");
     std::fs::write(repo.join("release.pub"), b"key").unwrap();
@@ -265,7 +265,7 @@ async fn registered(
     let annexes = ViewListAnnexes::of(&s, &repo);
     let read = Workshop::read_with_lists(&[FACTORY, SECOND], annexes, nowhere).await;
     let access = |name: &str| AnnexAccess::new(format!("http://{name}.tehas"), [FACTORY.into()]);
-    read.0.app.annexes_with(BTreeMap::from([
+    read.app.annexes_with(BTreeMap::from([
         (
             "memo".into(),
             AnnexAccess::new("http://memo.tehas".into(), on.iter().map(|f| (*f).into()))

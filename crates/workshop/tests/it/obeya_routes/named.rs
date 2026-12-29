@@ -18,8 +18,7 @@ async fn an_annexs_call_is_not_compared() {
         let r = rig().await;
         let session = r.session().await;
         let other = person("teammate", "tok-teammate");
-        let other = r.auth.session_for(other, now()).unwrap();
-        let other = format!("industry_session={other}");
+        let other = cookie_of_a_handle(&r.doors.handle(other));
         let mut riding = vec![
             ("x-industry-annex", "obeya"),
             ("x-industry-annex-key", OBEYA_KEY),

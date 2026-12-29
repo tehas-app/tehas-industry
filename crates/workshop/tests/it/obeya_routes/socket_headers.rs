@@ -347,10 +347,7 @@ async fn an_annex_is_sent_neither_header() {
         let store = Arc::new(Store::open(&d.path().join("chat.db")).unwrap());
         let (notify, _) = broadcast::channel(8);
         let app = App::new(store, notify, Vec::new());
-        let auth = Arc::new(Auth::new(Sites {
-            origin: format!("http://{LANDING}"),
-        }));
-        app.sign_in_with(Arc::clone(&auth));
+        app.sign_in_with(Sites::new(format!("http://{LANDING}")));
         app.obeya_with(
             ObeyaAccess::new(OBEYA.into(), OBEYA_KEY.into())
                 .with_factories([FACTORY.to_owned()])

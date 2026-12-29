@@ -312,9 +312,9 @@ fn origins(app: &App, landing: &str, factories: &[String]) -> Vec<hello::Origin>
     use hello::OriginSite::{AnnexView, Chat, Factory, Host, Landing};
     let mut sites = vec![(Some(landing.to_owned()), Landing), (app.chat_site(), Chat)];
     for factory in factories {
-        let auth = app.auth.get();
-        let host = auth.and_then(|a| a.host_site(factory));
-        let own = auth.and_then(|a| a.factory_site(factory));
+        let named = app.sites.get();
+        let host = named.and_then(|sites| sites.host_site(factory));
+        let own = named.and_then(|sites| sites.factory_site(factory));
         let factory = factory.clone();
         sites.push((
             host,
@@ -409,10 +409,10 @@ mod tests {
         let app = App::new(store, notify, Vec::new());
         let annex = settings::view::annex::NAME;
         let origin = "http://industry.example.org:8080".to_owned();
-        let auth = workshop_auth::Auth::new(workshop_auth::Sites { origin })
+        let sites = workshop_auth::Sites::new(origin)
             .with_factories(["acme-web".to_owned()])
             .with_host_sites(true);
-        app.sign_in_with(Arc::new(auth));
+        app.sign_in_with(sites);
         app.view_list_annexes(ViewListAnnexes::serving(&[(annex, "v1.0.0")]));
         let landing = app.landing_site().unwrap();
         let got = origins(&app, &landing, &["acme-web".to_owned()]);

@@ -134,7 +134,6 @@ the annexes' port | 503 unavailable | Too many of your event streams are open he
 18 | 502 bad-gateway | (how much was done is not known, and what the code host said) | inside_presses::a_token_the_code_host_refuses_ends_the_sign_in
 18 | 503 unavailable | the milestone of #<n>: GitHub could not be reached | inside_presses::a_failure_before_the_first_write_says_that_nothing_was_done
 18 | 503 unavailable | GitHub is not set up here | inside_states::whom_the_code_host_answers_again_presses
-18 | 503 unavailable | Nobody signs in here. | none
 20 | 400 bad-request | There is nothing to add to the logbook. | inside_presses::by_the_program::a_press_that_is_refused_is_told_why
 20 | 400 bad-request | the issue number is not a number from <n> to <n> | ticket_page::an_issue_number_out_of_range_is_400_and_unknown_is_404
 20 | 400 bad-request | the question is not a number | ticket_page::a_press_goes_to_the_question_it_names_alone
@@ -173,7 +172,7 @@ the annexes' port | 503 unavailable | Too many of your event streams are open he
 26 | 400 bad-request | This site signs nobody in. | inside_people::a_sign_in_begins_on_its_own_sites_alone
 26 | 503 unavailable | The sign-in did not finish. Try again. | inside_people::a_trade_is_waited_for_in_its_time
 26 | 503 unavailable | There is no room for another sign-in now. Try again later. | inside_people::a_full_house_keeps_the_code
-26 | 503 unavailable | Many sign-ins are under way. Try again in a moment. | inside_people::the_program_trades_in_the_places_of_the_web
+26 | 503 unavailable | Many sign-ins are under way. Try again in a moment. | inside_people::codes_are_traded_in_so_many_places
 29 | 400 bad-request | The sign-in of this page does not read. Open it again. | inside_frame::a_page_that_may_not_ask_gets_no_code
 29 | 401 sign-in | sign in first | inside_frame::without_a_good_handle_nothing_is_read
 29 | 404 not-found | There is nothing to sign in to here. | inside_frame::with_no_open_door_there_is_nothing_to_sign_in_to
@@ -613,7 +612,7 @@ async fn of_the_reads(book: &mut Book) {
         ("6 activity", "activity", FAILED, State::ActivityFailed),
         ("6 activity", "activity", NEVER, State::ActivityNeverRead),
     ] {
-        let (w, _) = Workshop::at(is).await;
+        let w = Workshop::at(is).await;
         note(book, call, state, get(format!("/v1/{path}")), &w.socket).await;
     }
 
@@ -793,7 +792,7 @@ async fn of_the_people(book: &mut Book) {
         note(book, "28 people sign-out", state, ask, on).await;
     }
 
-    let (w, _) = workshop().await;
+    let w = workshop().await;
     let now = Moment::now();
     let ends = now.wall + 3600;
     let person = Person::signed_in("person-1".into(), "7".into(), "made-up".into(), ends);

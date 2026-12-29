@@ -14,7 +14,7 @@ use testing::TestDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use workshop::web::{App, ViewListAnnexes};
-use workshop_auth::{Auth, Person, Sites};
+use workshop_auth::{Person, Sites};
 use workshop_sync::obeya::ObeyaAccess;
 
 use crate::annex_door::settings_with;
@@ -120,7 +120,7 @@ fn sign_in(app: &App) {
 
 fn sign_in_at(app: &App, landing: &str) {
     let origin = landing.to_owned();
-    app.sign_in_with(Arc::new(Auth::new(Sites { origin })));
+    app.sign_in_with(Sites::new(origin));
 }
 
 impl Rig {

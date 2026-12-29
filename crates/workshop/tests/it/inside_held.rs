@@ -16,7 +16,7 @@ use tehas_ports::{AccountKind, Outcome, Passing, Sent, Site, Standing};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::{TcpStream, UnixStream};
 use workshop::web::Chatless;
-use workshop_auth::{Auth, Person, Sites};
+use workshop_auth::{Person, Sites};
 use workshop_sync::obeya::{Grant, Grants, Machine, ObeyaAccess};
 use workshop_sync::ticket_chat::{Fut, Setup};
 use workshop_sync::{Answering, By, Floor, GatePlace as Place, Known, Places};
@@ -175,9 +175,8 @@ fn person(login: &str) -> Person {
 pub(crate) async fn rig(does: Does) -> Rig {
     let w = Workshop::bare_of(own_uid(), &[FACTORY, SECOND]).await;
     let origin = format!("https://{LANDING}");
-    let auth = Auth::new(Sites { origin }).with_factories([FACTORY, SECOND].map(str::to_owned));
-    let auth = Arc::new(auth);
-    w.app.sign_in_with(auth);
+    let sites = Sites::new(origin).with_factories([FACTORY, SECOND].map(str::to_owned));
+    w.app.sign_in_with(sites);
     let obeya = ObeyaAccess::new(OBEYA.into(), OBEYA_KEY.into());
     w.app.obeya_with(obeya.with_factories([FACTORY.to_owned()]));
     let grants = Grants::of(Grant::ALL);

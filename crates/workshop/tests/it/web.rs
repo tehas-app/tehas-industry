@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use testing::TestDir;
 use tokio::sync::broadcast;
 use workshop::web::{App, BODY_MAX, MESSAGE_MAX, MESSAGES_PER_HOUR, Sender, TAIL_MAX};
-use workshop_auth::{Auth, Person, Sites};
+use workshop_auth::{Person, Sites};
 use workshop_sessions::{Input, Keep, Kind, Line, Sink};
 use workshop_sync::Store;
 
@@ -147,12 +147,7 @@ async fn rig() -> Rig {
 async fn rig_of(jules: Person, listed: Option<&[&str]>, site: Arc<dyn tehas_ports::Site>) -> Rig {
     let dir = dir();
     let (db, store, session, app) = made(&dir).await;
-    app.sign_in_with(Arc::new(
-        Auth::new(Sites {
-            origin: format!("http://{LANDING}"),
-        })
-        .with_factories([FACTORY.to_owned()]),
-    ));
+    app.sign_in_with(Sites::new(format!("http://{LANDING}")).with_factories([FACTORY.to_owned()]));
     app.set_known(known());
     app.keep_tickets(
         listed.map(setup_of).into_iter().collect(),
