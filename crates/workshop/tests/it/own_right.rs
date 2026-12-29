@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -54,8 +54,8 @@ const QUESTION: &str = include_str!("../../../../vendor/tehas/api/question.sampl
 struct Held {
     open: watch::Sender<bool>,
     asked: AtomicUsize,
-    /// It could not read all of its cycles, and lists none.
-    loses: AtomicBool,
+    /// It lists no cycle, and says whether that is all of them.
+    lists_none: Mutex<Option<bool>>,
 }
 
 impl Held {
@@ -96,9 +96,9 @@ impl Floor for Held {
                     "step": "lens-review", "stepNumber": 9, "stepTotal": 11, "round": 2,
                     "roundLimit": 3, "stepSince": at}}],
             });
-            if self.loses.load(Ordering::SeqCst) {
+            if let Some(known) = *self.lists_none.lock().unwrap() {
                 said["running"] = json!([]);
-                said["runningKnown"] = json!(false);
+                said["runningKnown"] = json!(known);
             }
             Status::parse(&said.to_string()).map_err(|e| e.to_string())
         })
@@ -216,7 +216,7 @@ async fn rig() -> Rig {
     let floor = Arc::new(Held {
         open: watch::Sender::new(false),
         asked: AtomicUsize::new(0),
-        loses: AtomicBool::new(false),
+        lists_none: Mutex::default(),
     });
     w.app.keep_tickets(
         vec![Setup {
@@ -373,15 +373,20 @@ async fn until(mut got: hyper::Response<Incoming>, word: &str) -> hyper::Respons
 #[tokio::test]
 async fn a_run_that_the_factory_could_not_read_is_said_as_not_read() {
     const NOT_READ: &str = "The factory could not read all of its running cycles.";
-    for loses in [true, false] {
+    // Listed; left out of a list that is not whole; and in none that is.
+    for (lists_none, is_line, is_said) in [
+        (None, true, false),
+        (Some(false), false, true),
+        (Some(true), false, false),
+    ] {
         let r = rig().await;
         r.floor.open.send_replace(true);
-        r.floor.loses.store(loses, Ordering::SeqCst);
+        *r.floor.lists_none.lock().unwrap() = lists_none;
         let got = r.ask(READER, Way::Program, "ticket/9").await;
         let body = got.into_body().collect().await.unwrap().to_bytes();
         let body = String::from_utf8_lossy(&body);
-        assert_eq!(body.contains(NOT_READ), loses, "{body}");
-        assert_eq!(body.contains(LINE), !loses, "{body}");
+        assert_eq!(body.contains(NOT_READ), is_said, "{body}");
+        assert_eq!(body.contains(LINE), is_line, "{body}");
     }
 }
 
