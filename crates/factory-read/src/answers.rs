@@ -146,6 +146,13 @@ impl<'a> Body<'a> {
         self.read("decisions")
     }
 
+    /// The same, of which `most` were asked for. One with more does not read.
+    pub(crate) fn decisions_within(&self, most: u32) -> Result<Decisions, Unread> {
+        let shape: DecisionsShape = self.read("decisions")?;
+        no_more(shape.decisions.len(), most)?;
+        self.decisions()
+    }
+
     /// `/v1/runs`. A run that does not read fails the page: left out, it
     /// would be a run the factory never made.
     pub fn runs(&self) -> Result<RunsPage<Sessions>, Unread> {
@@ -246,6 +253,14 @@ impl<'a> Body<'a> {
 impl fmt::Debug for Body<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "Body({} bytes)", self.0.len())
+    }
+}
+
+/// Refuses `count` decisions where `most` were asked for.
+pub(crate) fn no_more(count: usize, most: u32) -> Result<(), Unread> {
+    match count > most as usize {
+        true => Err(damaged("decisions", "there are more than were asked for")),
+        false => Ok(()),
     }
 }
 

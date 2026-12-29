@@ -115,6 +115,8 @@ struct Setup {
     /// Before the folder, so that what runs there has ended when that goes.
     host: Host,
     d: TestDir,
+    /// How the factory of the chat is read.
+    reads: crate::support::Reads,
     repo: PathBuf,
     /// The port in `[workshop] listen`.
     port: Port,
@@ -234,6 +236,7 @@ fn setup(mcp_url: &str) -> Setup {
     Setup {
         host: Host::default(),
         d,
+        reads: crate::support::Reads::over_mcp(CHAT_FACTORY),
         repo,
         port,
         door: Port::hold(),
@@ -426,6 +429,10 @@ impl Setup {
             .arg(self.d.path().join("state"))
             .arg("--secrets")
             .arg(secrets)
+            .arg("--read-records")
+            .arg(self.reads.records())
+            .arg("--read-keys")
+            .arg(self.reads.keys())
             .arg("--pi")
             .arg(bin.join("pi"))
             .arg("--github-web")
@@ -1280,6 +1287,53 @@ async fn serves_a_factory_end_to_end() {
     assert_eq!(factory.trim(), format!("{FACTORY}[bot]"));
     // No login of the code host is kept for it.
     assert!(!s.d.path().join("state/gh").exists());
+}
+
+/// The workshop's own reads of a factory whose record says HTTPS go there with
+/// the key of the watch alone, and a page waits for none of them.
+#[tokio::test]
+async fn serves_a_factory_that_is_read_over_https() {
+    if no_sandbox() {
+        return;
+    }
+    let mcp = fake_mcp::start(
+        fake_mcp::Script::default()
+            .tool(FactoryTool::Status.name(), json!({"status": "pass"}))
+            .tool(FactoryTool::Events.name(), json!({"events": []})),
+    );
+    let silent = testing::ReadScript {
+        silent: true,
+        ..Default::default()
+    };
+    let read = testing::FakeRead::start(silent);
+    let s = setup(&mcp.url);
+    s.reads.go_over_https(CHAT_FACTORY, &read);
+    s.fakes();
+    let secrets = s.secrets();
+    let _served = s.serve(&secrets).await;
+    s.up().await;
+    for _ in 0..200 {
+        if read.seen().len() >= 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let began = std::time::Instant::now();
+    let (status, body) = s.ask("GET", "/api/acme-web/queue", None).await;
+    assert!(began.elapsed() < Duration::from_secs(5), "the page waited");
+    assert_eq!(status, 200, "{body}");
+    let queue: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(
+        (&queue["view"], &queue["age"]),
+        (&Value::Null, &Value::Null)
+    );
+
+    let (_, key) = crate::support::read_key(factory_read::Reader::Watch);
+    let mut seen: Vec<_> = read.seen().into_iter().map(|s| (s.path, s.key)).collect();
+    seen.sort();
+    let want = ["/v1/events?limit=100", "/v1/status"].map(|path| (path.to_owned(), key.clone()));
+    assert_eq!(seen, want);
+    assert!(mcp.seen().is_empty(), "MCP was asked: {:?}", mcp.seen());
 }
 
 /// pi runs the verbs of `industry-millwright` bare, as its skills name them,

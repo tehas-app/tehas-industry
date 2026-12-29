@@ -2141,8 +2141,10 @@ dependencies = [
  "hyper-util",
  "nix",
  "regex",
+ "rustls",
  "serde_json",
  "tokio",
+ "tokio-rustls",
 ]
 
 [[package]]
@@ -2752,8 +2754,10 @@ dependencies = [
 name = "workshop-sync"
 version = "0.1.0"
 dependencies = [
+ "bounded",
  "chrono",
  "factory-api",
+ "factory-read",
  "gate-client",
  "mcp",
  "net",
@@ -2782,7 +2786,9 @@ dependencies = [
  "base64",
  "bounded",
  "bytes",
+ "chrono",
  "factory-api",
+ "factory-read",
  "flate2",
  "http-body-util",
  "hyper",

@@ -11,7 +11,7 @@ use std::sync::atomic::{self, AtomicBool};
 use std::time::Duration;
 
 use factory_api::mcp::Event;
-use mcp::{FactoryTool, McpError};
+use mcp::McpError;
 use queue::{Notice, View};
 use serde_json::Value;
 use tehas_ports::{At, Site};
@@ -20,6 +20,7 @@ use wire::View as Status;
 
 use crate::activity;
 use crate::board::{Board, read_live};
+use crate::factory_words;
 use crate::failure::{Failure, FailureKind, ReadError};
 use crate::fields;
 use crate::news::News;
@@ -75,7 +76,8 @@ pub struct Watched {
     pub milestones: settings::Milestones,
     /// The workshop's App login, `<slug>[bot]`: a label it set is the queue's.
     pub login: AppLogin,
-    pub mcp: Arc<mcp::Client>,
+    /// The factory's reads, by the road that its record names at each.
+    pub factory: factory_read::Factory,
     /// The site its tickets are read and written through (tehas's ports).
     pub queue: open_work::QueueSite,
     /// How the queue hands the factory its start order.
@@ -182,49 +184,67 @@ pub trait Hub: Send + Sync {
 pub const NO_WATCH: &str =
     "The live watch is not available until the factory's tehas has factory_events";
 
+/// The note when the factory did not go on from the last events that were read,
+/// at most once in a [`crate::news::REPEAT_WINDOW`].
+pub const MISSED: &str = "The factory did not go on where its events were last read, \
+so some of them may be missing here. The next pass looks at the factory itself.";
+
 /// Reads `f`'s events from the stored cursor every `WATCH_EVERY` and hands
 /// those that are news to its session, a `done` as `Input::Done` so it is
 /// acted on as a turn of its own. With no cursor kept yet, the first read
 /// only takes the cursor: what happened before the chat ran is not news to
-/// it.
+/// it. The same is done in place of a cursor that the factory does not take, in
+/// the same round and once in it, and the chat is told ([`MISSED`]).
 pub async fn watch(app: Arc<impl Hub>, store: Arc<Store>, f: Arc<Watched>, sink: Arc<dyn Sink>) {
     let mut said = false;
     let mut news = News::default();
+    let mut missed: Option<i64> = None;
     let mut every = tokio::time::interval(WATCH_EVERY);
     every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         every.tick().await;
-        let cursor = match store.cursor(&f.name) {
+        let mut cursor = match store.cursor(&f.name) {
             Ok(c) => c,
             Err(e) => {
                 eprintln!("industry-workshop: {}: {e}", f.name);
                 continue;
             }
         };
-        let page = match f.mcp.events(cursor.as_deref()).await {
-            Ok(p) => p,
-            Err(McpError::Unavailable(_)) => {
+        let read = async |after: Option<&str>| f.factory.reads()?.events(after).await;
+        let mut got = read(cursor.as_deref()).await;
+        let mut gone = false;
+        if matches!(got, Err(factory_read::ReadError::Marker)) {
+            cursor = None;
+            gone = true;
+            got = read(None).await;
+        }
+        let page = match got {
+            Ok(p) => {
+                gone |= cursor.is_some() && !p.gaps.is_empty();
+                p.events
+            }
+            Err(factory_read::ReadError::Mcp(McpError::Unavailable(_))) => {
                 if !said {
                     app.note(&f.name, NO_WATCH);
                     said = true;
                 }
                 continue;
             }
-            Err(e @ McpError::Unreadable(_)) => {
-                eprintln!("industry-workshop: {}: {e}", f.name);
-                continue;
-            }
             Err(e) => {
                 eprintln!(
-                    "industry-workshop: {}: {}: {e}",
+                    "industry-workshop: {}: the factory's events could not be read: {}",
                     f.name,
-                    FactoryTool::Events.name()
+                    factory_words::unread(&f.factory, &e)
                 );
                 continue;
             }
         };
         let events = &page.events;
         let at = net::now();
+        if gone && missed.is_none_or(|last| at - last >= crate::news::REPEAT_WINDOW) {
+            app.note(&f.name, MISSED);
+            missed = Some(at);
+        }
         // Even a read that hands nothing over, so its lines are known.
         let fresh: Vec<&Value> = events.iter().filter(|e| news.is_news(e, at)).collect();
         if cursor.is_some() {
@@ -482,7 +502,7 @@ pub async fn queue_pass(app: &dyn Hub, store: &Store, f: &Watched) -> Result<Pas
         stalls: &stalls,
         holds: &store.holds(&f.name)?,
     };
-    let r = open_work::sync(&f.queue, &f.mcp, &f.repo, &order, &rules).await?;
+    let r = open_work::sync(&f.queue, &f.factory, &f.repo, &order, &rules).await?;
     app.board().stalls_read(&f.name, r.stalls.clone());
     for why in r.unlabelled.iter().chain(&r.files_unread) {
         eprintln!("industry-workshop: {}: {why}", f.name);

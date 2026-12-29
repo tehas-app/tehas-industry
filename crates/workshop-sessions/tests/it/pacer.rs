@@ -1432,3 +1432,52 @@ fn a_senders_message_no_turn_answered_goes_to_the_next_pi() {
     assert_eq!(p.on(Input::Up), vec![framed("hold #12")]);
     assert_eq!(p.take_asked(), vec![3]);
 }
+
+/// What waits while pi works has a bound, and pi is told of what it was not given.
+#[test]
+fn events_past_the_bound_are_left_out_from_the_oldest_and_told() {
+    for (count, size, kept) in [(1500, 1, 1000), (30, 100 << 10, 10)] {
+        let mut p = idle_at(0);
+        p.on(Input::Admin("hello".into()));
+        for n in 0..count {
+            let line = format!("{n} {}", "x".repeat(size));
+            assert!(p.on(Input::Event(line)).is_empty());
+        }
+        let got = p.on(Input::TurnEnd);
+        let [Action::Send(ToPi::Prompt(m))] = got.as_slice() else {
+            panic!("{got:?}");
+        };
+        let lines: Vec<&str> = m.lines().collect();
+        assert!(
+            lines[0].contains(&format!("{} earlier", count - kept)),
+            "{}",
+            lines[0]
+        );
+        assert_eq!(lines.len(), 1 + kept);
+        assert!(lines[1].starts_with(&format!("{} ", count - kept)));
+        // Told once.
+        p.on(Input::TurnEnd);
+        assert_eq!(p.on(Input::Event("run 7".into())), vec![prompt("run 7")]);
+    }
+}
+
+#[test]
+fn ends_of_runs_past_the_bound_are_told_too() {
+    let mut p = idle_at(0);
+    p.on(Input::Admin("hello".into()));
+    for n in 0..103 {
+        p.on(Input::Done(format!("done #{n}")));
+    }
+    for n in 3..103 {
+        assert_eq!(
+            p.on(Input::TurnEnd),
+            vec![prompt(&format!("{DONE_PROMPT}\ndone #{n}"))]
+        );
+    }
+    let got = p.on(Input::TurnEnd);
+    let [Action::Send(ToPi::Prompt(m))] = got.as_slice() else {
+        panic!("{got:?}");
+    };
+    assert!(m.contains("3 earlier events are left out"), "{m}");
+    assert!(p.on(Input::TurnEnd).is_empty());
+}

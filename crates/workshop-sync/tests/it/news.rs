@@ -75,3 +75,19 @@ fn the_same_text_of_another_kind_is_not_a_repeat() {
     assert!(news.is_news(&event("skip", "the same line"), 0));
     assert!(news.is_news(&event("wait", "the same line"), 120));
 }
+
+/// However many lines a factory makes up, what is kept of them has a bound, and
+/// a line past it is news.
+#[test]
+fn many_lines_cost_a_bounded_time_and_the_rest_is_news() {
+    let mut news = News::default();
+    let began = std::time::Instant::now();
+    for n in 0..50_000 {
+        assert!(news.is_news(&event("skip", &n.to_string()), 0));
+    }
+    assert!(began.elapsed() < std::time::Duration::from_secs(5));
+    assert!(!news.is_news(&event("skip", "7"), 1), "it is known");
+    assert!(news.is_news(&event("skip", "49999"), 1), "it is not kept");
+    assert!(news.is_news(&event("skip", "new"), REPEAT_WINDOW));
+    assert!(!news.is_news(&event("skip", "new"), REPEAT_WINDOW + 1));
+}

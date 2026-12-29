@@ -4158,7 +4158,7 @@ fn in_process(
 ) -> (
     workshop_sync::Watched,
     std::path::PathBuf,
-    testing::fake_mcp::Fake,
+    (testing::fake_mcp::Fake, crate::support::Reads),
 ) {
     use mcp::FactoryTool;
     use testing::fake_mcp;
@@ -4173,6 +4173,7 @@ fn in_process(
         log = log.display(),
     );
     let gate = workshop_sync::Gate::new("/bin/sh", vec!["-c".into(), script, "sh".into()]);
+    let host = crate::support::Reads::over_mcp(MANAGED);
     let watched = workshop_sync::Watched {
         name: MANAGED.into(),
         repo: "acme/acme-web".into(),
@@ -4183,7 +4184,7 @@ fn in_process(
         tickets: settings::Tickets::Managed,
         milestones: settings::Milestones::Industry,
         login: "tehas-app[bot]".into(),
-        mcp: Arc::new(mcp::Client::new(&mcp_fake.url, fake_mcp::KEY.into()).unwrap()),
+        factory: host.factory(MANAGED, &mcp_fake.url),
         queue,
         ordering: workshop_sync::Ordering::new(Arc::new(workshop_sync::GateOrders {
             gate,
@@ -4191,7 +4192,7 @@ fn in_process(
             factory: MANAGED.into(),
         })),
     };
-    (watched, log, mcp_fake)
+    (watched, log, (mcp_fake, host))
 }
 
 /// The sync, in process, on the real App (the lead's ruling (b) on #1736):

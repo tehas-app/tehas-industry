@@ -286,6 +286,7 @@ pub(crate) async fn pass_over(
         holders: Default::default(),
     };
     let (ordering, _) = ordering(features);
+    let host = crate::support::Reads::over_mcp(FACTORY);
     let watched = Watched {
         name: FACTORY.into(),
         repo: "acme/acme-web".into(),
@@ -296,7 +297,7 @@ pub(crate) async fn pass_over(
         tickets: Tickets::Managed,
         milestones: settings::Milestones::Industry,
         login: APP_LOGIN.into(),
-        mcp: Arc::new(mcp::Client::new(&fake.url, fake_mcp::KEY.into()).unwrap()),
+        factory: host.factory(FACTORY, &fake.url),
         queue,
         ordering,
     };

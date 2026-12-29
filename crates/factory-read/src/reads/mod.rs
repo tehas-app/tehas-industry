@@ -22,7 +22,7 @@ use factory_api::mcp::{Decisions, SessionLines, Sessions};
 use mcp::{McpError, SessionsAsk, ToolArgs};
 use redact::Secret;
 
-use crate::answers::{Unread, plain};
+use crate::answers::{Unread, damaged, plain};
 use crate::client::Failure;
 use crate::pages::{EventsPage, FactoryStatus, LogPart, RunFound, RunsPage};
 use crate::record::{Reader, Record, RecordError, Road};
@@ -54,6 +54,9 @@ pub enum ReadError {
     Refused(Refusal),
     /// It answered, and the answer does not read.
     Unread(Unread),
+    /// The marker of an earlier read is not one that the factory takes. The
+    /// events are asked for without it.
+    Marker,
     /// It answered of another run or of another log than was asked for.
     NotAsked(&'static str),
     /// The read over MCP failed. Its texts are in plain signs, with what looks
@@ -86,6 +89,9 @@ impl fmt::Display for ReadError {
             ReadError::Failed(e) => write!(f, "{e}"),
             ReadError::Refused(e) => write!(f, "{e}"),
             ReadError::Unread(e) => write!(f, "{e}"),
+            ReadError::Marker => {
+                f.write_str("the marker of the last events is not one the factory takes")
+            }
             ReadError::NotAsked(what) => write!(f, "the factory answered of another {what}"),
             ReadError::Mcp(e) => write!(f, "{e}"),
         }
@@ -158,6 +164,10 @@ impl Factory {
         }
     }
 
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
     /// The reads by the road that the record names now. They are to be asked
     /// for before each read: a record that changed gives a new client, and one
     /// that cannot be used gives none.
@@ -197,6 +207,20 @@ impl Factory {
     }
 }
 
+/// The events asked for in one page over HTTPS.
+const EVENTS: usize = 100;
+/// The most that the tool gives in one answer. It is asked for no number, as
+/// before, and then gives fewer.
+const EVENTS_OF_TOOL: usize = 500;
+/// The longest marker that a factory takes.
+const MARKER_MOST: usize = 128;
+
+/// Whether `text` can be a marker of the events: letters, digits and dots.
+fn is_marker(text: &str) -> bool {
+    (1..=MARKER_MOST).contains(&text.len())
+        && text.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.')
+}
+
 /// The reads of one factory by one road.
 #[derive(Debug)]
 pub enum Reads {
@@ -229,17 +253,33 @@ impl Reads {
     ///
     /// With no dispatcher's log yet the list is empty over HTTPS, and over MCP
     /// it is what the tool makes of it.
+    ///
+    /// An `after` that cannot be a marker is not sent, and is
+    /// [`ReadError::Marker`] as one is that the factory refuses. A page with
+    /// more events than were asked for does not read, and neither does one whose
+    /// own marker cannot be one: whoever kept that would never read on.
     pub async fn events(&self, after: Option<&str>) -> Result<EventsPage, ReadError> {
-        match self {
-            Reads::Https(https) => https.events(after).await,
-            Reads::Mcp(tool) => tool.events(after).await,
+        if after.is_some_and(|marker| !is_marker(marker)) {
+            return Err(ReadError::Marker);
         }
+        let (page, most) = match self {
+            Reads::Https(https) => (https.events(after).await?, EVENTS),
+            Reads::Mcp(tool) => (tool.events(after).await?, EVENTS_OF_TOOL),
+        };
+        if page.events.events.len() > most {
+            return Err(damaged("events", "there are more than were asked for").into());
+        }
+        if page.events.cursor().is_some_and(|next| !is_marker(&next)) {
+            return Err(damaged("events", "the marker of the next read is not one").into());
+        }
+        Ok(page)
     }
 
     /// The dispatcher's last `limit` decisions.
     ///
     /// With no dispatcher's log yet the list is empty over HTTPS, and the
-    /// answer is an error over MCP.
+    /// answer is an error over MCP. An answer with more than `limit` does not
+    /// read.
     pub async fn decisions(&self, limit: u32) -> Result<Decisions, ReadError> {
         match self {
             Reads::Https(https) => https.decisions(limit).await,

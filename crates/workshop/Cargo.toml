@@ -97,7 +97,7 @@ rusqlite.workspace = true
 # The agent's law runs the skill's scripts with the settings file that
 # industry workshop create writes for the agent, its one writer.
 service-containers = { path = "../service-containers" }
-testing = { path = "../testing", features = ["fakes", "schema"] }
+testing = { path = "../testing", features = ["read", "schema"] }
 # A paused clock for the listener's times.
 tokio = { workspace = true, features = ["test-util"] }
 # The gated-route test reads the surface's own route table, the one owner
