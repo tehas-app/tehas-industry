@@ -25,8 +25,8 @@ use workshop_sessions::{Input, Keep, Kind};
 use workshop_sync::ticket_chat::{self, Fut, Setup};
 use workshop_sync::{AnswerFault, Answering, Floor, GatePlace as Place, Known, Whose};
 
+use crate::doors::{line_on, send, send_on};
 use crate::inside::{Workshop, own_uid};
-use crate::inside_public::{line_on, send, send_on};
 use crate::ports_fake::PersonSite;
 use crate::ports_forward::{Hooks, PassSite};
 use crate::route_snapshots::raw;

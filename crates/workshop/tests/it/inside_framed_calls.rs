@@ -20,7 +20,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use workshop::Moment;
 
-use crate::inside_public::send;
+use crate::doors::send;
 use crate::inside_relay::{Annex, Does, PIECE, SOON, typed, until, with_annexes};
 use crate::inside_routes::{Both, NAMED, SignsIn, Who};
 use crate::support::{FACTORY, LANDING, OFF};

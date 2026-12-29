@@ -201,7 +201,7 @@ async fn a_read_or_a_stream_for_another_account_is_not_answered() {
             let mut with = vec![("cookie", cookie.as_str()), (LOGIN_HEADER, login)];
             with.extend(account.map(|number| (ACCOUNT_HEADER, number)));
             let nothing = Full::new(Bytes::new());
-            let got = crate::inside_public::send(stream, ("GET", host, path), &with, nothing);
+            let got = crate::doors::send(stream, ("GET", host, path), &with, nothing);
             let got = got.await;
             let what = format!("{host}{path} {login} {account:?}");
             assert_eq!(got.status().as_u16(), want, "{what}");
