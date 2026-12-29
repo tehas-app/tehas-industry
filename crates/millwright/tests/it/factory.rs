@@ -36,7 +36,7 @@ fi
 cmd=${@: -1}
 # follow tails the logs until killed; here it reads them once.
 cmd=${cmd//tail -q -n0 -F/cat}
-cd "$STUB/home" && HOME=$STUB/home exec bash -c "$cmd"
+cd "$STUB/home" && HOME=$STUB/home PATH=$STUB/hostbin:$PATH exec bash -c "$cmd"
 "#;
 
 const TEHAS: &str = r#"#!/usr/bin/env bash
@@ -96,6 +96,32 @@ case "$1" in
   *) exit 1 ;;
 esac
 "#;
+
+/// What park-evidence says of the run's branch.
+const NOT_READ: &str = "not read: take the branch out as the factory's manual says, under Troubleshooting, \"Taking work out of a kept workspace\"";
+
+/// The verbs of `factory`, as `factory/mod.rs` lists them.
+const VERBS: [&str; 13] = [
+    "status",
+    "decisions",
+    "history",
+    "park-evidence",
+    "follow",
+    "eras",
+    "chain",
+    "overlap",
+    "stuck",
+    "titles",
+    "stale",
+    "disk",
+    "clean",
+];
+
+/// Programs that no verb starts on the factory's host. Here each only writes
+/// down that it was started.
+const PLANTED: [&str; 11] = [
+    "git", "make", "jq", "cargo", "npm", "npx", "node", "bun", "python3", "perl", "direnv",
+];
 
 /// The disk line the stub tehas's disk gives, at the default floor of 30g.
 const DISK: &str = "disk / 1024 9216 32212254720";
@@ -556,8 +582,7 @@ fn park_evidence_reads_the_disk_and_the_runs_and_fails_closed_on_github() {
              == label changes by a person since the last end|\
              == park comment|\
              == failing checks (gate lines from the newest run)|run none|\
-             == the run's branch against main|\
-             == uncommitted work in the kept worktree|none"
+             == the run's branch and its uncommitted work|{NOT_READ}"
         )
     );
     assert!(
@@ -588,6 +613,63 @@ fn park_evidence_names_the_failing_lines_of_the_newest_run() {
         "{section:?}"
     );
     assert_eq!(section[2].trim(), "2 FAILED: test/a_test.sh: one");
+}
+
+/// A workspace of issue 12 as a cycle keeps it: a commit on `branch`, one file more that is
+/// not committed in the worktree `tree`, and git links that name the container's path.
+fn kept_work(f: &F, branch: &str, tree: &str) {
+    let script = format!(
+        r#"set -e; w=$1/home/tehas/work/acme-web-12; mkdir -p "$w"; cd "$w"
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
+git init -q -b main; git config user.name a; git config user.email a@example.org
+echo a >a; git add a; git commit -qm a
+git worktree add -q -b '{branch}' '.worktrees/{tree}'
+cd '.worktrees/{tree}'; echo b >done.txt; git add done.txt; git commit -qm b; echo c >>a
+echo "gitdir: /work/.git/worktrees/{tree}" >.git"#
+    );
+    let made = std::process::Command::new("bash")
+        .args(["-c", &script, "kept"])
+        .arg(f.dir.path())
+        .output()
+        .unwrap();
+    assert!(made.status.success(), "{made:?}");
+}
+
+/// No verb starts a program in a workspace that a cycle left. Every verb is
+/// run, over a host that has such a workspace of each driver.
+#[test]
+fn no_verb_starts_a_program_in_a_kept_workspace() {
+    for (branch, tree) in [
+        ("lean/issue-12", "lean-12"),
+        ("feature/issue-12-a-thing", "issue-12-default"),
+    ] {
+        let f = F::new();
+        kept_work(&f, branch, tree);
+        f.put("home/tehas/logs/work-12-1.jsonl", "{}\n");
+        f.put(
+            "home/tehas/logs/dispatch.log",
+            "2026-01-01T00:00:00Z start #12\n",
+        );
+        f.put("history.json", r#"{"api":1,"runs":[]}"#);
+        for name in PLANTED {
+            write_exe(
+                &f.dir.join("hostbin").join(name),
+                "#!/usr/bin/env bash\necho \"${0##*/} $* in $PWD\" >>\"$STUB/started.log\"\n",
+            );
+        }
+        let usage = f.run(&["help"]);
+        for verb in VERBS {
+            assert!(
+                usage.out.contains(verb) || usage.err.contains(verb),
+                "{verb} is no verb"
+            );
+            f.run(&[verb, "12"]);
+            f.run(&[verb]);
+        }
+        let sent = f.read("ssh.log");
+        assert!(sent.contains("tehas/work/*-12"), "{sent}");
+        assert_eq!(f.read("started.log"), "", "{sent}");
+    }
 }
 
 #[test]

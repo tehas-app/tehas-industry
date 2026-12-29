@@ -9,6 +9,7 @@ mod from_2_1;
 mod guides;
 mod ignored;
 mod interface;
+mod kept_work;
 mod openapi;
 mod pins;
 mod quick;

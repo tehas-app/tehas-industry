@@ -5,7 +5,8 @@ Read with `parks.md` when a run stops. Used by the pass and by `millwright-diagn
 ## Telling causes apart
 
 `factory park-evidence <n>` shows the cap, the park comment, the gate's
-`FAILED:` lines and the branch's diff. In order:
+`FAILED:` lines. The run's branch is not in it: where a point below needs it,
+take it out first (`parks.md`, section 2, step 5). In order:
 
 0. The disk. Under the floor, or `No space left on device` in the run's log, or
    several unrelated issues parking on one host within hours: the stop is the
@@ -33,7 +34,8 @@ Read with `parks.md` when a run stops. Used by the pass and by `millwright-diagn
    the factory to finish it (README, "Asking the factory to finish").
 4. The branch's diff against the deliverables' paths: a file outside them is
    a fence breach; name it or forbid it.
-5. The workspace's `git status`: a dirty checkout parks the next step.
+5. The park comment names a dirty checkout: files the run left uncommitted
+   park the next step.
 6. `push-refused:commit-pr` (non-fast-forward): the cycle's first push may
    have landed before it rewrote its commit. `git ls-remote` the branch; if it
    holds the work, read it and open the pull request from it (#793).
