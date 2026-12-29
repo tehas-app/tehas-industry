@@ -49,6 +49,7 @@ fn open(n: u64, branch: &str, ours: bool, own: Vec<Mark>, issue: Option<(u64, Ve
                 marks,
                 labels: Default::default(),
                 paths: Vec::new(),
+                spec: true,
             })
             .collect(),
         closes_read: true,

@@ -1685,8 +1685,12 @@ pub fn land_refreshes(settings: &Settings, memory: &mut Memory) -> Vec<String> {
     log
 }
 
+/// Why a factory of tehas 2.4 is not asked for a refresh, for a person.
+const NO_SPEC: &str = "its issue has no one `pi-spec v1` block, without which the factory refreshes nothing; a person resolves the conflict";
+
 /// Send `asks` to one factory in turn, until one is broken or `deadline`
-/// passes. The answers, and the ask the deadline cut short, if any. That
+/// passes. An ask whose issue has no spec block is declined here where the
+/// factory needs one, and is not sent. The answers, and the ask the deadline cut short, if any. That
 /// one and those not sent have no answer and are decided again at the next
 /// read.
 async fn ask_refreshes<B: Backend>(
@@ -1695,11 +1699,39 @@ async fn ask_refreshes<B: Backend>(
     asks: &[Ask],
     deadline: tokio::time::Instant,
 ) -> (Vec<RefreshAnswer>, Option<Ask>) {
+    let factory = Factory::new(backend, name);
     let mut out = Vec::new();
+    // Whether the factory needs the block, asked once and only where it matters.
+    let mut lean = None;
     for ask in asks {
-        let Ok(answer) =
-            tokio::time::timeout_at(deadline, Factory::new(backend, name).refresh(ask.pr)).await
-        else {
+        if !ask.spec {
+            if lean.is_none() {
+                let Ok(api) = tokio::time::timeout_at(deadline, factory.api_read()).await else {
+                    return (out, Some(ask.clone()));
+                };
+                lean = Some(
+                    api.map(|a| a.has(factory_api::LEAN))
+                        .map_err(|e| e.to_string()),
+                );
+            }
+            // The factory takes such an ask and drops it at its poll, so it
+            // is not sent: one that is taken holds every issue whose paths
+            // meet the pull request's.
+            let kept = match &lean {
+                Some(Ok(true)) => Some((RefreshAsk::Declined(NO_SPEC.to_owned()), NO_SPEC)),
+                Some(Err(e)) => Some((RefreshAsk::Retry, e.as_str())),
+                _ => None,
+            };
+            if let Some((result, said)) = kept {
+                out.push(RefreshAnswer {
+                    ask: ask.clone(),
+                    result,
+                    said: said.to_owned(),
+                });
+                continue;
+            }
+        }
+        let Ok(answer) = tokio::time::timeout_at(deadline, factory.refresh(ask.pr)).await else {
             return (out, Some(ask.clone()));
         };
         let (result, said) = match answer {
