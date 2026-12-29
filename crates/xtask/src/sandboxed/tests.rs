@@ -72,13 +72,47 @@ fn a_test_that_did_not_pass_or_is_not_found_is_told() {
         names.iter().map(named).collect()
     };
     assert_eq!(ran, tests(&["one", "two"]));
-    assert!(amiss(&tests(&["one", "two"]), &ran, 2).is_empty());
-    let left = amiss(&tests(&["one", "two", "three"]), &ran, 3);
+    assert!(amiss(&tests(&["one", "two"]), &ran, 2, None).is_empty());
+    let left = amiss(&tests(&["one", "two", "three"]), &ran, 3, None);
     assert_eq!(left[0], "did not run and pass: a serve::three");
     assert!(
         left[1].starts_with("2 tests that need a sandbox ran"),
         "{left:?}"
     );
     // One that is found no more, and one that ran beside them.
-    assert_eq!(amiss(&tests(&["one"]), &ran, 2).len(), 1);
+    assert_eq!(amiss(&tests(&["one"]), &ran, 2, None).len(), 1);
+    // Every test passed, and the runner failed all the same.
+    let failed = Some("exit status: 100".to_owned());
+    assert_eq!(
+        amiss(&tests(&["one", "two"]), &ran, 2, failed),
+        ["cargo nextest: exit status: 100"]
+    );
+}
+
+#[test]
+fn a_run_that_requires_no_sandbox_is_refused() {
+    assert_eq!(required(Some("1")), Ok(()));
+    for said in [None, Some(""), Some("0"), Some("true")] {
+        assert!(required(said).is_err_and(|e| e.contains(MUST)), "{said:?}");
+    }
+}
+
+/// No function names the variable there, so no test that reads it is found.
+#[test]
+fn the_name_outside_a_function_is_a_fault() {
+    let read = "#[test] fn reads() { let _ = std::env::var(NAME); }";
+    for loose in [
+        "const NAME: &str = \"MW_REQUIRE_SANDBOX\";",
+        "mod names { pub static NAME: &str = \"MW_REQUIRE_SANDBOX\"; }",
+        "trait T { fn declared(); const NAME: &str = \"MW_REQUIRE_SANDBOX\"; }",
+        "macro_rules! must { () => { std::env::var(\"MW_REQUIRE_SANDBOX\") } }",
+    ] {
+        let file = ("crates/a/src/lib.rs".to_owned(), format!("{loose} {read}"));
+        let said = asking(&[file]).unwrap_err();
+        assert!(said.starts_with("crates/a/src/lib.rs: "), "{loose}: {said}");
+    }
+    // In a function it is that function's, and in a comment it is nobody's.
+    let within = "/// `MW_REQUIRE_SANDBOX=1` makes it a failure.
+        #[test] fn asks() { const NAME: &str = \"MW_REQUIRE_SANDBOX\"; std::env::var(NAME); }";
+    assert_eq!(of(&[("crates/a/src/lib.rs", within)]), ["asks"]);
 }
