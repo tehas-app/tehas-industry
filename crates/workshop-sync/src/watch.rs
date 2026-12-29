@@ -533,7 +533,8 @@ pub async fn queue_pass(app: &dyn Hub, store: &Store, f: &Watched) -> Result<Pas
     app.tickets_changed(&f.name, &changed);
     app.board().held_read(&f.name, held.clone());
     app.synced(&f.name, r.view, r.next, r.read_at).await?;
-    app.board().line_read(&f.name, r.created, r.running);
+    app.board()
+        .line_read(&f.name, r.created, (r.running, r.runs_whole));
     Ok(Pass {
         view: kept,
         held,

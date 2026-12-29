@@ -1199,6 +1199,8 @@ pub struct SyncReport {
     /// The cycles the factory's status says are running; of a stale one the
     /// last count known, where that is the higher.
     pub running: u32,
+    /// `running` is all that run: the status was not stale.
+    pub runs_whole: bool,
     /// Each open issue's creation, in seconds since the epoch.
     pub created: BTreeMap<u64, i64>,
     /// Each open ticket as read, by number: a ticket page paints first from
@@ -1810,6 +1812,7 @@ pub async fn sync(
         unlabelled,
         tickets,
         running: runs.count,
+        runs_whole: runs.is_whole,
         created,
         open,
         unread,

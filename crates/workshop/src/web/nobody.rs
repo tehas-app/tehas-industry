@@ -212,6 +212,7 @@ fn record(r: Record) -> Record {
                 lanes: q.slots.lanes,
                 allowed: q.slots.allowed,
                 busy: q.slots.busy,
+                busy_unsure: q.slots.busy_unsure,
             },
             counts: Counts {
                 can_start: q.counts.can_start,

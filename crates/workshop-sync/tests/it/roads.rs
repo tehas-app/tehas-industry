@@ -466,7 +466,40 @@ async fn a_stale_status_leaves_the_cycles_of_the_last_pass() {
             counted,
             "{cycles:?}"
         );
+        assert_eq!(unsure(&w), stale, "{cycles:?}");
     }
+    // A workshop that starts anew knows no last count, and says that it is not sure.
+    let again = Workshop::new(&[FACTORY]);
+    again.mcp.set(runs(&[], true));
+    let host = Host::over_mcp(FACTORY);
+    let f = again.watched(FACTORY, &host);
+    workshop_sync::queue_pass(&*again.app, &again.store, &f)
+        .await
+        .unwrap();
+    assert!(unsure(&again));
+}
+
+/// Over HTTPS too: the read interface gives a status that may be old, and says so.
+#[tokio::test]
+async fn a_stale_status_over_https_shows_no_next_start() {
+    for stale in [false, true] {
+        let host = Host::over_mcp(FACTORY);
+        let mut old = status().0;
+        old["stale"] = json!(stale);
+        let read = FakeRead::start(interface().answer(STATUS, 200, old));
+        host.goes_over_https(&read);
+        let mcp = fake_mcp::start(server());
+        let (report, _) = sync(&host.factory(&mcp.url), &Stalls::default()).await;
+        assert_eq!(report.next.is_empty(), stale);
+        assert_eq!(report.runs_whole, !stale);
+        assert!(!report.ranked.is_empty() && mcp.seen().is_empty());
+    }
+}
+
+/// Whether the count of the last pass is said as not sure.
+fn unsure(w: &Workshop) -> bool {
+    let tab = &workshop_sync::Hub::board(&*w.app).tabs[FACTORY];
+    tab.synced.lock().unwrap().runs_unsure
 }
 
 /// Without its own key the watch asks nothing, whichever others are there.

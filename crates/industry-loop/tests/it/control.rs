@@ -56,6 +56,31 @@ fn cycles_that_were_not_all_read_are_not_an_idle_factory() {
     }
 }
 
+/// A tehas from 2.4 on leaves the word out where it cannot tell. An older one never has it, and
+/// a factory that names no release is not asked for it.
+#[test]
+fn a_factory_that_should_say_whether_it_lists_all_and_does_not_is_no_idle_one() {
+    for (release, whole) in [
+        (json!("v2.4.0"), false),
+        (json!("v2.4.0-alpha.1"), false),
+        (json!("v2.10.0"), false),
+        (json!("v3.0.0"), false),
+        (json!("v2.3.9"), true),
+        (json!("main"), true),
+        (Value::Null, true),
+    ] {
+        let of = |said: Value| {
+            status(|v| {
+                v["versions"]["platform"]["release"] = release.clone();
+                v["runningKnown"] = said;
+            })
+            .lists_every_cycle()
+        };
+        assert_eq!(of(Value::Null), whole, "{release}");
+        assert!(of(json!(true)) && !of(json!(false)), "{release}");
+    }
+}
+
 #[test]
 fn a_pause_reaches_the_report() {
     // The label pause is retired at rc.1: the host flag is the pause.

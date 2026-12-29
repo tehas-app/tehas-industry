@@ -524,6 +524,9 @@ struct Milestones {
     read: Mutex<BTreeMap<String, Result<milestones::View, String>>>,
 }
 
+/// Why a queue shows no next start while the factory's status is stale.
+const RUNS_UNSURE: &str = "The factory did not say all of its running cycles, or its status is old: which slots are free is not known, so no next start is shown.";
+
 pub struct App {
     store: Arc<Store>,
     /// What the App keeps between requests, and the channels its streams
@@ -2131,6 +2134,7 @@ impl App {
                 lanes,
                 allowed,
                 busy: s.running,
+                busy_unsure: s.runs_unsure,
             };
             Some((view, s.read_at?, slots))
         });
@@ -4276,7 +4280,8 @@ impl App {
 
     /// The queue as the page draws it: the stored order in step with the
     /// last view, the view, what the rule marks, what the overlap hold kept
-    /// out of the start order and why (`held`), and why it is paused. With
+    /// out of the start order and why (`held`), why it is paused, and why it
+    /// has no `next` though it is not (`unsure`, there only then). With
     /// them `generatedAt`, when the view was read from GitHub, and `age`, its
     /// seconds at this answer, so a reader can tell a fresh queue from one
     /// read minutes ago; both are null before the first read.
@@ -4292,7 +4297,7 @@ impl App {
             chrono::DateTime::from_timestamp(t, 0)
                 .map(|d| d.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
         });
-        Ok(json!({
+        let mut answer = json!({
             "order": order,
             "view": s.view,
             "next": s.next,
@@ -4300,7 +4305,11 @@ impl App {
             "paused": s.paused,
             "generatedAt": generated,
             "age": s.read_at.map(|t| now().saturating_sub(t).max(0)),
-        }))
+        });
+        if s.runs_unsure {
+            answer["unsure"] = json!(RUNS_UNSURE);
+        }
+        Ok(answer)
     }
 
     /// The queue of `f` for millwright, whom the caller knows by its socket:

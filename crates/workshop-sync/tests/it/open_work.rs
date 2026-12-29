@@ -1853,6 +1853,7 @@ async fn a_stale_status_shows_no_free_slot() {
         let pages = pages_one_ready(5);
         let r = stall_sync_of(pages, None, &Default::default(), (stale, known)).await;
         assert_eq!((r.running, r.next), (runs, next), "{stale} {known}");
+        assert_eq!(r.runs_whole, !stale);
         // The order goes to the factory all the same.
         assert_eq!(r.ranked, vec![5]);
     }
