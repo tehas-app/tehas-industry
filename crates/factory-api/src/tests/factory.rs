@@ -537,6 +537,16 @@ fn a_typed_read_reads_its_answer_or_names_its_command() {
     let d = now(Factory::new(&a, "acme-web").drain_wait_read(30)).unwrap();
     assert!(!d.drained);
     assert_eq!(*a.1.lock().unwrap(), [drain_wait_args(30)]);
+    // Drained counts at exit 0 alone, and with no cycle named.
+    let sample = include_str!("../../../../vendor/tehas/api/drain.sample.json");
+    let mut names: serde_json::Value = serde_json::from_str(sample).unwrap();
+    names["running"] = serde_json::json!([7]);
+    let names = names.to_string();
+    for (exit, answer, drained) in [(0, sample, true), (3, sample, false), (0, &names, false)] {
+        let a = answers(exit, answer);
+        let d = now(Factory::new(&a, "acme-web").drain_wait_read(30)).unwrap();
+        assert_eq!(d.drained, drained, "exit {exit}: {answer}");
+    }
     let a = answers(1, "");
     assert_eq!(
         now(Factory::new(&a, "acme-web").drain_read())

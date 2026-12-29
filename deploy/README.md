@@ -2948,15 +2948,23 @@ and takes no release. Take the line out and commit that.
 **A `drain`, `stop` or `destroy` says that the machine holds no tehas
 program.** The factory's instance is there, but not its `~/tehas/bin/tehas`.
 A first create that was cut before `tehas setup` leaves a machine like that,
-and so does a program that was lost later. Industry then asks the systemd
-manager of the factory's user which cycles run. When none does, the drain
+and so does a program that was lost later. Industry then looks on the machine
+which cycles run, as root and of every user. When none does, the drain
 says so, and the stop and the destroy go on. When one runs they name it and
 change nothing: run the command again once it has ended. They change nothing
 either when the machine gives no answer: run it again, or put the program
 back with `sudo industry factory create <project>`. Where both fail and the
-machine is to go, stop it with `sudo incus stop <project>`, which ends any
-cycle it runs, then run `sudo industry factory destroy <project>
---delete-disk`.
+machine is to go, stop it with `sudo incus stop <project>` (with `--project`
+where `[backend] project` is set), which ends any cycle it runs, then run `sudo
+industry factory destroy <project> --delete-disk`. They look so too where the
+factory says that it never came up.
+
+**A `drain`, `stop` or `destroy` says that the machine has no user of the name
+in `[backend] user`.** Either the name in `industry.toml` is wrong: put it right and
+run the command again. Or a create was cut before it made the user. Where that
+machine is to go, stop it with `sudo incus stop <project>` (with `--project`
+where `[backend] project` is set), which ends any cycle it runs, then run `sudo
+industry factory destroy <project> --delete-disk`.
 
 **The upgrade stops on a component that `install.sh --check` reports as
 DIFFERS and that follows a branch, not the tag (pi-rukas).** Only tehas's
@@ -3670,6 +3678,15 @@ note on the factory: since when, who asked, and why. `industry status` shows
 it under the factory, and the millwright's sweep prints the factory as
 `held` with the note and leaves it alone, instead of probing it and asking
 for a restart. `industry factory undrain <project>` clears it.
+
+**What a drain waits for.** `industry factory drain`, and the drain of an
+upgrade, wait until the factory names no cycle that runs and its machine shows
+none, for half an hour at most. `industry factory stop` asks both and
+does not wait. The machine shows the cycles that are units `tehas-cycle@`: one
+that a person typed in a shell shows to the factory's own `tehas drain` alone.
+None of them waits for a planning turn: a stop or an upgrade can
+end one that is under way. `planning` in the factory's `tehas status --json`
+names the turns in flight.
 
 The chat's site and the landing page are for the tailnet: Caddy refuses the
 bridge there, as the names say near the top, and only a tailnet client is

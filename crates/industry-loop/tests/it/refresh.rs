@@ -58,6 +58,7 @@ fn pull(n: u64) -> Open {
             marks: vec![Mark::State(State::AwaitingMerge)],
             labels: Default::default(),
             paths: Vec::new(),
+            spec: true,
         }],
         closes_read: true,
         files: Vec::new(),
@@ -184,6 +185,7 @@ fn only_the_bot_s_own_pull_request_of_one_issue_is_asked_for() {
                     marks: Vec::new(),
                     labels: Default::default(),
                     paths: Vec::new(),
+                    spec: true,
                 });
             }),
             false,
@@ -268,6 +270,7 @@ fn each_head_is_asked_for_once_within_recheck() {
             pr: 1,
             head_sha: HEAD.to_owned(),
             seen: pull(1).seen(),
+            spec: true,
         }]
     );
     let (records, warnings) = settle(&d.records, &answers(&d.asks, RefreshAsk::Written), 100);
@@ -649,6 +652,7 @@ fn bodies_and_the_other_pull_requests_files_count() {
             marks: Vec::new(),
             labels: Default::default(),
             paths: Vec::new(),
+            spec: true,
         }],
         ..changing(2, &["web/x.js"])
     };

@@ -768,6 +768,7 @@ fn the_work_outlives_the_terminal_it_is_shown_on() {
              *'limit --json') {gone}; echo '{{\"api\":1,\"state\":\"none\"}}' ;;\n\
              *'api --json') echo '{api}' ;;\n\
              *'state check --json') echo '{store}' ;;\n\
+             *' find /sys/fs/cgroup '*) echo /sys/fs/cgroup/init.scope ;;\n\
              *' stop '*) {gone}; {prints} ;;\n\
              *unpack*) cat > /dev/null; {prints} ;;\n\
              esac\n",

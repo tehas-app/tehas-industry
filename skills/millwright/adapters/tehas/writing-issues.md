@@ -4,8 +4,39 @@ What a cycle reads from an issue, and how to write one it can finish. Read by `m
 
 ## Writing an issue a cycle can finish
 
-pi-rukas `/work` pastes title and body into its explore step and the model
-writes the spec. No heading is parsed, so write for that model:
+A factory of tehas 2.4 works from one block of the body and reads nothing of
+the prose around it. Without the block no cycle starts: the factory takes
+`tehas:ready` off again. `tehas api --json` names the feature `lean` where that
+is so. Put exactly one into the body, its JSON valid:
+
+````markdown
+```pi-spec v1
+{
+  "problem": "tehas work takes a --driver word it does not know",
+  "criteria": [
+    { "id": "AC1", "text": "--driver with an unknown word exits 64", "verify": "test" }
+  ],
+  "scope": { "paths": ["console/cycle/src/main.rs"], "out": ["docs/"] },
+  "size": "S"
+}
+```
+````
+
+- `problem` is what the run is for. `criteria` has at least one, `AC1`, `AC2`
+  and so on; `verify` is `test`, `command` (then with a `command`) or `manual`.
+  A `manual` one keeps the pull request a draft.
+- `scope.paths` names every file the change may touch. Industry holds two issues
+  apart by it.
+- `size` is `S` or `M`. `L` is refused: split the issue.
+- Ask for no test in a folder `test/`, `tests/`, `__tests__/`, `spec/` or
+  `specs/`, nor in a file whose name says test or spec, and name none in
+  `paths`: the driver takes such a change back. Say what can be seen to happen,
+  or ask for a test beside the source.
+- The block is part of the approved text. One written later ends the approval, so
+  the owner applies `tehas:ready` again. It does not bring back a refresh.
+
+The rest is for the people who read the issue, and for a factory before 2.4,
+whose driver read the whole body:
 
 - One outcome sentence.
 - `## Deliverables`, numbered, each ending `[paths: \`a\`, \`b\`]`. `,`
@@ -15,7 +46,8 @@ writes the spec. No heading is parsed, so write for that model:
 - Name every file the change will touch: the doc page that describes it, a
   test's shared helper (`test/dispatch_lib.sh`), a new test file. Anything
   else is fenced out.
-- `## Acceptance criteria`: one testable bullet each, naming the test file.
+- `## Acceptance criteria`: one testable bullet each. For a factory before 2.4,
+  name the test file.
 - `## Out of scope` by path.
 - Claims the explore agent can confirm at file:line today. Run the code before
   writing a decision about it. Correct a wrong line in place; the intent check

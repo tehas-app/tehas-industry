@@ -281,9 +281,9 @@ pub(super) async fn run(f: &Fake, d: &mut Dirs, does: &Does) -> (u8, String) {
             merge(f, d);
             Ok(())
         }
-        Does::Drain => failed(drain(f, "a", DRAIN_FOR, &mut say).await),
+        Does::Drain => failed(drain(f, f, "a", DRAIN_FOR, &mut say).await),
         Does::DrainIfItAnswers => {
-            let _ = drain(f, "a", DRAIN_FOR, &mut say).await;
+            let _ = drain(f, f, "a", DRAIN_FOR, &mut say).await;
             Ok(())
         }
         Does::Undrain => failed(undrain_asked(f, f, "a", None, &mut say).await),

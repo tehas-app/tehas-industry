@@ -247,6 +247,7 @@ pub fn open_of(item: &ChangeItem, login: &str, site: &dyn Site, cut: bool) -> Op
                 marks: ticket.as_ref().map(|t| t.marks.clone()).unwrap_or_default(),
                 labels: ticket.as_ref().map(|t| names(&t.marks)).unwrap_or_default(),
                 paths: queue::paths(&blueprint.body),
+                spec: queue::has_spec(&blueprint.body),
             })
             .collect(),
         closes_read: item.closing.iter().all(|(_, ticket)| ticket.is_some()),

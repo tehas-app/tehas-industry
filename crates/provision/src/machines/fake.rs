@@ -19,6 +19,7 @@ use super::{
     DELETE_BOUND, LAUNCH_BOUND, NIC_BOUND, PROBE_LAUNCH_BOUND, PROGRAM_PUSH_BOUND, PUSH_BOUND,
     RESIZE_BOUND, SHOW_BOUND, WriteBound, put_bound,
 };
+use crate::cycles;
 
 /// One call the fake was asked, with what a test may assert on. A secret
 /// is kept as its length.
@@ -679,6 +680,15 @@ impl FakeMachines {
             let own = run.stdin.as_ref().map(|s| s.expose().as_bytes());
             let stdin = input.or(own).unwrap_or_default();
             guests.iter().rev().find_map(|g| g(t, run, stdin, files))
+        });
+        // A machine runs no cycle unless a test says so.
+        let looks = run.cmd.args().first().is_some_and(|at| at == cycles::TREE);
+        let ran = ran.or_else(|| {
+            looks.then(|| Ran {
+                ended: Ended::Exit(0),
+                stdout: format!("{}\n", cycles::FIRST).into_bytes(),
+                said: String::new(),
+            })
         });
         Ok(ran.unwrap_or(Ran {
             ended: Ended::Exit(0),

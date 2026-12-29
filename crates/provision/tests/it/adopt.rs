@@ -153,6 +153,49 @@ fn adopt_runs_the_steps_when_the_machine_has_state_move() {
     assert!(calls[stop].starts_with("port exec acme-web in /home/tehas: "));
 }
 
+/// A cycle that the machine names, and no answer, stop the adopt: before
+/// anything where it is seen first, and before the state goes where it began
+/// while the timers still ran.
+#[test]
+fn an_adopt_replaces_no_state_under_a_running_cycle() {
+    let none = || (0, "/sys/fs/cgroup/init.scope\n");
+    let cycle = (
+        0,
+        "/sys/fs/cgroup/init.scope\n/sys/fs/cgroup/user.slice/tehas-cycle@7.service\n",
+    );
+    for (answers, stopped, says) in [
+        ([cycle, cycle], false, "#7 (tehas-cycle@7.service)"),
+        ([(1, ""), (1, "")], false, "cannot be told"),
+        (
+            [none(), cycle],
+            true,
+            "timers and paths are stopped (sudo industry factory create acme-web starts them again)",
+        ),
+    ] {
+        let h = host(api(&[]));
+        let asked = std::sync::atomic::AtomicUsize::new(0);
+        h.port.guest(move |_, run, _, _| {
+            run.cmd
+                .args()
+                .iter()
+                .any(|a| a == "/sys/fs/cgroup")
+                .then(|| {
+                    let n = asked.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let (code, units) = answers[n.min(1)];
+                    Ran {
+                        ended: Ended::Exit(code),
+                        stdout: units.as_bytes().to_vec(),
+                        said: String::new(),
+                    }
+                })
+        });
+        let e = run(&h, false).0.unwrap_err();
+        assert!(e.contains(says), "{e}");
+        assert_eq!(ran_in(&h, "systemctl --user stop"), stopped, "{e}");
+        assert!(!h.ran("bash -c"), "nothing is copied: {e}");
+    }
+}
+
 #[test]
 fn a_failed_pipe_fails_the_adopt() {
     let h = host(api(&[]));
