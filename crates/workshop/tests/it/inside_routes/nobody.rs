@@ -1,7 +1,7 @@
 //! What somebody not signed in is told of a factory: no person, and no
 //! sentence that somebody wrote or that a program said of a failure. Every
 //! place such a word stands in holds one of its own. Every route of the
-//! Interface's table, asked of the workshop and of the program, every call of
+//! Interface's table, asked of its program, every call of
 //! the program's socket and every address of a factory's own site is asked for
 //! by nobody and by somebody who may read the factory, of the same workshop.
 //! The second finds each word, so that each is one that could be told.
@@ -53,8 +53,8 @@ fn words(text: &str) -> BTreeSet<String> {
 /// Puts a word wherever a person or a sentence can stand on the board, and
 /// gives all of them, the milestones' where they were read. The titles that are
 /// at the code host are not among them.
-fn fill(both: &Both, milestones: bool) -> BTreeSet<String> {
-    let app = &both.r.w.app;
+fn fill(front: &Front, milestones: bool) -> BTreeSet<String> {
+    let app = &front.r.w.app;
     let mut all = BTreeSet::new();
     let mut said = |at: &str| {
         let text = sentence(at);
@@ -195,25 +195,21 @@ impl Said {
     }
 }
 
-/// The paths of a factory's own site, off the workshop's router.
-fn own_site() -> Vec<String> {
-    let source = include_str!("../../../src/web.rs");
-    let paths = source.split(".route(\"/host/").skip(1);
-    let paths = paths.map(|rest| rest.split_once('"').unwrap().0);
-    paths
-        .map(|rest| format!("/host/{}", rest.replace("{n}", "9")))
-        .collect()
-}
+/// The addresses of a factory's own site.
+const OWN_SITE: [&str; 3] = [
+    "/host/bridge.json",
+    "/host/obeya/ticket/9",
+    "/host/ticket/9",
+];
 
 /// Every answer to nobody, or to somebody signed in who may read the factory.
 /// They are asked for nothing but reads, as a press would change the rest.
-async fn all_of(both: &Both, signed_in: bool) -> Vec<Said> {
+async fn all_of(front: &Front, signed_in: bool) -> Vec<Said> {
     let mut all = Vec::new();
-    let doors = [(0, "workshop"), (1, "program")];
     for site in Site::ALL {
-        let cookies = match signed_in {
-            true => both.sessions_of(site, FACTORY).await,
-            false => [None, None],
+        let cookie = match signed_in {
+            true => front.session_of(site, FACTORY).await,
+            false => None,
         };
         let at = host(site, FACTORY);
         let origin = format!("https://{at}");
@@ -223,42 +219,35 @@ async fn all_of(both: &Both, signed_in: bool) -> Vec<Said> {
                 continue;
             }
             if route.handler == Handler::Events {
-                path.push_str("?viewer=w0123456789abcdef01234567");
+                path += &format!("?viewer={WINDOW}");
             }
-            for (n, door) in doors {
-                let mut with = vec![
-                    ("origin", origin.as_str()),
-                    ("content-type", "application/json"),
-                    ("x-viewer", "w0123456789abcdef01234567"),
-                ];
-                with.extend(cookies[n].as_deref().map(|c| ("cookie", c)));
-                let body = if method == "POST" { "{}" } else { "" };
-                let stream = TcpStream::connect(both.addrs()[n]).await.unwrap();
-                let ask = (method, at.as_str(), path.as_str());
-                let got = send(stream, ask, &with, Full::new(Bytes::from(body))).await;
-                let (status, text) = whole(got).await;
-                all.push(Said {
-                    at: format!("{door}: {method} {at}{path}"),
-                    status,
-                    text,
-                    follows: route.follows_repository(),
-                });
-            }
-        }
-    }
-    for path in own_site() {
-        let at = format!("{FACTORY}.example.org");
-        for (n, door) in doors {
-            let stream = TcpStream::connect(both.addrs()[n]).await.unwrap();
-            let got = send(stream, ("GET", &at, &path), &[], Empty::<Bytes>::new()).await;
+            let mut with = as_a_page(&origin).to_vec();
+            with.extend(cookie.as_deref().map(|c| ("cookie", c)));
+            let body = if method == "POST" { "{}" } else { "" };
+            let stream = TcpStream::connect(front.addr()).await.unwrap();
+            let ask = (method, at.as_str(), path.as_str());
+            let got = send(stream, ask, &with, Full::new(Bytes::from(body))).await;
             let (status, text) = whole(got).await;
             all.push(Said {
-                at: format!("{door}: GET {at}{path}"),
+                at: format!("program: {method} {at}{path}"),
                 status,
                 text,
-                follows: false,
+                follows: route.follows_repository(),
             });
         }
+    }
+    for path in OWN_SITE {
+        let at = format!("{FACTORY}.example.org");
+        let stream = TcpStream::connect(front.addr()).await.unwrap();
+        let got = send(stream, ("GET", &at, path), &[], Empty::<Bytes>::new()).await;
+        let (status, text) = whole(got).await;
+        assert!([200, 303].contains(&status), "{at}{path}: {status}");
+        all.push(Said {
+            at: format!("program: GET {at}{path}"),
+            status,
+            text,
+            follows: false,
+        });
     }
     let calls = inside_calls::routes().into_iter();
     let calls = calls.filter(|(method, _)| method == "GET" || method == "ANY");
@@ -267,11 +256,11 @@ async fn all_of(both: &Both, signed_in: bool) -> Vec<Said> {
     for path in paths {
         let path = path.replace("{f}", FACTORY).replace("{n}", "9");
         let path = path.replace("{*rest}", "health");
-        let mut with = vec![("x-industry-viewer", "w0123456789abcdef01234567")];
+        let mut with = vec![("x-industry-viewer", WINDOW)];
         if signed_in {
             with.push(("x-industry-person", READER));
         }
-        let stream = UnixStream::connect(&both.r.w.socket).await.unwrap();
+        let stream = UnixStream::connect(&front.r.w.socket).await.unwrap();
         let got = send(
             stream,
             ("GET", "ui.sock", &path),
@@ -308,55 +297,55 @@ fn with<'a>(all: &'a [Said], text: &str) -> Vec<&'a str> {
 
 /// What nobody is told, that it holds none of `planted`, and that each of these
 /// is told to who is signed in.
-async fn alone(both: &Both, planted: &BTreeSet<String>) -> Vec<Said> {
-    let theirs = found(&all_of(both, true).await).into_keys().collect();
+async fn alone(front: &Front, planted: &BTreeSet<String>) -> Vec<Said> {
+    let theirs = found(&all_of(front, true).await).into_keys().collect();
     assert_eq!(
         *planted, theirs,
         "a word nobody could be told proves nothing"
     );
-    let nobodys = all_of(both, false).await;
+    let nobodys = all_of(front, false).await;
     // What is said in a chat is the chat's, and who may read one is asked by
     // the laws of the chat. The board's news stand among its lines.
     let (chats, rest): (Vec<Said>, Vec<Said>) = nobodys
         .into_iter()
         .partition(|said| said.at.ends_with("/lines"));
-    assert_eq!(chats.len(), 3);
+    assert_eq!(chats.len(), 2);
     assert_eq!(found(&rest), BTreeMap::new());
     rest
 }
 
 async fn the_words_reach_who_is_signed_in_alone(public: bool) {
     let who = if public { Who::Visitor } else { Who::Nobody };
-    let both = Both::of(who).await;
-    let planted = fill(&both, true);
+    let front = Front::of(who).await;
+    let planted = fill(&front, true);
     assert!(TOLD_TO_NONE.iter().all(|word| !planted.contains(*word)));
-    let nobodys = alone(&both, &planted).await;
+    let nobodys = alone(&front, &planted).await;
     let titles = with(&nobodys, TITLE);
-    assert_eq!(titles.len(), if public { 6 } else { 0 }, "{titles:?}");
+    assert_eq!(titles.len(), if public { 4 } else { 0 }, "{titles:?}");
     for said in &nobodys {
         if public && said.is_for_anybody() {
             assert_eq!(said.status, 200, "{}", said.at);
         }
     }
-    both.program.stop().await;
+    front.program.stop().await;
 
     // The same before the milestones are read, and where they did not read.
-    let both = Both::at(who, State::MilestonesUnread).await;
-    no_view(&all_of(&both, false).await, public);
-    let mut planted = fill(&both, false);
+    let front = Front::at(who, State::MilestonesUnread).await;
+    no_view(&all_of(&front, false).await, public);
+    let mut planted = fill(&front, false);
     let why = sentence("unread");
     planted.extend(words(&why));
-    both.r.w.app.milestones_read(FACTORY, Err(why));
-    no_view(&alone(&both, &planted).await, public);
-    both.program.stop().await;
+    front.r.w.app.milestones_read(FACTORY, Err(why));
+    no_view(&alone(&front, &planted).await, public);
+    front.program.stop().await;
 }
 
-/// The workshop, the program and the socket each say the same where there is no
-/// view, whether it was not read yet or did not read.
+/// The program and the socket say the same where there is no view, whether it was
+/// not read yet or did not read.
 fn no_view(nobodys: &[Said], public: bool) {
     let said = "There are no milestones to show now. They are read every few minutes.";
     let told = with(nobodys, said);
-    assert_eq!(told.len(), if public { 3 } else { 0 }, "{told:?}");
+    assert_eq!(told.len(), if public { 2 } else { 0 }, "{told:?}");
 }
 
 /// The shapes of a factory's pages that the workshop itself opens to nobody, as
@@ -452,23 +441,23 @@ async fn whom_the_code_host_refuses_is_told_of_no_person() {
         sent: Sent::Maybe,
     };
     for outcome in [Outcome::Forbidden, away] {
-        let both = Both::of(Who::Guest).await;
-        let planted = fill(&both, true);
-        let as_a_reader = all_of(&both, true).await;
+        let front = Front::of(Who::Guest).await;
+        let planted = fill(&front, true);
+        let as_a_reader = all_of(&front, true).await;
         let theirs = found(&as_a_reader).into_keys().collect();
         assert_eq!(planted, theirs);
-        both.program.stop().await;
+        front.program.stop().await;
 
-        let both = Both::of(Who::Guest).await;
-        both.r.persons.facts_fail(Some(outcome.clone()));
-        fill(&both, true);
+        let front = Front::of(Who::Guest).await;
+        front.r.persons.facts_fail(Some(outcome.clone()));
+        fill(&front, true);
         for turn in 0..2 {
-            let all = all_of(&both, true).await;
+            let all = all_of(&front, true).await;
             assert_eq!(found(&all), BTreeMap::new(), "{outcome:?}, turn {turn}");
             for said in all.iter().filter(|said| said.is_for_anybody()) {
                 assert_eq!(said.status, 200, "{outcome:?}, turn {turn}: {}", said.at);
             }
         }
-        both.program.stop().await;
+        front.program.stop().await;
     }
 }

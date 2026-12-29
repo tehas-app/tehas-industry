@@ -31,6 +31,17 @@ is the proof that moving the pages' drawing to the Interface's crates
 changes no byte (tehas-app/tehas-interface#20). The HTML is a list of
 lines, and industry's version in it is written `{version}`.
 
+# The program's answers
+
+`program/` holds what the Interface's program answers over this workshop, a
+file for each test that asks it: under `asked` each question with its answers
+in their order, by the hash of each, and under `said` the answers. They are
+written and compared by `crates/workshop/tests/it/inside_recorded.rs`, which
+says what stands there whole, what has a mark in its place and how they are
+written anew. A page is not among them, for the pages are the Interface's.
+One file is of the workshop's own socket, `each_read_of_the_socket.json`: every
+`GET` that its router has, asked by `inside_calls.rs`.
+
 # The inputs
 
 The other fixtures here (`status.json`, `usage.json`, `waits.json`,

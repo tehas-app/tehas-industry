@@ -1,11 +1,10 @@
 //! The local socket the Interface's program asks (`src/inside/`), and the
 //! program itself on the other end of it: a real App, its socket in a
-//! folder of the test, and the landing page of both on one state at one
-//! moment. How the two pages may differ is [`KNOWN`], and nowhere else.
+//! folder of the test, and what the landing page says of each state.
 //!
-//! Both sides run in this one process, so what the pages keep for a whole
-//! process, the version in the foot and the adapter's label, is set once for
-//! the two: a difference there is not seen here.
+//! Both run in this one process, so what the pages keep for a whole process, the
+//! version in the foot and the adapter's label, is set once for the two: a
+//! difference there is not seen here.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
@@ -27,7 +26,7 @@ use interface_program::sessions::{Mount, default_bar};
 use serde_json::{Value, json};
 use testing::{Port, TestDir};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream, UnixStream};
+use tokio::net::{TcpStream, UnixStream};
 use tokio::sync::{broadcast, oneshot};
 use workshop::web::{App, ViewListAnnexes};
 use workshop_auth::{Auth, Person, Sites, challenge};
@@ -86,7 +85,7 @@ pub(crate) fn status() -> Value {
     status
 }
 
-/// What the workshop has read when the two pages are drawn.
+/// What the workshop has read when a page is drawn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum State {
     /// Everything, just now.
@@ -109,30 +108,16 @@ pub(crate) enum State {
     MilestonesUnread,
 }
 
-impl State {
-    const ALL: &[State] = &[
-        State::Read,
-        State::UsageUnread,
-        State::UsageNeverRead,
-        State::GateDown,
-        State::Seconds,
-        State::ActivityUnread,
-        State::ActivityFailed,
-        State::ActivityNeverRead,
-    ];
-}
-
 /// A read that failed ten seconds before the pages are drawn.
 fn failed(kind: FailureKind) -> Failure {
     Failure { kind, at: NOW - 10 }
 }
 
-/// A workshop with its people's address and the program's socket.
+/// A workshop with the program's socket and the annexes' port.
 pub(crate) struct Workshop {
     _dir: TestDir,
     pub(crate) app: Arc<App>,
     pub(crate) store: Arc<Store>,
-    pub(crate) addr: SocketAddr,
     pub(crate) socket: PathBuf,
     /// The port for the annexes and the senders, where anybody may ask.
     pub(crate) annexes: SocketAddr,
@@ -172,9 +157,6 @@ impl Workshop {
             factories.iter().map(tab).collect(),
         );
         app.draw_at(NOW);
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        tokio::spawn(Arc::clone(&app).serve(listener));
         let socket = dir.path().join("ui.sock");
         let held = Port::hold();
         let listen = held.at();
@@ -191,7 +173,6 @@ impl Workshop {
             _dir: dir,
             app,
             store,
-            addr,
             socket,
             annexes,
             listen,
@@ -808,11 +789,11 @@ async fn the_token_use_carries_the_last_line_of_seconds() {
     assert_eq!(line(&sent), None);
 }
 
-/// No text of an error reaches a page of either side, nor the socket: each
+/// No text of an error reaches a page, nor the socket: each
 /// says of which kind the failure is. The reads are the workshop's own, and
 /// each error's text has a word that nothing else here has.
 #[tokio::test]
-async fn no_text_of_an_error_reaches_either_page() {
+async fn no_text_of_an_error_reaches_a_page() {
     const WORD: &str = "zebra-crossing";
     let dir = TestDir::new(WORD);
     let text = dir.path().join("memory.db");
@@ -859,7 +840,7 @@ async fn no_text_of_an_error_reaches_either_page() {
         for said in [of_gate, of_memory.to_string()] {
             assert!(said.contains(WORD), "{said}: it shows nothing");
         }
-        let (w, cookie) = Workshop::open(State::UsageUnread).await;
+        let (w, _) = Workshop::open(State::UsageUnread).await;
         let usage = keep_usage(Arc::clone(&w.app), gate, WORD.to_owned());
         let path = memory.clone();
         let activity = keep_activity(Arc::clone(&w.app), move |_| path.clone());
@@ -881,14 +862,11 @@ async fn no_text_of_an_error_reaches_either_page() {
         assert_eq!(found, Some(kinds));
 
         let program = Program::start(&w).await;
-        let ours = side(w.addr, &cookie).await;
-        let theirs = side(program.addr, &program.sign_in().await).await;
+        let page = landing(program.addr, &program.sign_in().await).await;
         program.stop().await;
-        for (name, page) in [("the workshop", &ours.html), ("the program", &theirs.html)] {
-            assert!(page.contains(why), "{name} does not say {why:?}: {page}");
-            assert!(page.contains("Token use is not available."), "{name}");
-            assert!(!page.contains(WORD), "{name}: {page}");
-        }
+        assert!(page.contains(why), "it does not say {why:?}: {page}");
+        assert!(page.contains("Token use is not available."), "{page}");
+        assert!(!page.contains(WORD), "{page}");
         for path in ["/v1/usage", "/v1/activity"] {
             let (_, headers, body) = w.call_with_headers("GET", path).await;
             let all = format!("{headers:?} {}", String::from_utf8_lossy(&body));
@@ -1106,17 +1084,8 @@ pub(crate) fn cookie_of(headers: &HeaderMap) -> String {
         .to_owned()
 }
 
-/// What one side answers a signed-in person.
-#[derive(Debug)]
-struct Side {
-    html: String,
-    /// Every header but the date and the length.
-    headers: BTreeMap<String, String>,
-    /// The status of a factory's own site, asked for the host bridge.
-    factory_site: u16,
-}
-
-async fn side(addr: SocketAddr, cookie: &str) -> Side {
+/// The landing page of who is signed in.
+async fn landing(addr: SocketAddr, cookie: &str) -> String {
     let with = [("cookie", cookie)];
     let (status, headers, body) = raw(addr, "GET", LANDING, "/", &with, None).await;
     let html = String::from_utf8(body.to_vec()).unwrap();
@@ -1124,117 +1093,60 @@ async fn side(addr: SocketAddr, cookie: &str) -> Side {
     // A person's page is kept by nobody, so it has no tag to be asked by.
     assert_eq!(headers["cache-control"], "private, no-store");
     assert_eq!(headers.get("etag"), None);
-    let headers = headers
-        .iter()
-        .filter(|(k, _)| !["date", "content-length"].contains(&k.as_str()))
-        .map(|(k, v)| (k.to_string(), v.to_str().unwrap().to_owned()))
-        .collect();
-    let (factory_site, _, _) = raw(addr, "GET", FACTORY_SITE, "/host/bridge.json", &[], None).await;
-    Side {
-        html,
-        headers,
-        factory_site,
-    }
+    html
 }
 
-/// Takes the name of the program's run out of a page of its own, and says
-/// whether one was there. Its pages' presses go by it.
-pub(crate) fn cut_run(html: &mut String) -> bool {
-    let marked = |html: &str| {
-        let from = html.find("<html data-run=\"")? + "<html".len();
-        let id = &html[from + " data-run=\"".len()..];
-        let id = &id[..id.find('"')?];
-        let hex = id.len() == 16 && id.bytes().all(|b| b.is_ascii_hexdigit());
-        hex.then(|| from..from + " data-run=\"\"".len() + id.len())
-    };
-    marked(html).map(|at| html.drain(at)).is_some()
-}
-
-/// Takes the mark of the rights that the program's page is drawn by off its bar,
-/// and says whether there was one.
-pub(crate) fn cut_seen(html: &mut String) -> bool {
-    let marked = |html: &str| {
-        let bar = html.find("<header class=\"shell-bar\"")?;
-        let tag = &html[bar..bar + html[bar..].find('>')?];
-        let start = " data-seen=\"";
-        let from = tag.find(start)?;
-        let value = &tag[from + start.len()..];
-        let value = &value[..value.find('"')?];
-        let (says, hex) = value.split_once(' ')?;
-        let is = ["whole", "waiting"].contains(&says);
-        let is = is && hex.len() == 16 && hex.bytes().all(|b| b.is_ascii_hexdigit());
-        let from = bar + from;
-        is.then(|| from..from + start.len() + value.len() + 1)
-    };
-    marked(html).map(|at| html.drain(at)).is_some()
-}
-
-/// One way the two sides differ, and why.
-struct Known {
-    name: &'static str,
-    why: &'static str,
-    /// The issue that mends it.
-    mends: &'static str,
-    /// The states it shows in. In any other it is no known difference.
-    states: &'static [State],
-    /// Takes the difference out of both, and says whether there was one.
-    undo: fn(&mut Side, &mut Side) -> bool,
-}
-
-/// How the program's landing page may differ from the workshop's own, by
-/// what the workshop has read. Each names the issue that mends it. A
-/// difference that is not here fails the test, and so does one here that is
-/// gone.
-const KNOWN: &[Known] = &[
-    Known {
-        name: "the program's run",
-        why: "the program makes one call of a press that a browser sends \
-              twice, and knows by its run, which its pages name, whether it \
-              still has the first; the workshop's own pages have no such name",
-        mends: "tehas-app/tehas-interface#116",
-        states: State::ALL,
-        undo: |ours, theirs| !cut_run(&mut ours.html) && cut_run(&mut theirs.html),
-    },
-    Known {
-        name: "the mark of the rights",
-        why: "the program's page asks by it whether something changed that \
-              it was drawn by; the workshop's own pages do not ask",
-        mends: "tehas-app/tehas-interface#115",
-        states: State::ALL,
-        undo: |ours, theirs| !cut_seen(&mut ours.html) && cut_seen(&mut theirs.html),
-    },
-];
-
+/// The landing page says of each read whether it was made and how old it is. One that
+/// was not made, or did not come, is told as that and never as empty.
 #[tokio::test]
-async fn the_landing_page_is_the_same_from_both_but_for_the_list() {
-    for state in State::ALL {
-        the_same_but_for_the_list(*state).await;
-    }
-}
-
-async fn the_same_but_for_the_list(state: State) {
-    // Its repository says who may read it, for the menu.
-    let Rig { w, cookie, .. } = &rig_of(Workshop::at(state).await, false).await;
-    let program = Program::start(w).await;
-    let mut ours = side(w.addr, cookie).await;
-    let mut theirs = side(program.addr, &program.sign_in().await).await;
-    program.stop().await;
-    for k in KNOWN.iter().filter(|k| k.states.contains(&state)) {
+async fn the_landing_page_says_what_was_read_in_each_state() {
+    const UNREAD: &str = "Token use has not been read yet.";
+    const NEVER: &str = "The gate gave no usable answer.";
+    const DOWN: &str = "Token use is not available. The last numbers, read 10 min ago.";
+    const FRESH: &str = "Read 20 s ago.";
+    const NO_SECONDS: &str = "no seconds have come from the gateway.";
+    const ACT: &str = "It was next.";
+    const NO_MEMORY: &str = "memory has not been read yet.";
+    const LOCKED: &str = "it is locked";
+    const NONE_LOGGED: &str = "No actions logged yet.";
+    let all = [
+        UNREAD,
+        NEVER,
+        DOWN,
+        FRESH,
+        NO_SECONDS,
+        ACT,
+        NO_MEMORY,
+        LOCKED,
+        NONE_LOGGED,
+    ];
+    for (state, says) in [
+        (State::Read, &[FRESH, NO_SECONDS, ACT][..]),
+        (State::UsageUnread, &[UNREAD, ACT]),
+        (State::UsageNeverRead, &[NEVER, ACT]),
+        (State::GateDown, &[DOWN, NO_SECONDS, ACT]),
+        (State::Seconds, &[FRESH, ACT]),
+        (State::ActivityUnread, &[FRESH, NO_SECONDS, NO_MEMORY]),
+        (State::ActivityFailed, &[FRESH, NO_SECONDS, ACT, LOCKED]),
+        (
+            State::ActivityNeverRead,
+            &[FRESH, NO_SECONDS, NO_MEMORY, LOCKED],
+        ),
+    ] {
+        // Its repository says who may read it, for the menu.
+        let Rig { w, .. } = &rig_of(Workshop::at(state).await, false).await;
+        let program = Program::start(w).await;
+        let page = landing(program.addr, &program.sign_in().await).await;
+        program.stop().await;
+        let own = format!("href=\"/factory/{FACTORY}\"");
         assert!(
-            (k.undo)(&mut ours, &mut theirs),
-            "{state:?}: {:?} is gone: take it off the list ({}; {})",
-            k.name,
-            k.why,
-            k.mends
+            page.contains(PERSON) && page.contains(&own),
+            "{state:?}: {page}"
         );
+        let said: Vec<&str> = all.into_iter().filter(|word| page.contains(word)).collect();
+        let want: Vec<&str> = all.into_iter().filter(|word| says.contains(word)).collect();
+        assert_eq!(said, want, "{state:?}: {page}");
     }
-    assert_eq!(ours.headers, theirs.headers);
-    assert_eq!(ours.factory_site, theirs.factory_site);
-    let (a, b) = (ours.html.lines(), theirs.html.lines());
-    for (at, (a, b)) in a.zip(b).enumerate() {
-        assert_eq!(a, b, "{state:?}: line {} of the page", at + 1);
-    }
-    assert_eq!(ours.html, theirs.html, "{state:?}");
 }
 
 /// The units `industry workshop create` can make name the sockets, users and

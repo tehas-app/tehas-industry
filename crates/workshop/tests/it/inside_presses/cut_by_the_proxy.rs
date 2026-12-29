@@ -15,7 +15,7 @@ use testing::TestDir;
 use tokio::net::TcpListener;
 use tokio::sync::watch;
 
-use super::by_the_program::{By, Page};
+use super::by_the_program::Page;
 use super::*;
 
 /// What becomes of a press on its way behind Caddy.
@@ -257,7 +257,7 @@ async fn a_press_that_caddys_end_cuts_is_not_known() {
     for p in of_a_page() {
         for kept in [Kept::Answer, Kept::Press] {
             let what = format!("{kept:?} {p:?}");
-            let page = Page::by(By::Program).await;
+            let page = Page::new().await;
             let before = page.left();
             let mut way = Way::to(page.addr(), kept).await;
             let mut caddy = Caddy::start(&real, way.port).await;
@@ -291,7 +291,7 @@ async fn a_press_that_ends_before_caddy_is_answered() {
     };
     for p in of_a_page() {
         let what = format!("{p:?}");
-        let page = Page::by(By::Program).await;
+        let page = Page::new().await;
         let mut way = Way::to(page.addr(), Kept::Answer).await;
         let caddy = Caddy::start(&real, way.port).await;
         let node = pressing(&caddy, &page, &p);

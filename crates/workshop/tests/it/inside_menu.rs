@@ -1,5 +1,5 @@
-//! The menu of the landing page, as the workshop draws it and as the
-//! Interface's program does, where annexes name views in lists of their own.
+//! The menu of the landing page of the Interface's program, where annexes name
+//! views in lists of their own.
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
@@ -138,43 +138,34 @@ pub(crate) async fn read_once(app: &Arc<workshop::web::App>, dir: &TestDir) {
     ended.expect("a round of the poll");
 }
 
-/// The same entries, in the same places, order and words, with the annex that
-/// each is from.
+/// The entries of the lists stand among the menu's own by their numbers, in their
+/// words, each with the annex that it is from, and Industry before all.
 #[tokio::test]
-async fn the_menu_with_the_annexes_own_views_is_the_same_from_both() {
+async fn the_menu_has_the_annexes_own_views() {
     let dir = TestDir::new("inside-menu");
     let r = with_lists(&dir).await;
     let program = Program::start(&r.w).await;
-    let ours = menu(r.w.addr, &r.cookie).await;
-    let theirs = menu(program.addr, &program.sign_in().await).await;
+    let links = menu(program.addr, &program.sign_in().await).await;
     program.stop().await;
-    let words = ours
+    let words = links
         .iter()
         .map(|l| l.split(['<', '>']).nth(2).unwrap().trim_end());
-    let drawn = [
-        "Archive",
-        "Memos &amp; &lt;b&gt;more&lt;/b&gt;",
-        "Industry",
-        "Chat",
-        "Tie of memo",
-        "Tie of notes",
-        FACTORY,
-        "Of a factory",
-        "Room",
-        "Notes of versions",
-    ];
-    assert_eq!(words.collect::<Vec<_>>(), drawn);
-    // Industry stands before all in the program's.
-    let mut ours = ours;
-    ours[..3].rotate_right(1);
-    assert_eq!(ours, theirs);
-    let of: Vec<_> = theirs.iter().map(|l| its_annex(l)).collect();
+    let words: Vec<_> = words.zip(links.iter().map(|l| its_annex(l))).collect();
     // An annex that is on for no factory names no factory's Releases there.
     let (memo, notes) = (Some("memo"), Some("notes"));
-    let want = [
-        None, notes, memo, None, memo, notes, None, memo, None, notes,
+    let drawn = [
+        ("Industry", None),
+        ("Archive", notes),
+        ("Memos &amp; &lt;b&gt;more&lt;/b&gt;", memo),
+        ("Chat", None),
+        ("Tie of memo", memo),
+        ("Tie of notes", notes),
+        (FACTORY, None),
+        ("Of a factory", memo),
+        ("Room", None),
+        ("Notes of versions", notes),
     ];
-    assert_eq!(of, want);
+    assert_eq!(words, drawn);
 }
 
 /// The annex that the link of a menu says it is from.

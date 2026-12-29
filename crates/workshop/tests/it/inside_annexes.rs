@@ -228,17 +228,42 @@ async fn with_no_sign_in_no_view_site_is_named() {
 }
 
 /// The pin is the settings' of this moment, as the view site itself reads
-/// it. Settings that do not read pin nothing, and leave the rest as it was.
+/// it. Settings that do not read, or are not there, pin nothing, and leave the
+/// rest as it was; once they read again the pin is back, with no restart.
 #[tokio::test]
 async fn the_pin_is_read_at_each_ask() {
     let r = rig(None).await;
     sign_in(&r.w.app);
+    let file = r.industry_file();
+    let text = std::fs::read_to_string(&file).unwrap();
+    let text = text.replace("v1.0.0", "v1.0.1");
+    let moved = annex("memo", true, Some("v1.0.1"), &[FACTORY]);
+    let none = annex("memo", true, None, &[FACTORY]);
+    std::fs::write(&file, &text).unwrap();
+    assert_eq!(r.annex("memo").await, moved);
+    std::fs::write(&file, "no settings [").unwrap();
+    assert_eq!(r.annex("memo").await, none);
+    std::fs::write(&file, &text).unwrap();
+    assert_eq!(r.annex("memo").await, moved, "mended");
+    std::fs::remove_file(&file).unwrap();
+    assert_eq!(r.annex("memo").await, none, "no file");
+    std::fs::create_dir(&file).unwrap();
+    assert_eq!(r.annex("memo").await, none, "a folder in its place");
+}
+
+/// The files of the factories are no part of the pin: one that does not read
+/// holds no pin back that moves meanwhile.
+#[tokio::test]
+async fn a_broken_factory_file_does_not_hold_the_pin() {
+    let r = rig(None).await;
+    sign_in(&r.w.app);
+    let factory = r.dir.join("repo").join(settings::factory_file(FACTORY));
+    assert!(factory.is_file());
+    std::fs::write(&factory, "not = [toml").unwrap();
     let text = std::fs::read_to_string(r.industry_file()).unwrap();
     std::fs::write(r.industry_file(), text.replace("v1.0.0", "v1.0.1")).unwrap();
     let moved = annex("memo", true, Some("v1.0.1"), &[FACTORY]);
     assert_eq!(r.annex("memo").await, moved);
-    std::fs::write(r.industry_file(), "no settings [").unwrap();
-    assert_eq!(r.annex("memo").await, annex("memo", true, None, &[FACTORY]));
 }
 
 /// The annexes' door, where each has the list `lists` names by its host, and

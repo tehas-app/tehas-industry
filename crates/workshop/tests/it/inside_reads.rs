@@ -1,6 +1,6 @@
 //! The calls behind the pages a script draws, and the streams, over the
 //! program's socket (`src/inside/`): asked with the pinned Interface's own
-//! client, and held to what the same App answers a browser.
+//! client, and by its program for a browser.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
@@ -20,7 +20,9 @@ use workshop_sessions::Keep;
 use workshop_sync::ticket_chat::Setup;
 
 use crate::doors::send;
-use crate::inside::{ACCOUNT, PERSON, Program, State, Workshop, cut_run, cut_seen};
+use crate::inside::{ACCOUNT, PERSON, Program, State, Workshop};
+use crate::inside_recorded::{self as recorded, Recorded};
+use crate::inside_routes::session_on;
 use crate::ports_fake::{self, Counted, PersonSite};
 use crate::route_snapshots::raw;
 use crate::support::{FACTORY, LANDING, OFF, REPO};
@@ -203,9 +205,14 @@ fn ageless(mut v: Value) -> Value {
 
 // --- what is answered -----------------------------------------------------------
 
+/// Each read of a factory has one answer on the socket and at the program, which
+/// hands it to a browser as it is, and that answer is recorded.
 #[tokio::test]
 async fn each_read_is_what_a_browser_is_answered() {
     let r = rig(true).await;
+    let program = Program::start(&r.w).await;
+    let landing = program.sign_in().await;
+    let chat = session_on(program.addr, CHAT, &landing, "/").await;
     let (i, call) = (&r.inside, of(READER));
     let reads: [(&str, &str, Result<Bytes, Error>); 8] = [
         (
@@ -241,15 +248,20 @@ async fn each_read_is_what_a_browser_is_answered() {
         (CHAT, "/api/acme-web/queue", i.queue(FACTORY, &call).await),
         (CHAT, "/api/acme-web/waits", i.waits(FACTORY, &call).await),
     ];
+    let mut all = Recorded::default();
     for (host, path, got) in reads {
-        let got = json(&got.unwrap_or_else(|e| panic!("{path}: {e}")));
-        let cookie = [("cookie", r.cookie.as_str())];
-        let (status, _, want) = raw(r.w.addr, "GET", host, path, &cookie, None).await;
+        let got = got.unwrap_or_else(|e| panic!("{path}: {e}"));
+        let got = recorded::said(std::str::from_utf8(&got).unwrap());
+        let its = if host == CHAT { &chat } else { &landing };
+        let cookie = [("cookie", its.as_str())];
+        let (status, _, page) = raw(program.addr, "GET", host, path, &cookie, None).await;
         assert_eq!(status, 200, "{path}");
-        assert_eq!(ageless(got.clone()), ageless(json(&want)), "{path}");
-        let empty = [json!([]), json!({}), Value::Null].contains(&got);
-        assert!(!empty, "{path} has nothing to compare");
+        let page = recorded::said(std::str::from_utf8(&page).unwrap());
+        assert_eq!(page, got, "{path}");
+        all.keep(format!("GET {host}{path}"), got);
     }
+    program.stop().await;
+    all.is("each_read");
 }
 
 /// The lines after the one named, and what is no number.
@@ -1151,19 +1163,17 @@ fn of_the_factory(line: &LiveLine) -> LiveLine {
     line
 }
 
-/// The page's own stream, from the workshop and from the program that asks
-/// it: the same blocks for the same line.
+/// The page's own stream, from the program that asks the socket: the numbers that
+/// were read, and then the line of the gate with every factory's requests.
 #[tokio::test]
-async fn the_landing_s_stream_is_the_same_from_both() {
-    let (w, cookie) = Workshop::open(State::Read).await;
+async fn the_landing_s_stream_has_the_gate_s_line() {
+    let (w, _) = Workshop::open(State::Read).await;
     set_live(&w.app, 3);
     let program = Program::start(&w).await;
-    let theirs = program.sign_in().await;
-    let want = blocks(w.addr, &cookie, 1).await.remove(0);
-    assert!(want.contains("now, 6 requests in flight"), "{want}");
-    // The program's first block is of the numbers alone.
-    let got = blocks(program.addr, &theirs, 2).await.remove(1);
-    assert!(got == want, "the blocks differ");
+    let blocks = blocks(program.addr, &program.sign_in().await, 2).await;
+    let line = &blocks[1];
+    assert!(line.contains("now, 6 requests in flight"), "{line}");
+    assert!(line.contains("peak"), "{line}");
     program.stop().await;
 }
 
@@ -1182,13 +1192,12 @@ fn used(rows: &[(&str, &str, u64)]) -> wire::Answer {
     .unwrap()
 }
 
-/// A model has one colour on the workshop's own pages and on the program's, after
-/// each start of the program and whichever page is asked for first: where another
-/// model is the biggest now, where one is gone, and where there are more models
-/// than colours.
+/// A model has one colour on every page, which the workshop gives it: after each start
+/// of the program and whichever page is asked for first, where another model is the
+/// biggest now, where one is gone, and where there are more models than colours.
 #[tokio::test]
-async fn a_model_has_the_same_colour_from_both_over_a_restart() {
-    let (w, cookie) = Workshop::open(State::Read).await;
+async fn a_model_has_the_same_colour_over_a_restart() {
+    let (w, _) = Workshop::open(State::Read).await;
     let before = [(OFF, "gone", 90), (OFF, "large", 80), (FACTORY, "small", 7)];
     w.app.set_usage(used(&before), net::now()).unwrap();
     let now = [(OFF, "large", 5), (FACTORY, "small", 70)];
@@ -1197,25 +1206,42 @@ async fn a_model_has_the_same_colour_from_both_over_a_restart() {
     many.push((FACTORY, "least", 1));
     let one = format!("/factory/{FACTORY}");
     let files = ["/usage.json".to_owned(), format!("{one}/usage.json")];
-    let panel = async |addr, cookie: &str, path: &str| {
-        let with = [("cookie", cookie)];
-        let (status, _, body) = raw(addr, "GET", LANDING, path, &with, None).await;
-        assert_eq!(status, 200, "{path}");
-        json(&body)["panel"].as_str().unwrap().to_owned()
-    };
-    for rows in [&now[..], &many] {
+    // One that is among the smallest of more than there are colours has none.
+    for (rows, large) in [(&now[..], json!(2)), (&many, Value::Null)] {
         w.app.set_usage(used(rows), net::now()).unwrap();
+        // What the workshop gives: who had a colour before keeps it.
+        let (_, _, body) = w.call_as("handle-of-person-1", "GET", "/v1/usage").await;
+        let given = json(&body)["colours"].clone();
+        assert_eq!(
+            [&given["large"], &given["small"]],
+            [&large, &json!(4)],
+            "{given}"
+        );
+        let mut said = BTreeMap::new();
         for first in ["/", &one] {
             let program = Program::start(&w).await;
-            let theirs = program.sign_in().await;
-            let with = [("cookie", theirs.as_str())];
+            let cookie = program.sign_in().await;
+            let with = [("cookie", cookie.as_str())];
             let (status, _, _) = raw(program.addr, "GET", LANDING, first, &with, None).await;
             assert_eq!(status, 200);
             for file in &files {
-                let want = panel(w.addr, &cookie, file).await;
-                assert!(want.contains("swatch m"), "{file}: {want}");
-                let got = panel(program.addr, &theirs, file).await;
-                assert_eq!(got, want, "{first} first, {file}");
+                let (status, _, body) = raw(program.addr, "GET", LANDING, file, &with, None).await;
+                assert_eq!(status, 200, "{file}");
+                let panel = json(&body)["panel"].as_str().unwrap().to_owned();
+                for (factory, model, _) in rows {
+                    let Some(colour) = given[model].as_u64() else {
+                        continue;
+                    };
+                    let swatch = format!("<i class=\"swatch m{colour}\"></i>{model}</li>");
+                    let there = file == "/usage.json" || *factory == FACTORY;
+                    assert_eq!(
+                        panel.contains(&swatch),
+                        there,
+                        "{first} {file} {model}: {panel}"
+                    );
+                }
+                let was = said.entry(file).or_insert_with(|| panel.clone());
+                assert_eq!(*was, panel, "{first} first, {file}");
             }
             program.stop().await;
         }
@@ -1249,27 +1275,21 @@ async fn blocks(addr: std::net::SocketAddr, cookie: &str, count: usize) -> Vec<S
     out
 }
 
-/// The room's page, which is drawn from the calls behind every page's bar.
+/// The room's page has the bar of who asks for it, with their account and the way to
+/// the factory they may read.
 #[tokio::test]
-async fn the_room_is_the_same_from_both() {
-    let (w, cookie) = Workshop::open(State::Read).await;
+async fn the_room_has_its_reader_s_bar() {
+    let (w, _) = Workshop::open(State::Read).await;
     let program = Program::start(&w).await;
-    let theirs = program.sign_in().await;
-    let ask = async |addr, cookie: &str| {
-        let with = [("cookie", cookie)];
-        let (status, _, body) = raw(addr, "GET", LANDING, "/room", &with, None).await;
-        (status, String::from_utf8(body.to_vec()).unwrap())
-    };
-    let (status, ours) = ask(w.addr, &cookie).await;
-    assert_eq!(status, 200);
+    let cookie = program.sign_in().await;
+    let with = [("cookie", cookie.as_str())];
+    let (status, _, page) = raw(program.addr, "GET", LANDING, "/room", &with, None).await;
+    let page = std::str::from_utf8(&page).unwrap();
+    assert_eq!(status, 200, "{page}");
     let link = format!("href=\"/factory/{FACTORY}\">{FACTORY}</a>");
-    assert!(ours.contains(&link), "{ours}");
-    // The landing page's list of differences has the two, with why.
-    let (status, mut page) = ask(program.addr, &theirs).await;
-    assert!(cut_run(&mut page) && cut_seen(&mut page), "{page}");
+    assert!(page.contains(&link), "{page}");
     let named = format!(" data-account=\"{ACCOUNT}\"");
-    assert_eq!(ours.matches(&named).count(), 1, "{ours}");
-    assert_eq!((status, page), (200, ours));
+    assert_eq!(page.matches(&named).count(), 1, "{page}");
     program.stop().await;
 }
 

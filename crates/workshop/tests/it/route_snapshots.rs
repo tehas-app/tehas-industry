@@ -1,11 +1,12 @@
 //! The recorded answers (tehas-industry#2089): what the workshop answers a
 //! program at its doors, kept so that no change moves one in silence. One
 //! case for each public route of the port for the annexes and the senders and
-//! of `/v1/public`, one for each call of a person's data and each press on the
-//! program's socket, and one for each odd spelling that has an answer of its
-//! own. A case pins the status, every header but those of the connection, and
-//! the body. It is sent as the route wants it, with the key, the session or the
-//! handle, so it pins what stands behind the gate. The gate has cases too.
+//! of `/v1/public`, one for each press on the program's socket and for what a
+//! page asks beside it, and one for each odd spelling that has an answer of its
+//! own. Every read of the socket is recorded by `inside_calls.rs`. A case pins
+//! the status, every header but the time and the lengths, and the body. It is
+//! sent as the route wants it, with the key, the session or the handle, so it
+//! pins what stands behind the gate. The gate has cases too.
 //!
 //! What is not pinned here: a stream, past its first frame. The pages, the
 //! files and the sign-in are the Interface's, which holds them against its own

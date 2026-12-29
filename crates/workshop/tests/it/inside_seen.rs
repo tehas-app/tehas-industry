@@ -583,7 +583,8 @@ async fn no_answer_has_a_word_of_a_factory_its_reader_may_not_read() {
             );
         }
     }
-    assert!(read > 35, "{read} answers");
+    // Counted, so that a factory or a call that is left out is told.
+    assert_eq!(read, 44, "answers");
 }
 
 /// What is left is whole: the texts of a factory that name no other, the sums

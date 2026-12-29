@@ -251,6 +251,7 @@ async fn a_press_in_a_doubt_that_lasts_does_not_tell_it_either() {
 /// Presses all there is for each of `cases`, and holds the two names against each
 /// other and both against the one refusal of a press in doubt.
 async fn alike(cases: &[(Why, Right)]) {
+    testing::needs_files(4096);
     let mut wrong = String::new();
     for &(why, right) in cases {
         // Every workshop is up before the first press: the start of one takes its

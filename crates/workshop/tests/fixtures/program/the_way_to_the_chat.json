@@ -1,0 +1,37 @@
+{
+ "asked": {
+  "Nobody GET industry.example.org/chat": ["25fa5853fa94"],
+  "Nobody GET industry.example.org/chat/acme-web": ["25fa5853fa94"],
+  "Nobody GET industry.example.org/chat/acme-web?": ["25fa5853fa94"],
+  "Nobody GET industry.example.org/chat/acme-web?a=1&b": ["25fa5853fa94"],
+  "Nobody GET industry.example.org/chat/acme-web?q=%C3%A4+%26": ["25fa5853fa94"],
+  "Nobody GET industry.example.org/chat/acme-web?to=%2F%2Felsewhere.example": ["25fa5853fa94"],
+  "Nobody GET industry.example.org/chat?": ["25fa5853fa94"],
+  "Nobody GET industry.example.org/chat?a=1&b": ["25fa5853fa94"],
+  "Nobody GET industry.example.org/chat?q=%C3%A4+%26": ["25fa5853fa94"],
+  "Nobody GET industry.example.org/chat?to=%2F%2Felsewhere.example": ["25fa5853fa94"],
+  "Operator GET industry.example.org/chat": ["33716dd66802"],
+  "Operator GET industry.example.org/chat/acme-web": ["ebfcfc2f21fe"],
+  "Operator GET industry.example.org/chat/acme-web?": ["8c79e70f39c0"],
+  "Operator GET industry.example.org/chat/acme-web?a=1&b": ["b70acb76c599"],
+  "Operator GET industry.example.org/chat/acme-web?q=%C3%A4+%26": ["e5eacdf8d160"],
+  "Operator GET industry.example.org/chat/acme-web?to=%2F%2Felsewhere.example": ["9914e653f2b0"],
+  "Operator GET industry.example.org/chat?": ["e9c7e4d123e2"],
+  "Operator GET industry.example.org/chat?a=1&b": ["edff3f1d0e0f"],
+  "Operator GET industry.example.org/chat?q=%C3%A4+%26": ["15bde227efb8"],
+  "Operator GET industry.example.org/chat?to=%2F%2Felsewhere.example": ["81d547d8f91f"]
+ },
+ "said": {
+  "15bde227efb8": {"status":303,"headers":["cache-control: private, no-store","content-type: text/plain; charset=utf-8","location: https://chat.example.org/chat?q=%C3%A4+%26","x-content-type-options: nosniff"],"body":""},
+  "25fa5853fa94": {"status":200,"headers":["cache-control: no-cache","content-type: text/html; charset=utf-8"],"body":"<drawn>"},
+  "33716dd66802": {"status":303,"headers":["cache-control: private, no-store","content-type: text/plain; charset=utf-8","location: https://chat.example.org/chat","x-content-type-options: nosniff"],"body":""},
+  "81d547d8f91f": {"status":303,"headers":["cache-control: private, no-store","content-type: text/plain; charset=utf-8","location: https://chat.example.org/chat?to=%2F%2Felsewhere.example","x-content-type-options: nosniff"],"body":""},
+  "8c79e70f39c0": {"status":303,"headers":["cache-control: private, no-store","content-type: text/plain; charset=utf-8","location: https://chat.example.org/chat/acme-web?","x-content-type-options: nosniff"],"body":""},
+  "9914e653f2b0": {"status":303,"headers":["cache-control: private, no-store","content-type: text/plain; charset=utf-8","location: https://chat.example.org/chat/acme-web?to=%2F%2Felsewhere.example","x-content-type-options: nosniff"],"body":""},
+  "b70acb76c599": {"status":303,"headers":["cache-control: private, no-store","content-type: text/plain; charset=utf-8","location: https://chat.example.org/chat/acme-web?a=1&b","x-content-type-options: nosniff"],"body":""},
+  "e5eacdf8d160": {"status":303,"headers":["cache-control: private, no-store","content-type: text/plain; charset=utf-8","location: https://chat.example.org/chat/acme-web?q=%C3%A4+%26","x-content-type-options: nosniff"],"body":""},
+  "e9c7e4d123e2": {"status":303,"headers":["cache-control: private, no-store","content-type: text/plain; charset=utf-8","location: https://chat.example.org/chat?","x-content-type-options: nosniff"],"body":""},
+  "ebfcfc2f21fe": {"status":303,"headers":["cache-control: private, no-store","content-type: text/plain; charset=utf-8","location: https://chat.example.org/chat/acme-web","x-content-type-options: nosniff"],"body":""},
+  "edff3f1d0e0f": {"status":303,"headers":["cache-control: private, no-store","content-type: text/plain; charset=utf-8","location: https://chat.example.org/chat?a=1&b","x-content-type-options: nosniff"],"body":""}
+ }
+}

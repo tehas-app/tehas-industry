@@ -1,0 +1,13 @@
+{
+ "asked": {
+  "Operator GET industry.example.org/auth/callback?code=bad&state=<made up>": ["2cef69b31a4b"],
+  "Operator GET industry.example.org/auth/callback?code=bad&state=<made up> [accept: text/html]": ["e0f2cfd03ca7"],
+  "Operator GET industry.example.org/auth/signin?back=%2F": ["2ddba7457961"],
+  "Operator GET industry.example.org/auth/signin?back=%2F [accept: text/html]": ["2ddba7457961"]
+ },
+ "said": {
+  "2cef69b31a4b": {"status":400,"headers":["cache-control: private, no-store","content-type: application/problem+json","set-cookie: __Host-industry_signin=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0; Secure","x-content-type-options: nosniff"],"body":{"type":"urn:tehas:industry:bad-request","title":"The sign-in did not finish. Try again.","status":400}},
+  "2ddba7457961": {"status":303,"headers":["cache-control: private, no-store","content-type: text/plain; charset=utf-8","location: https://github.com/login/oauth/authorize?allow_signup=false&client_id=client-id&redirect_uri=https%3A%2F%2Findustry.example.org%2Fauth%2Fcallback&state=<made up>","set-cookie: __Host-industry_signin=<made up>.(/); Path=/; HttpOnly; SameSite=Lax; Max-Age=600; Secure","x-content-type-options: nosniff"],"body":""},
+  "e0f2cfd03ca7": {"status":400,"headers":["cache-control: private, no-store","content-type: text/html; charset=utf-8","set-cookie: __Host-industry_signin=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0; Secure"],"body":"<drawn>"}
+ }
+}
