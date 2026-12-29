@@ -892,6 +892,31 @@ async fn queue_route_says_paused_and_why() {
     assert_eq!(q["paused"], "the factory's status could not be read");
 }
 
+/// With a status that does not say all that runs the queue is not paused and has no next start:
+/// it says why, and says nothing more once a whole one was read.
+#[tokio::test]
+async fn queue_route_says_why_a_stale_status_shows_no_next_start() {
+    let s = rig().await;
+    for (whole, says) in [
+        (true, None),
+        (false, Some("no next start is shown")),
+        (true, None),
+    ] {
+        s.app
+            .board()
+            .line_read(FACTORY, Default::default(), (0, whole));
+        let (_, body) = s
+            .ask("GET", &format!("/api/{FACTORY}/queue"), None, None)
+            .await;
+        let q: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(q["paused"], Value::Null);
+        match says {
+            Some(says) => assert!(q["unsure"].as_str().unwrap().contains(says), "{q}"),
+            None => assert!(q.get("unsure").is_none(), "{q}"),
+        }
+    }
+}
+
 #[tokio::test]
 async fn queue_route_says_when_github_was_read_and_a_failed_sync_keeps_it() {
     let s = rig().await;

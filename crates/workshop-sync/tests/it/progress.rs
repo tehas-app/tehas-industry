@@ -361,6 +361,19 @@ fn a_run_that_was_not_read_is_said_as_not_read() {
     });
     assert_eq!(facts_under(&v)[3], "step 9 of 11");
     assert!(!v.to_string().contains("could not read"));
+    let update = |run| {
+        let v = shown(&Facts {
+            run,
+            runs_unread: true,
+            ..facts(&Ticket::Refreshing)
+        });
+        part(&parts(&v), "text").map(|p| p["text"].clone())
+    };
+    assert_eq!(
+        update(None).unwrap(),
+        "The factory could not read all of its running cycles."
+    );
+    assert_eq!(update(Some(&run)), None);
 }
 
 /// A line of a factory that was not asked says so last, whatever it shows.
@@ -861,6 +874,7 @@ fn the_factory_updating_its_pull_request() {
     assert_eq!(part(&parts(&v), "since").unwrap()["at"], T0);
     let v = shown(&facts(&Ticket::Refreshing));
     assert!(part(&parts(&v), "since").is_none(), "no run, no time");
+    assert!(part(&parts(&v), "text").is_none(), "the list was whole");
 }
 
 /// A cycle the factory gave no start is one running with no age: the

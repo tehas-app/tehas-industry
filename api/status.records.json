@@ -1,6 +1,6 @@
 {
   "api": 2,
-  "apis": {"obeya": "2.3", "view-list": "2.0", "a2ui": "2.0", "gateway": "2.0", "door": "2.1"},
+  "apis": {"obeya": "2.4", "view-list": "2.0", "a2ui": "2.0", "gateway": "2.0", "door": "2.1"},
   "at": 1793280000,
   "pools": [
     {
@@ -149,7 +149,8 @@
           "slots": {
             "lanes": 2,
             "allowed": 2,
-            "busy": 1
+            "busy": 1,
+            "busy_unsure": true
           },
           "counts": {
             "can_start": 1,

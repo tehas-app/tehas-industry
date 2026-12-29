@@ -1672,7 +1672,7 @@ async fn every_route_wants_the_key_then_the_session() {
 /// stream alike, from the one table industry says them from.
 #[tokio::test]
 async fn every_answer_says_the_served_apis() {
-    let want = "obeya=2.3,view-list=2.0,a2ui=2.0,gateway=2.0,door=2.1";
+    let want = "obeya=2.4,view-list=2.0,a2ui=2.0,gateway=2.0,door=2.1";
     assert_eq!(
         wire::SERVED_APIS
             .iter()
@@ -1714,7 +1714,7 @@ async fn every_answer_says_the_served_apis() {
 /// the served APIs like every other (#2457).
 #[tokio::test]
 async fn a_path_that_is_not_plain_under_the_door_says_the_served_apis() {
-    let want = "obeya=2.3,view-list=2.0,a2ui=2.0,gateway=2.0,door=2.1";
+    let want = "obeya=2.4,view-list=2.0,a2ui=2.0,gateway=2.0,door=2.1";
     let r = rig().await;
     let key = [
         ("x-industry-annex", "obeya"),
@@ -6808,6 +6808,41 @@ async fn the_samples_are_what_the_routes_answer() {
     samples::check("tickets.left-out.json", answer(status, body));
     let (status, body) = r.obeya(&session, "GET", "releases", None).await;
     samples::check("releases.left-out.json", answer(status, body));
+
+    // A stale status: no next start is shown, and each answer with the queue says why.
+    let r = rig().await;
+    let session = r.session().await;
+    r.app
+        .board()
+        .line_read(FACTORY, Default::default(), (0, false));
+    // The doubt is there before the queue is told, and no start stands beside it then.
+    let (_, body) = r.obeya(&session, "GET", "queue", None).await;
+    assert_eq!(body["next"], json!([]), "{body}");
+    r.app.synced(FACTORY, view(), Vec::new()).await.unwrap();
+    let (status, body) = r.obeya(&session, "GET", "queue", None).await;
+    let unsure = body["unsure"].clone();
+    assert!(unsure.is_string(), "{body}");
+    assert_eq!(body["next"], json!([]));
+    samples::check("queue.unsure.json", answer(status, body));
+    let moved = json!({"kind": "loose", "issue": 432, "at": 0});
+    let (status, body) = r.obeya(&session, "POST", "queue", Some(moved)).await;
+    assert_eq!((status, &body["unsure"]), (200, &unsure));
+    assert_eq!(body["next"], json!([]));
+    let resp = r
+        .request(
+            "GET",
+            &format!("/annex/obeya/f/{FACTORY}/events"),
+            &[
+                ("x-industry-annex", "obeya"),
+                ("x-industry-annex-key", OBEYA_KEY),
+                ("x-industry-session", &session),
+            ],
+            None,
+        )
+        .await;
+    let (mut stream, mut buf) = (resp.into_body(), String::new());
+    let event = next_event(&mut stream, &mut buf, "queue").await;
+    assert_eq!((&event["unsure"], &event["next"]), (&unsure, &json!([])));
 
     // A person who may not read the factory's repository.
     let r = rig().await;
