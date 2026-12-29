@@ -73,12 +73,7 @@ pub fn observe(
             theirs: None,
         };
     };
-    let listed = u32::try_from(s.running.len()).unwrap_or(u32::MAX);
-    let running = if s.lists_every_cycle() {
-        listed
-    } else {
-        listed.max(known_running)
-    };
+    let running = running(s, known_running);
     let report = s.lists_every_cycle().then(|| Report {
         // A limit that lasts until cleared starts nothing more, as a
         // pause does, and the loop does not replace it. Nor one in a
@@ -188,14 +183,26 @@ pub fn stands(limit: &Limit, from: ReadFrom, now: Seconds) -> Option<Stands> {
     }
 }
 
+/// How many cycles of the factory count as running: those it lists, and where
+/// the list is not whole the last count `known`, when that is the higher.
+fn running(status: &Status, known: u32) -> u32 {
+    let listed = u32::try_from(status.running.len()).unwrap_or(u32::MAX);
+    if status.lists_every_cycle() {
+        listed
+    } else {
+        listed.max(known)
+    }
+}
+
 /// What the factory of `status` may start under the limit it holds, which
 /// industry did not set: the limit's cycles less those running, no more than
 /// the factory's own caps leave room for and, while its status is fresh, no
 /// more than the issues in line, and none while it is paused. So a limit far
 /// above what the factory can use takes no more of the pool than it can use.
-/// A queue that did not read bounds nothing.
-pub fn theirs(status: &Status) -> Theirs {
-    let running = u32::try_from(status.running.len()).unwrap_or(u32::MAX);
+/// A queue that did not read bounds nothing. `known_running` is the last count
+/// known, as for [`observe`].
+pub fn theirs(status: &Status, known_running: u32) -> Theirs {
+    let running = running(status, known_running);
     let mut starts = status
         .limit
         .cycles

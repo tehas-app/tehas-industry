@@ -2568,6 +2568,50 @@ async fn a_stale_status_takes_no_running_cycle_away() {
     }
 }
 
+/// A person's limit over a factory leaves the pool the limit less what runs there. A short list is
+/// not all that runs: by it alone the factory would take room twice, and another one got less.
+#[tokio::test]
+async fn a_persons_limit_over_a_short_list_takes_no_room_twice() {
+    let of = |issues: &[u64], known: bool, limit: Value| {
+        let issues: Vec<Value> = issues
+            .iter()
+            .map(|n| json!({"issue": n, "since": "2026-10-17T11:20:00Z"}))
+            .collect();
+        status(|v| {
+            v["running"] = json!(issues);
+            v["runningKnown"] = json!(known);
+            v["demand"] = json!({"waiting": 9});
+            v["room"] = json!({"cycles": 9, "maxAwaiting": 9, "slice": 9});
+            v["limit"] = limit;
+        })
+    };
+    let persons = json!({"state": "ok", "cycles": 3, "plan": true,
+        "until": wire::stamp(T + 7_200), "reason": "a person's"});
+    let fake = Fake::default().with("a", machine()).with("b", machine());
+    let s = settings(4, &[("a", Priority::Normal), ("b", Priority::Normal)]);
+    let mut m = Memory::default();
+    fake.set("b", |x| x.status = of(&[], true, json!({"state": "none"})));
+    for (after, issues, known) in [
+        (0, &[12, 14][..], true),
+        (120, &[], false),
+        (240, &[], true),
+    ] {
+        fake.set("a", |x| {
+            x.status = of(issues, known, persons.clone());
+            x.shown = shown(&persons);
+        });
+        fake.take();
+        let log = tick(&fake, &s, None, &UsageDb, &mut m, T + after).await;
+        let calls = fake.take();
+        assert!(
+            calls
+                .iter()
+                .any(|c| c.starts_with("b: limit set --cycles 1 ")),
+            "{after}: {log:?} {calls:?}"
+        );
+    }
+}
+
 /// The loop's state with the upgrades' marks the caller read: no budget
 /// is set, so the path is never read.
 fn upgrading(marks: &[(&str, Upgrading)]) -> StateDir<'static> {

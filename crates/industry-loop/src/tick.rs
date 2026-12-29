@@ -649,9 +649,10 @@ pub async fn tick<B: Backend + Sync>(
                 match left {
                     _ if known.is_some() => {}
                     Some(Stands::Until(until)) if !upgrades.contains_key(*name) => {
+                        let running = memory.saved.running.get(*name).copied().unwrap_or(0);
                         memory
                             .theirs
-                            .insert((*name).to_owned(), (theirs(&s), until));
+                            .insert((*name).to_owned(), (theirs(&s, running), until));
                     }
                     _ => {
                         memory.theirs.remove(*name);
