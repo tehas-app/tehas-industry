@@ -1,12 +1,13 @@
 //! The two headers of the program's socket, a person's handle and a window,
-//! count there alone. Sent by a browser, by an annex or through the relay
-//! they change no answer and nothing that is kept, and nobody is sent them.
+//! count there alone, and not with a call that the program passes on. Sent by
+//! an annex they change no answer and nothing that is kept, and no annex is
+//! sent them. Two tests ask the old web server the same of a browser still.
 
 use super::named::sources;
 use super::*;
 use crate::doors;
 use interface_inside::{Call, Inside, PersonHandle};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use workshop::web::ViewListAnnexes;
 use workshop_auth::presence::Window;
 
@@ -83,8 +84,10 @@ impl Ask {
     /// The whole answer, its date left out, when `more` is sent too. It is
     /// written by hand so that the letters of a name arrive as they are, and
     /// as HTTP/1.0 so that a stream comes in no chunks.
-    async fn said(&self, addr: SocketAddr, more: &str) -> String {
-        let mut s = TcpStream::connect(addr).await.unwrap();
+    async fn said<S>(&self, mut s: S, more: &str) -> String
+    where
+        S: AsyncRead + AsyncWrite + Unpin,
+    {
         let head = format!(
             "{} {} HTTP/1.0\r\nHost: {}\r\nContent-Length: {}\r\n{}{more}\r\n{}",
             self.method,
@@ -132,7 +135,30 @@ fn status(said: &str) -> u16 {
     said.split(' ').nth(1).unwrap().parse().unwrap()
 }
 
+/// Who is asked.
+#[derive(Clone, Copy, Debug)]
+enum At {
+    /// The old web server.
+    Old,
+    /// The program's socket.
+    Socket,
+    /// The port for the annexes and the senders.
+    Port,
+}
+
 impl Rig {
+    /// The whole answer to `ask`, sent with `more`.
+    async fn told(&self, at: At, ask: &Ask, more: &str) -> String {
+        match at {
+            At::Old => {
+                let stream = TcpStream::connect(self.addr).await.unwrap();
+                ask.said(stream, more).await
+            }
+            At::Socket => ask.said(self.doors.socket_line().await, more).await,
+            At::Port => ask.said(self.doors.port_line().await, more).await,
+        }
+    }
+
     /// The program's socket of this same workshop, where the two handles are
     /// good.
     fn socket(&self) -> std::path::PathBuf {
@@ -168,14 +194,14 @@ impl Rig {
     /// `ask` is answered alike with the two headers and without. What an
     /// answer says of the time may move, so it is asked without them before
     /// and after, until those two agree.
-    async fn alike(&self, ask: &Ask, who: &str, handle: &str) -> String {
+    async fn alike(&self, at: At, ask: &Ask, who: &str, handle: &str) -> String {
         let mut plain = String::new();
         for form in forms(handle) {
             let mut same = false;
             for _ in 0..20 {
                 let mut said = Vec::new();
                 for more in ["", &form, ""] {
-                    said.push(ask.said(self.addr, more).await);
+                    said.push(self.told(at, ask, more).await);
                     self.alone().await;
                 }
                 if said[0] == said[2] {
@@ -286,10 +312,10 @@ async fn a_browser_reads_the_same_with_the_two_headers() {
                     ask = ask.with("Cookie", cookie);
                 }
                 // Refused, a stream has no events to wait for.
-                if status(&ask.said(r.addr, "").await) != 200 {
+                if status(&r.told(At::Old, &ask, "").await) != 200 {
                     ask.events = 0;
                 }
-                let said = r.alike(&ask, who, handle).await;
+                let said = r.alike(At::Old, &ask, who, handle).await;
                 if who == "jules" && (ask.events > 0 || !ask.path.ends_with("/events")) {
                     assert_eq!(status(&said), 200, "{ask:?}: {said}");
                     read += 1;
@@ -366,7 +392,7 @@ async fn a_browser_s_press_is_the_same_with_the_two_headers() {
                         if let Some(w) = window {
                             ask = ask.with("X-Viewer", w);
                         }
-                        let got = ask.said(r.addr, &form).await;
+                        let got = r.told(At::Old, &ask, &form).await;
                         let title = got.split_once("\n\n").unwrap().1;
                         // The sign-in page is no JSON.
                         let title = match serde_json::from_str::<Value>(title) {
@@ -404,22 +430,26 @@ async fn a_browser_s_press_is_the_same_with_the_two_headers() {
     .await;
 }
 
-/// An annex's calls at its door, and what a factory's own site is told under
-/// `/host/`: the annex's key and session say who asks, and nothing else.
+/// An annex's calls at its door, where its key and session say who asks, and
+/// nothing else. And a factory's own site under `/host/`, whose calls the program
+/// passes on: they are for nobody, also where a good handle is with them.
 #[tokio::test]
 async fn an_annex_and_a_factory_s_site_are_told_the_same() {
     within(async {
         let r = rig().await;
-        r.socket();
-        let session = r.session().await;
-        let mate = r.signed_in("teammate", "tok-teammate").await;
-        for path in [
-            "/host/bridge.json",
-            "/host/ticket/432",
-            "/host/obeya/ticket/432",
+        let teammate = teammate();
+        r.tracker.sign_in(&teammate);
+        let teammate = r.doors.handle(teammate);
+        let (jules, teammate) = (r.mine.as_str(), teammate.as_str());
+        let (session, mate) = (r.session().await, r.framed(teammate).await);
+        for (path, want) in [
+            ("/host/bridge.json", 200),
+            ("/host/ticket/432", 303),
+            ("/host/obeya/ticket/432", 303),
         ] {
-            let said = r.alike(&Ask::get(SITE, path), "nobody", JULES).await;
-            assert!([200, 302, 303].contains(&status(&said)), "{path}: {said}");
+            let ask = Ask::get(SITE, &format!("/v1/public{path}"));
+            let said = r.alike(At::Socket, &ask, "nobody", jules).await;
+            assert_eq!(status(&said), want, "{path}: {said}");
         }
         let keyed = |ask: Ask, session: &str| {
             let ask = ask
@@ -431,9 +461,9 @@ async fn an_annex_and_a_factory_s_site_are_told_the_same() {
             }
         };
         for (who, session, handle) in [
-            ("nobody", "", JULES),
-            ("teammate", mate.as_str(), JULES),
-            ("jules", session.as_str(), TEAMMATE),
+            ("nobody", "", jules),
+            ("teammate", mate.as_str(), jules),
+            ("jules", session.as_str(), teammate),
         ] {
             for rest in [
                 "serves",
@@ -442,7 +472,9 @@ async fn an_annex_and_a_factory_s_site_are_told_the_same() {
                 "f/acme-web/ticket/432",
             ] {
                 let ask = Ask::get(LANDING, &format!("/annex/obeya/{rest}"));
-                let said = r.alike(&keyed(ask.clone(), session), who, handle).await;
+                let said = r
+                    .alike(At::Port, &keyed(ask.clone(), session), who, handle)
+                    .await;
                 let want = if who == "nobody" && rest != "serves" {
                     401
                 } else {
@@ -450,20 +482,20 @@ async fn an_annex_and_a_factory_s_site_are_told_the_same() {
                 };
                 assert_eq!(status(&said), want, "{who}, {rest}: {said}");
                 // Without the key nothing is answered.
-                let said = r.alike(&ask, who, handle).await;
+                let said = r.alike(At::Port, &ask, who, handle).await;
                 assert_eq!(status(&said), 401, "{who}, {rest}: {said}");
             }
         }
         // A press through the door is the session's person's.
         let body = json!({"kind": "hold", "reason": "Wait for the key."});
         let act = Ask::post(LANDING, "/annex/obeya/f/acme-web/ticket/432/act", &body);
-        for form in forms(TEAMMATE) {
-            let said = keyed(act.clone(), "").said(r.addr, &form).await;
+        for form in forms(teammate) {
+            let said = r.told(At::Port, &keyed(act.clone(), ""), &form).await;
             assert_eq!(status(&said), 401, "{said}");
         }
         assert!(r.store.presses(FACTORY, 432).unwrap().is_empty());
-        let form = &forms(TEAMMATE)[2];
-        let said = keyed(act, &session).said(r.addr, form).await;
+        let form = &forms(teammate)[2];
+        let said = r.told(At::Port, &keyed(act, &session), form).await;
         assert_eq!(status(&said), 200, "{said}");
         let presses = r.store.presses(FACTORY, 432).unwrap();
         let logins: Vec<&str> = presses.iter().map(|p| p.login.as_str()).collect();
@@ -473,9 +505,10 @@ async fn an_annex_and_a_factory_s_site_are_told_the_same() {
     .await;
 }
 
-/// Every ask the workshop makes of an annex: a relayed read, stream and
-/// press, and its own of the fragments and the view lists. The annex is sent
-/// neither header, nor what they held.
+/// Every ask the workshop makes of an annex: a read, a stream and a press that
+/// the program relays for the person of a handle, and its own of the fragments
+/// and the view lists. The annex is sent neither header, nor what they held. A
+/// call with two handles is nobody's, and the annex is not asked.
 #[tokio::test]
 async fn an_annex_is_sent_neither_header() {
     within(async {
@@ -523,32 +556,36 @@ async fn an_annex_is_sent_neither_header() {
                 .with_door(door),
         );
         app.view_list_annexes(ViewListAnnexes::of(&settings, &repo));
-        let jules = person("jules", TOKEN);
-        let id = auth.session_for(jules, now()).unwrap();
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        tokio::spawn(Arc::clone(&app).serve(listener));
+        let doors = Doors::of(&app, d.path());
+        let handle = doors.handle(person("jules", TOKEN));
 
-        let path = "/relay/obeya/f/acme-web/board";
+        let path = "/v1/relay/obeya/f/acme-web/board";
         let calls = [
             Ask::get(LANDING, path),
             Ask::get(LANDING, path).with("Accept", "text/event-stream"),
-            Ask::post(LANDING, path, &json!({})).with("X-Industry-Method", "PUT"),
+            Ask {
+                method: "PUT",
+                ..Ask::post(LANDING, path, &json!({})).with("Content-Type", "application/json")
+            },
         ];
+        let one = format!("{PERSON}: {handle}\r\n");
         for call in calls {
-            let call = call.with("X-Industry-Relay", "call");
-            for form in forms(TEAMMATE) {
-                let before = heard.lock().unwrap().len();
-                let said = call.said(addr, &form).await;
-                assert_eq!(status(&said), 401, "{said}");
-                assert_eq!(heard.lock().unwrap().len(), before);
-                let call = call
-                    .clone()
-                    .with("Cookie", &format!("industry_session={id}"));
-                let (with, without) = (call.said(addr, &form).await, call.said(addr, "").await);
-                assert_eq!(status(&with), 200, "{with}");
-                assert_eq!(with, without);
+            let told = async |more: &str| call.said(doors.socket_line().await, more).await;
+            let without = told(&one).await;
+            assert_eq!(status(&without), 200, "{without}");
+            let [once, other, twice] = forms(&handle);
+            let windows = format!("{one}{VIEWER}: {NAMED}\r\n{VIEWER}: {OWN}\r\n");
+            for form in [once, other, windows] {
+                assert_eq!(told(&form).await, without, "{form}");
             }
+            let before = heard.lock().unwrap().len();
+            let of_window = format!("{VIEWER}: {NAMED}\r\n");
+            for (form, kind) in [(twice, "signed-out"), (of_window, "sign-in")] {
+                let said = told(&form).await;
+                assert_eq!(status(&said), 401, "{said}");
+                assert!(said.contains(&format!("industry:{kind}\"")), "{said}");
+            }
+            assert_eq!(heard.lock().unwrap().len(), before);
         }
         app.read_fragments().await;
         let lists = tokio::spawn(Arc::clone(&app).keep_view_lists());
@@ -560,11 +597,13 @@ async fn an_annex_is_sent_neither_header() {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
         lists.abort();
-        assert_eq!(asked("get /api/f/acme-web/board "), 12);
-        assert_eq!(asked("put /api/f/acme-web/board "), 6);
+        assert_eq!(asked("get /api/f/acme-web/board "), 8);
+        assert_eq!(asked("put /api/f/acme-web/board "), 4);
         assert_eq!(asked("get /bridge/acme-web.json "), 1);
+        // What was heard is kept in small letters.
+        let handle = handle.to_ascii_lowercase();
         for h in heard.lock().unwrap().iter() {
-            for never in [PERSON, VIEWER, TEAMMATE, NAMED] {
+            for never in [PERSON, VIEWER, &handle, NAMED, OWN] {
                 assert!(!h.contains(never), "{never}: {h}");
             }
         }
