@@ -7,12 +7,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::net::Ipv4Addr;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
+use factory_read::{Record, RecordError, Writing};
 use provision::layout::{release_is_new, top_folder};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -33,8 +35,9 @@ pub(super) const LOOP: &str = "loop.json";
 /// examples (RFC 6676), so no machine has it. This tree's client takes plain
 /// http to a loopback or a private address alone (`net::connect`), and so
 /// refuses this one before it makes a socket. For a program that did not,
-/// the kernel refuses the TCP connection before anything is sent. In the hop from
-/// 2.2 this tree's workshop has another in its place ([`Host::address`]).
+/// the kernel refuses the TCP connection before anything is sent. In the hops from
+/// 2.2 and 2.3 a workshop with its sockets handed over has another in its place
+/// ([`Host::address`]).
 pub(super) const NOWHERE: &str = "233.252.0.1";
 
 /// How long a workshop whose session is down may take to end by itself.
@@ -71,15 +74,89 @@ pub(super) struct Programs {
     pub(super) industry: PathBuf,
     pub(super) workshop: PathBuf,
     pub(super) millwright: PathBuf,
-    /// The Interface's program, which people ask. A release asked here has
-    /// none: its workshop answers them itself.
+    /// The Interface's program, which people ask. A release before 2.3 has
+    /// none here: its workshop answers them itself.
     pub(super) interface: Option<PathBuf>,
+    /// The file of each, as it was when they were laid down.
+    files: BTreeMap<&'static str, Laid>,
 }
 
+/// Which file one is, and that nobody wrote into it: its device and number, its size
+/// and when it was last written.
+type Laid = (u64, u64, u64, (i64, i64));
+
+/// The file at `path`, or the one that a link there leads to: a process's
+/// `/proc/<pid>/exe` is one to the very file it was started from.
+fn laid(path: &Path) -> Result<Laid, String> {
+    use std::os::unix::fs::MetadataExt;
+    let of = std::fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok((of.dev(), of.ino(), of.len(), (of.mtime(), of.mtime_nsec())))
+}
+
+const INDUSTRY: &str = "industry";
+const WORKSHOP: &str = "industry-workshop";
+pub(super) const MILLWRIGHT: &str = "industry-millwright";
+const INTERFACE: &str = "industry-interface";
+
 impl Programs {
+    /// Those of `name` that `program` gives, and the Interface's program too where
+    /// people ask `by_it`.
+    fn new(
+        name: &str,
+        by_it: bool,
+        program: impl Fn(&str) -> Result<PathBuf, String>,
+    ) -> Result<Programs, String> {
+        let mut p = Programs {
+            name: name.to_owned(),
+            industry: program(INDUSTRY)?,
+            workshop: program(WORKSHOP)?,
+            millwright: program(MILLWRIGHT)?,
+            interface: by_it.then(|| program(INTERFACE)).transpose()?,
+            files: BTreeMap::new(),
+        };
+        let all = [
+            (INDUSTRY, Some(&p.industry)),
+            (WORKSHOP, Some(&p.workshop)),
+            (MILLWRIGHT, Some(&p.millwright)),
+            (INTERFACE, p.interface.as_ref()),
+        ];
+        let all = all.into_iter().filter_map(|(name, at)| Some((name, at?)));
+        p.files = all
+            .map(|(name, at)| Ok((name, laid(at)?)))
+            .collect::<Result<_, String>>()?;
+        Ok(p)
+    }
+
+    /// Err names a program that is the same in `other`, byte for byte: nobody can
+    /// then tell whose it is that runs.
+    pub(super) fn differ_from(&self, other: &Programs) -> Result<(), String> {
+        let each = [
+            (INDUSTRY, &self.industry, &other.industry),
+            (WORKSHOP, &self.workshop, &other.workshop),
+            (MILLWRIGHT, &self.millwright, &other.millwright),
+        ];
+        let program = self.interface.as_ref().zip(other.interface.as_ref());
+        let program = program.map(|(a, b)| (INTERFACE, a, b));
+        let bytes = |at: &Path| std::fs::read(at).map_err(|e| format!("{}: {e}", at.display()));
+        for (name, a, b) in each.into_iter().chain(program) {
+            if laid(a)?.2 == laid(b)?.2 && bytes(a)? == bytes(b)? {
+                return Err(format!(
+                    "the {name} of {} is that of {}, byte for byte",
+                    self.name, other.name
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// Those in the `tarball` of the release `tag`, unpacked into the new
-    /// folder `into`.
-    pub(super) fn unpacked(tag: &str, tarball: &[u8], into: &Path) -> Result<Programs, String> {
+    /// folder `into`, and the Interface's program too where people ask `by_it`.
+    pub(super) fn unpacked(
+        tag: &str,
+        tarball: &[u8],
+        into: &Path,
+        by_it: bool,
+    ) -> Result<Programs, String> {
         std::fs::create_dir(into).map_err(|e| format!("{tag}: {e}"))?;
         let folder = match release_is_new(tag) {
             true => format!("{}/bin/", top_folder(tag)),
@@ -89,13 +166,7 @@ impl Programs {
             let to = into.join(name);
             unpack(tarball, &format!("{folder}{name}"), &to).map(|()| to)
         };
-        Ok(Programs {
-            name: tag.to_owned(),
-            industry: program("industry")?,
-            workshop: program("industry-workshop")?,
-            millwright: program("industry-millwright")?,
-            interface: None,
-        })
+        Programs::new(tag, by_it, program)
     }
 }
 
@@ -127,13 +198,7 @@ fn built(root: &Path) -> Result<Programs, String> {
     let program = |name: &str| {
         xtask::quick::program(&said, name).ok_or_else(|| format!("the build made no {name}"))
     };
-    Ok(Programs {
-        name: "this tree".into(),
-        industry: program("industry")?,
-        workshop: program("industry-workshop")?,
-        millwright: program("industry-millwright")?,
-        interface: Some(program("industry-interface")?),
-    })
+    Programs::new("this tree", true, program)
 }
 
 /// A part the loop's `liveness.json` holds as failing, and since when.
@@ -196,14 +261,17 @@ pub(super) struct Host {
     pub(super) said: Said,
     /// How many workshops were started on it.
     served: AtomicU32,
+    /// The programs that ran here since [`Host::ran`] was last asked, each by the file
+    /// it was started from.
+    ran: Mutex<BTreeSet<(&'static str, Laid)>>,
     /// The stand-in pi of the sessions' own tests.
     pub(super) pi: PathBuf,
     /// The people's address.
     pub(super) port: Port,
-    /// The address of this computer that is the bridge's for this tree's
-    /// workshop. None where [`NOWHERE`] stays it.
+    /// The address of this computer that is the bridge's for a workshop with its
+    /// sockets handed over. None where [`NOWHERE`] stays it.
     pub(super) address: Option<Ipv4Addr>,
-    /// The annexes' port of this tree's workshop, there.
+    /// The annexes' port of such a workshop, there.
     pub(super) door: Port,
     /// The gateway's and the annex's, where nobody answers.
     pub(super) silent: [Port; 2],
@@ -239,6 +307,7 @@ impl Host {
             factories: factories.iter().map(|f| (*f).to_owned()).collect(),
             said: said.clone(),
             served: AtomicU32::new(0),
+            ran: Mutex::default(),
             pi: root.join("crates/workshop-sessions/tests/fixtures/fake-pi"),
             port: Port::hold(),
             address,
@@ -414,11 +483,53 @@ impl Host {
             .map_err(|e| format!("{}: {e}", link.display()))
     }
 
+    /// The program `name` runs from the file at `path`.
+    pub(super) fn runs(&self, name: &'static str, path: &Path) -> Result<(), String> {
+        let file = laid(path)?;
+        let mut ran = self.ran.lock().unwrap_or_else(PoisonError::into_inner);
+        ran.insert((name, file));
+        Ok(())
+    }
+
+    /// Each program of `p` ran since this was last asked, and none of another's:
+    /// `other` are those that it took the place of. The programs do not say their
+    /// version, or say the same one, so it is asked of the files: the workshop's and
+    /// the Interface's program's by their running process, and that of the two that
+    /// end by themselves as it is run.
+    pub(super) fn ran(&self, p: &Programs, other: &Programs) -> Result<(), String> {
+        let ran = std::mem::take(&mut *self.ran.lock().unwrap_or_else(PoisonError::into_inner));
+        for (name, file) in &ran {
+            if p.files.get(name) == Some(file) {
+                continue;
+            }
+            let whose = match other.files.get(name) == Some(file) {
+                true => format!("that of {}", other.name),
+                false => format!("neither its own nor that of {}", other.name),
+            };
+            return Err(format!(
+                "the {name} that ran in the place of the one of {} is {whose}",
+                p.name
+            ));
+        }
+        let ran: BTreeSet<&str> = ran.iter().map(|(name, _)| *name).collect();
+        if let Some(name) = p.files.keys().find(|name| !ran.contains(*name)) {
+            return Err(format!("the {name} of {} did not run", p.name));
+        }
+        let all: Vec<&str> = p.files.keys().copied().collect();
+        self.said.ok(&format!(
+            "each program that ran is the one of {}, by its file: {}",
+            p.name,
+            all.join(", ")
+        ));
+        Ok(())
+    }
+
     /// One turn of `p`'s loop on the host's state, and what it then holds.
     pub(super) fn turn(&self, p: &Programs) -> Result<Looped, String> {
         let settings = self.settings().display().to_string();
         let state = self.dir.join("state/loop");
         let dir = state.display().to_string();
+        self.runs(INDUSTRY, &p.industry)?;
         let (code, said) =
             self.industry(p, &["loop", "--once", "--repo", &settings, "--state", &dir])?;
         if code != 0 {
@@ -525,7 +636,7 @@ impl Host {
     }
 
     /// The workshop of `p` at work on the host's state, asking the code host
-    /// that `more`, arguments of its start, names. This tree's has its sockets
+    /// that `more`, arguments of its start, names. One since 2.3 has its sockets
     /// handed over, and the Interface's program beside it.
     pub(super) async fn serve(&self, p: &Programs, more: &[OsString]) -> Result<Served, String> {
         let units = match p.interface {
@@ -550,6 +661,17 @@ impl Host {
         if let Some(units) = &mut units {
             units.program_is_up().await?;
         }
+        let exe = |pid: u32| PathBuf::from(format!("/proc/{pid}/exe"));
+        let pid = match &units {
+            Some(units) => {
+                self.runs(INTERFACE, &exe(units.program_pid()?))?;
+                units.workshop_pid()?
+            }
+            None => child.id().ok_or("the workshop ended by itself")?,
+        };
+        self.runs(WORKSHOP, &exe(pid))?;
+        // The one that the workshop's gate asks.
+        self.runs(INDUSTRY, &self.dir.join("bin/industry"))?;
         let logs = self.factories.iter().map(|f| log.join(f)).collect();
         Ok(Served {
             child,
@@ -566,6 +688,36 @@ impl Host {
             browser.asks_the_program(self.door.at());
         }
         browser
+    }
+
+    /// What this tree's workshop is told of how each factory is read, once the
+    /// host has it on record as an upgrade does. A release has no word for it.
+    fn read_by(&self, p: &Programs) -> Result<Vec<OsString>, String> {
+        // By their name, which for a release is its tag: from 2.3 on a release has
+        // the Interface's program too.
+        if p.name != "this tree" {
+            return Ok(Vec::new());
+        }
+        let [records, keys] = ["records", "keys"].map(|d| self.dir.join("read").join(d));
+        for d in [&records, &keys] {
+            std::fs::create_dir_all(d)
+                .and_then(|()| std::fs::set_permissions(d, PermissionsExt::from_mode(0o755)))
+                .map_err(|e| format!("{}: {e}", d.display()))?;
+        }
+        for f in &self.factories {
+            let held = Writing::take_now(&records, f).map_err(|e| format!("{f}: {e}"))?;
+            match Record::first_mcp(&held, chrono::Utc::now()) {
+                Ok(()) | Err(RecordError::Stands) => {}
+                Err(e) => return Err(format!("{f}: {e}")),
+            }
+        }
+        let told = [
+            "--read-records".into(),
+            records.into(),
+            "--read-keys".into(),
+            keys.into(),
+        ];
+        Ok(told.into())
     }
 
     /// The process of [`Host::serve_with`], just started, with the sockets of
@@ -610,6 +762,7 @@ impl Host {
             .arg(at("secrets"))
             .arg("--pi")
             .arg(at("bin/pi"))
+            .args(self.read_by(p)?)
             .args(more)
             .stdout(Stdio::null())
             .stderr(Stdio::piped());
@@ -651,7 +804,7 @@ impl Host {
 /// A running workshop, killed when dropped.
 pub(super) struct Served {
     pub(super) child: tokio::process::Child,
-    /// This tree's sockets and the Interface's program.
+    /// The sockets it was handed, and the Interface's program.
     units: Option<Units>,
     /// Where each factory's stand-in pi says what became of each of its
     /// starts in this workshop.
@@ -744,8 +897,8 @@ impl Served {
     /// session and its writes: with SIGTERM, and with SIGKILL once its session is
     /// down and it goes on. It may then measure `/tmp`, which is the computer's
     /// own, so how long that takes says nothing of a hop
-    /// (tehas-app/tehas-industry#3176).
-    pub(super) async fn stop(mut self, p: &Programs) -> Result<(), String> {
+    /// (tehas-app/tehas-industry#3176). Its sockets stay, and are given back.
+    pub(super) async fn stop(mut self, p: &Programs) -> Result<Option<Units>, String> {
         // Its session starts after it listens.
         self.until(p, "start", session_started).await?;
         if let Some(units) = &mut self.units {
@@ -770,9 +923,10 @@ impl Served {
             }
         };
         ended?;
-        self.units
-            .as_ref()
-            .map_or(Ok(()), Units::settings_are_as_given)
+        if let Some(units) = &self.units {
+            units.settings_are_as_given()?;
+        }
+        Ok(self.units)
     }
 }
 
@@ -829,6 +983,58 @@ mod tests {
         assert!(session_is_down(d.path()));
         std::fs::write(d.path().join("starts"), "2\n").unwrap();
         assert!(!session_is_down(d.path()));
+    }
+
+    /// A program is told by its file: another's in its place, one that was written
+    /// into, one that did not run, and two that are the same are each named.
+    #[test]
+    fn a_program_that_is_not_the_one_that_has_to_run_is_named() {
+        let d = testing::TestDir::new("hop-ran");
+        let laid_down = |name: &str| {
+            let dir = d.path().join(name);
+            std::fs::create_dir(&dir).unwrap();
+            Programs::new(name, true, |program| {
+                let at = dir.join(program);
+                std::fs::write(&at, format!("{program} {name}")).unwrap();
+                Ok(at)
+            })
+            .unwrap()
+        };
+        let (old, new) = (laid_down("old"), laid_down("new"));
+        let host = Host {
+            dir: d.path().to_owned(),
+            factories: Vec::new(),
+            said: Said::default(),
+            served: AtomicU32::new(0),
+            ran: Mutex::default(),
+            pi: PathBuf::new(),
+            port: Port::hold(),
+            address: None,
+            door: Port::hold(),
+            silent: [Port::hold(), Port::hold()],
+        };
+        let run = |workshop: &Path| {
+            host.runs(INDUSTRY, &new.industry).unwrap();
+            host.runs(WORKSHOP, workshop).unwrap();
+            host.runs(MILLWRIGHT, &new.millwright).unwrap();
+            host.runs(INTERFACE, new.interface.as_ref().unwrap())
+                .unwrap();
+            host.ran(&new, &old)
+        };
+        assert_eq!(run(&new.workshop), Ok(()));
+        let why = "the industry-workshop that ran in the place of the one of new is that of old";
+        assert_eq!(run(&old.workshop).unwrap_err(), why);
+        assert!(
+            host.ran(&new, &old)
+                .unwrap_err()
+                .contains("industry of new did not run")
+        );
+
+        new.differ_from(&old).unwrap();
+        std::fs::copy(&old.workshop, &new.workshop).unwrap();
+        let why = "the industry-workshop of new is that of old, byte for byte";
+        assert_eq!(new.differ_from(&old).unwrap_err(), why);
+        assert!(run(&new.workshop).unwrap_err().contains("neither its own"));
     }
 
     #[test]

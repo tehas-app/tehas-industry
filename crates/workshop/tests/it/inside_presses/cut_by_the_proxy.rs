@@ -1,9 +1,9 @@
 //! Caddy ends while a person's press is under way, as at each start again: it
 //! takes nobody new and waits for what is open, and systemd ends it with that
 //! after `TimeoutStopSec` (service-containers/src/names.rs). A real Caddy with
-//! industry's own file stands before the workshop, and before the Interface's
-//! program, and the scripts each of the two serves press through it. The page
-//! says that it is not known whether the press was done, since both may be so.
+//! industry's own file stands before the Interface's program, and the scripts that
+//! the program serves press through it. The page says that it is not known whether
+//! the press was done, since both may be so.
 
 use std::io::Read as _;
 use std::process::{Child, Command, Stdio};
@@ -15,7 +15,7 @@ use testing::TestDir;
 use tokio::net::TcpListener;
 use tokio::sync::watch;
 
-use super::by_the_program::{By, Page};
+use super::by_the_program::Page;
 use super::*;
 
 /// What becomes of a press on its way behind Caddy.
@@ -110,8 +110,8 @@ impl Drop for Caddy {
 }
 
 impl Caddy {
-    /// The file as it is where `by` answers people, whose way is at `people`.
-    async fn start(real: &testing::RealCaddy, by: By, people: u16) -> Caddy {
+    /// The file as it is where the program answers people, whose way is at `people`.
+    async fn start(real: &testing::RealCaddy, people: u16) -> Caddy {
         let names = Names {
             chat: Some(WorkshopNames {
                 port: 8490,
@@ -124,9 +124,8 @@ impl Caddy {
             registered: &[],
             suffix: None,
         };
-        let split = (by == By::Program).then_some(&split);
         let bridge = "192.0.2.1".parse().unwrap();
-        let text = caddyfile_split("example.org", bridge, 24, &names, &[], split);
+        let text = caddyfile_split("example.org", bridge, 24, &names, &[], Some(&split));
         let held = testing::Port::hold();
         let http = held.number();
         let mut text = text.replace(
@@ -192,7 +191,7 @@ fn looked_for() -> Option<testing::RealCaddy> {
     testing::real_caddy(&["node"], "no press is cut")
 }
 
-/// The page that presses `p`, by the door's own scripts.
+/// The page that presses `p`, by the program's own scripts.
 fn pressing(caddy: &Caddy, page: &Page, p: &Press) -> Child {
     let kind = match p.n {
         20 => "ticket",
@@ -204,7 +203,7 @@ fn pressing(caddy: &Caddy, page: &Page, p: &Press) -> Child {
     let what = json!({
         "port": caddy.http,
         "landing": LANDING,
-        "files": PLAIN.map(|(path, _)| path),
+        "files": PLAIN.map(|(path, _)| path).to_vec(),
         "origin": format!("https://{}", p.web.0),
         "cookie": page.cookies[p.web.0],
         "viewer": p.window,
@@ -248,56 +247,20 @@ fn of_a_page() -> impl Iterator<Item = Press> {
     presses().into_iter().filter(|p| ![18, 22].contains(&p.n))
 }
 
-/// At both doors a press that Caddy's end cuts is not known, whether it got there
+/// A press that Caddy's end cuts is not known, whether it got there
 /// or not, and is told neither as done nor as undone.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_press_that_caddys_end_cuts_is_not_known() {
     let Some(real) = looked_for() else {
         return;
     };
-    for by in [By::Workshop, By::Program] {
-        for p in of_a_page() {
-            for kept in [Kept::Answer, Kept::Press] {
-                let what = format!("{by:?} {kept:?} {p:?}");
-                let page = Page::by(by).await;
-                let before = page.left();
-                let mut way = Way::to(page.addr(), kept).await;
-                let mut caddy = Caddy::start(&real, by, way.port).await;
-                let node = pressing(&caddy, &page, &p);
-                let there = way.came.wait_for(|came| *came);
-                tokio::time::timeout(SOON, there)
-                    .await
-                    .expect(&what)
-                    .unwrap();
-                caddy.told_to_end();
-                tokio::time::sleep(Duration::from_millis(500)).await;
-                assert!(caddy.runs(), "{what}: Caddy does not wait for the press");
-                caddy.child.kill().unwrap();
-                let (done, said) = said(node).await;
-                assert!(!done, "{what}: told as done");
-                assert!(said.contains("not known whether"), "{what}: {said}");
-                let undone = ["not sent.", "did not change.", "could not be taken."];
-                assert!(!undone.iter().any(|no| said.contains(no)), "{what}: {said}");
-                // Both are so: it was done, or it was not.
-                assert_eq!(page.left() != before, kept == Kept::Answer, "{what}");
-                page.stop().await;
-            }
-        }
-    }
-}
-
-/// A press that ends within the time that Caddy has to end is answered, at both.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_press_that_ends_before_caddy_is_answered() {
-    let Some(real) = looked_for() else {
-        return;
-    };
-    for by in [By::Workshop, By::Program] {
-        for p in of_a_page() {
-            let what = format!("{by:?} {p:?}");
-            let page = Page::by(by).await;
-            let mut way = Way::to(page.addr(), Kept::Answer).await;
-            let caddy = Caddy::start(&real, by, way.port).await;
+    for p in of_a_page() {
+        for kept in [Kept::Answer, Kept::Press] {
+            let what = format!("{kept:?} {p:?}");
+            let page = Page::new().await;
+            let before = page.left();
+            let mut way = Way::to(page.addr(), kept).await;
+            let mut caddy = Caddy::start(&real, way.port).await;
             let node = pressing(&caddy, &page, &p);
             let there = way.came.wait_for(|came| *came);
             tokio::time::timeout(SOON, there)
@@ -305,10 +268,42 @@ async fn a_press_that_ends_before_caddy_is_answered() {
                 .expect(&what)
                 .unwrap();
             caddy.told_to_end();
-            tokio::time::sleep(Duration::from_millis(300)).await;
-            way.let_go.send_replace(true);
-            assert_eq!(said(node).await, (true, String::new()), "{what}");
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            assert!(caddy.runs(), "{what}: Caddy does not wait for the press");
+            caddy.child.kill().unwrap();
+            let (done, said) = said(node).await;
+            assert!(!done, "{what}: told as done");
+            assert!(said.contains("not known whether"), "{what}: {said}");
+            let undone = ["not sent.", "did not change.", "could not be taken."];
+            assert!(!undone.iter().any(|no| said.contains(no)), "{what}: {said}");
+            // Both are so: it was done, or it was not.
+            assert_eq!(page.left() != before, kept == Kept::Answer, "{what}");
             page.stop().await;
         }
+    }
+}
+
+/// A press that ends within the time that Caddy has to end is answered.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_press_that_ends_before_caddy_is_answered() {
+    let Some(real) = looked_for() else {
+        return;
+    };
+    for p in of_a_page() {
+        let what = format!("{p:?}");
+        let page = Page::new().await;
+        let mut way = Way::to(page.addr(), Kept::Answer).await;
+        let caddy = Caddy::start(&real, way.port).await;
+        let node = pressing(&caddy, &page, &p);
+        let there = way.came.wait_for(|came| *came);
+        tokio::time::timeout(SOON, there)
+            .await
+            .expect(&what)
+            .unwrap();
+        caddy.told_to_end();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        way.let_go.send_replace(true);
+        assert_eq!(said(node).await, (true, String::new()), "{what}");
+        page.stop().await;
     }
 }

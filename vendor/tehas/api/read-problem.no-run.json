@@ -1,0 +1,6 @@
+{
+  "type": "urn:tehas:factory:no-run",
+  "title": "No run with this id is kept. A running cycle's id ends with the cycle.",
+  "status": 404,
+  "days": 30
+}

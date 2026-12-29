@@ -21,6 +21,7 @@ pub mod ticket_chat;
 mod activity;
 mod board;
 mod factory_reads;
+mod factory_words;
 mod failure;
 mod fields;
 mod flow;
@@ -64,7 +65,7 @@ pub use store::{
 };
 pub use tickets::{LabelEvent, Read, history, record, unsure};
 pub use watch::{
-    Features, Gate, GateFloor, GateOrders, Hub, NO_WATCH, Ordering, PullKeeper, SiteOf,
+    Features, Gate, GateFloor, GateOrders, Hub, MISSED, NO_WATCH, Ordering, PullKeeper, SiteOf,
     TOKEN_EVERY, Watched, held_lines, held_says, keep_activity, keep_live, keep_milestones,
     keep_pull_token, keep_queue, keep_scratch, keep_status, keep_usage, noted_path,
     pull_keeper_step, pull_want, queue_pass, read_mark, refreshes_asked, unsure_lines, watch,

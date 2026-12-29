@@ -1,5 +1,5 @@
 //! `cargo xtask hop`: what a host's released program and this tree make of
-//! the same settings and state, in three hops.
+//! the same settings and state, in four hops.
 //!
 //! From 2.0: the released 2.0 program reads the settings of each state of
 //! deploy/README.md, "Obeya from 2.0" (#2335), as the guide says it does.
@@ -13,10 +13,13 @@
 //! From 2.2 ([`from_2_2`]): the same with the released 2.2 programs and two
 //! factories, with cuts on the way, and then back to 2.2 and forward again.
 //!
-//! In those two this tree's workshop has its sockets handed over and the
-//! Interface's program answers people, as on a host ([`units`]). The workshop of
-//! a release answers people itself. That takes a sandbox of `bwrap`. Where there is
-//! none, those two are not run: each says so in a line that begins with SKIPPED, and
+//! From 2.3 ([`from_2_3`]): the same host with the released 2.3 programs, the
+//! release's own Interface program among them, and back and forward again.
+//!
+//! In those three this tree's workshop has its sockets handed over and the
+//! Interface's program answers people, as on a host ([`units`]). So has 2.3's. The
+//! workshop of an older release answers people itself. That takes a sandbox of `bwrap`.
+//! Where there is none, those three are not run: each says so in a line that begins with SKIPPED, and
 //! that is no failure, unless `MW_REQUIRE_SANDBOX=1` makes it one.
 //!
 //! The hops run side by side, each in a folder of its own and on ports of its
@@ -36,7 +39,7 @@
 //! and with nothing kept, it fails and says why: the step never passes
 //! unrun, and the no-network path has a test of its own.
 
-// A person's browser at the made-up host of the hops from 2.1 and 2.2.
+// A person's browser at the made-up host of the hops from 2.1, 2.2 and 2.3.
 mod browser;
 // The made-up adapter host the workshops of those hops reach.
 mod fake_adapter;
@@ -44,9 +47,10 @@ mod fake_adapter;
 mod fake_github;
 mod from_2_1;
 mod from_2_2;
-// The made-up host of the hops from 2.1 and 2.2, and the programs on it.
+mod from_2_3;
+// The made-up host of the hops from 2.1, 2.2 and 2.3, and the programs on it.
 mod host;
-// What stands round this tree's workshop there: its sockets and the Interface's program.
+// What stands round the workshop of this tree and of 2.3 there: its sockets and the Interface's program.
 mod units;
 
 use std::path::{Path, PathBuf};
@@ -110,6 +114,21 @@ const HEX_2_2: [(&str, &str); 2] = [
     ),
 ];
 
+/// The release a host on 2.3 runs: v2.3.1, signed, with the sums that its two
+/// `tehas-industry-v2.3.1-linux-<arch>.tar.gz.sha256` files hold, as
+/// [`HEX_2_1`] has them of v2.1.0. The Interface's program is in the same tarball.
+/// After changing them, run `cargo xtask hop 2.3`.
+const HEX_2_3: [(&str, &str); 2] = [
+    (
+        "x86_64",
+        "4737bc7ad51f1ff4129a176da60ce03422c551055fa276d8c1374732a0912f89",
+    ),
+    (
+        "aarch64",
+        "aeb75c94da122a606ec53c5b6571560b1c949a20331b46c1f9202e6c18daaeca",
+    ),
+];
+
 fn release_2_0() -> Release {
     Release {
         tag: "v2.0.0",
@@ -131,6 +150,13 @@ fn release_2_2() -> Release {
     }
 }
 
+fn release_2_3() -> Release {
+    Release {
+        tag: "v2.3.1",
+        sums: HEX_2_3.map(|(a, s)| (a, s.to_owned())),
+    }
+}
+
 /// The guide's states, as settings repositories.
 const FIXTURES: &str = "crates/settings/tests/fixtures/obeya-from-2.0";
 
@@ -145,7 +171,7 @@ const STATES: [(&str, i32, &str); 4] = [
 ];
 
 /// The hops, by the names `which` takes.
-pub const HOPS: [&str; 3] = ["2.0", "2.1", "2.2"];
+pub const HOPS: [&str; 4] = ["2.0", "2.1", "2.2", "2.3"];
 
 /// The hops that `which` names, or all of [`HOPS`]: one line for each release
 /// and each thing checked, then Err naming what was not as it should be. A hop
@@ -167,6 +193,12 @@ pub fn run(which: &[&str]) -> Result<(), String> {
             release_2_2(),
             units::sandbox_and_address as Needs,
             from_2_2::run as Hop,
+        ),
+        (
+            HOPS[3],
+            release_2_3(),
+            units::sandbox_and_address as Needs,
+            from_2_3::run as Hop,
         ),
     ]
     .into_iter()

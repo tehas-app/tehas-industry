@@ -35,14 +35,20 @@ Interface's sources out of `Cargo.lock`:
 ```sh
 cargo metadata --format-version 1 > /dev/null
 cargo test -p workshop --test it pages_frozen::     # each byte that changed
-cd prototype/oracle && npm ci && npm run test:built # the pages at work
 ```
 
 The frozen pages fail on a page you changed, and name the first place that
 differs. Read that: it should be your change and no other. Leave the fixture
 as it is until the pin moves.
 
-Then take it out again:
+The pages at work are tried in the Interface, which holds their prototype and
+its scenarios. In your worktree of it:
+
+```sh
+cd prototype/oracle && npm ci && npm run test:both  # the prototype and the pages
+```
+
+Then take the patch out of industry again:
 
 ```sh
 rm .cargo/interface.toml && git checkout Cargo.lock

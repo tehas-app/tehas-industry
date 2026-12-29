@@ -683,10 +683,20 @@ fn the_hosts_diagnostic_cause_is_kept_apart_from_the_outcome() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// What is said once is said once a program, so of the laws that bring an
+/// answer about a query one runs at a time, and begins with nothing to say.
+fn query_words_alone() -> std::sync::MutexGuard<'static, ()> {
+    static ALONE: Mutex<()> = Mutex::new(());
+    let alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
+    let _ = tehas_adapter_api::caller::query_refused();
+    alone
+}
+
 /// A query the gateway does not take is said once by the program, however
 /// many answers, whole or not, came with it.
 #[test]
 fn a_query_the_gateway_does_not_take_is_said_once() {
+    let _alone = query_words_alone();
     let (dir, listener) = listening("query", Socket::Dispatch);
     let mut conn = connect(&dir);
     let mut host = Host::accept(&listener);
@@ -728,6 +738,7 @@ fn a_query_the_gateway_does_not_take_is_said_once() {
 #[test]
 fn a_question_the_industry_does_not_know_is_told_for_the_call_that_met_it() {
     use tehas_adapter_api::caller::{said, said_briefly, unknown_query};
+    let _alone = query_words_alone();
     let (dir, listener) = listening("unknown", Socket::Dispatch);
     let mut conn = connect(&dir);
     let mut host = Host::accept(&listener);

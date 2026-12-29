@@ -2078,3 +2078,9 @@ Goes::Laptop	2.4
 Action::Refine	#3472
 \bASK_REFINE\b	#3472
 NO_PARK_REFINE	#3472
+
+# The prototype of the pages and its oracle, which are the Interface's, and
+# what served the oracle industry's own pages.
+prototype/oracle	tehas-app/tehas-interface#186
+oracle-fixture	tehas-app/tehas-interface#186
+ViewListAnnexes::one_at	tehas-app/tehas-interface#186

@@ -28,6 +28,7 @@ mod host_upgrade;
 mod host_view_lists;
 mod new_mcp_key;
 mod ops;
+mod read_pass;
 mod secrets_lock;
 mod settings_pull;
 mod sockets;

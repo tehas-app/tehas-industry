@@ -992,6 +992,72 @@ fn start_child(
     Ok((child, lender, what))
 }
 
+/// The time, and a wait, so the tests need not sleep.
+pub trait Clock {
+    fn now(&mut self) -> u64;
+    fn sleep(&mut self, d: Duration);
+}
+
+/// How often a wait asks, and for how long.
+#[derive(Clone, Copy, Debug)]
+pub struct Wait {
+    pub every: Duration,
+    pub within: Duration,
+}
+
+/// What a wait for an App's installation ended with.
+#[derive(Debug)]
+pub enum Installed {
+    /// The accounts it is on.
+    On(Vec<Login>),
+    /// The time went by. The site's last answer, where that was one of the
+    /// refusals that may pass.
+    NotYet(Option<Outcome>),
+    /// An answer that asking again does not cure.
+    Refused(Outcome),
+}
+
+/// Ask `port` until the App is installed somewhere, as `wait` bounds it: at
+/// once, then after each pause, `sign` renewing the proof before each new
+/// question. `begun` is told once, when the first answer is not yet. The
+/// site's limit on questions with no credential comes back as any of the
+/// refusals that may pass, so none of them ends the wait.
+pub fn installed<E>(
+    port: &mut dyn Credentials,
+    wait: Wait,
+    clock: &mut impl Clock,
+    begun: impl FnOnce(),
+    mut sign: impl FnMut() -> Result<(), E>,
+) -> Result<Installed, E> {
+    let mut begun = Some(begun);
+    let mut since = None;
+    loop {
+        let passing = match port.app() {
+            Ok(facts) if !facts.on.is_empty() => return Ok(Installed::On(facts.on)),
+            // The site may not know an app it made a moment ago.
+            Ok(_) | Err(Outcome::NotFound) => None,
+            // An outage may answer with a page of its own, which does not read.
+            Err(
+                o @ (Outcome::Forbidden
+                | Outcome::Spent { .. }
+                | Outcome::Unavailable { .. }
+                | Outcome::Unread(_)),
+            ) => Some(o),
+            Err(o) => return Ok(Installed::Refused(o)),
+        };
+        let now = clock.now();
+        if let Some(begun) = begun.take() {
+            begun();
+        }
+        let since = *since.get_or_insert(now);
+        if now.saturating_sub(since) >= wait.within.as_secs() {
+            return Ok(Installed::NotYet(passing));
+        }
+        clock.sleep(wait.every);
+        sign()?;
+    }
+}
+
 /// The vetted entry of the release: what the rows, the pages a person is
 /// sent to and the credential calls read of it.
 pub fn vetted_entry() -> Result<port_site::entry::Adapter, String> {

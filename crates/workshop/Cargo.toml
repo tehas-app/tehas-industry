@@ -15,10 +15,6 @@ name = "industry-workshop"
 path = "src/main.rs"
 
 [[test]]
-name = "page_readers"
-path = "tests/page_readers.rs"
-
-[[test]]
 name = "it"
 path = "tests/it/main.rs"
 
@@ -76,8 +72,8 @@ site = { path = "../site" }
 ticket-text = { path = "../ticket-text" }
 
 [dev-dependencies]
-# The route snapshots decode a gzip answer to its plain bytes.
-flate2.workspace = true
+# What a start that ends at once opened of its folders (tests/it/serve.rs).
+nix = { workspace = true, features = ["inotify"] }
 gate-client = { path = "../gate-client" }
 # The Interface's program, started beside a real App, and the seam its test
 # sign-in stands in for (tests/it/inside.rs). Its client of the socket reads
@@ -95,7 +91,7 @@ rusqlite.workspace = true
 # The agent's law runs the skill's scripts with the settings file that
 # industry workshop create writes for the agent, its one writer.
 service-containers = { path = "../service-containers" }
-testing = { path = "../testing", features = ["fakes", "schema"] }
+testing = { path = "../testing", features = ["read", "schema"] }
 # A paused clock for the listener's times.
 tokio = { workspace = true, features = ["test-util"] }
 # The gated-route test reads the surface's own route table, the one owner

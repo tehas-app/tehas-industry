@@ -274,8 +274,7 @@ came which it did not know as the proxy's. The line gives the program's words,
 and a few of the names that were asked for. Such a request came without Caddy, or
 while Caddy and the program did not have one word, as during `workshop create`:
 the program cannot tell the two apart. `doctor` says so when it could not read
-the program's log. Until the program has the people's address nothing writes
-this down, and `doctor` does not say it.
+the program's log.
 
 ### Obeya and the annexes at Caddy's door
 
@@ -362,7 +361,8 @@ repository: do not publish it unless all of that is for everybody.
 
 ## Units
 
-System units, run as `industry` with the `incus-admin` group. Their sources
+System units, run as `industry` with the `incus-admin` group, but for the two
+of the factories' reads, whose rows say who runs them. Their sources
 are `deploy/system/`; the program carries them, and `init` and `upgrade`
 write them.
 
@@ -370,11 +370,13 @@ write them.
 | --- | --- |
 | `industry-gateway.service` | The model gateway, from the settings' `[gateway]` |
 | `industry-loop.service` | The loop: every factory's limit, every 30 seconds |
-| `industry-pull.timer` | `git pull --ff-only` in the settings checkout, every five minutes, then `industry init --units-only` |
+| `industry-pull.timer` | `industry settings pull` every five minutes: fetches the merged commit of the settings, checks it on a copy as `industry settings check` does, and fast-forwards the checkout to it only when it passes, then `industry init --units-only`. A commit the check refuses stays out and the last good one stays live: the run fails with 78, and `journalctl -u industry-pull` lists every problem once per refused commit, then one line on each later run. `sudo industry status` on the host lists every problem too. The loop shows the part `settings pull` failing until a commit that passes is merged; a factory's page and chat, and the workshop, say only that it fails |
 | `industry-disk.timer` | `industry disk guard --once`, every minute: reads the disk that holds the Incus pool and what each running cycle writes (`tehas disk --cycles --json` as the factory's user when its `tehas api` names a factory industry manages; industry makes no Docker call inside a factory), and writes the finding to `/var/lib/industry/state/disk/disk.json`. When the prune step is on, at most once an hour, it runs each factory's own cleaner, `tehasbot clean`, as the factory's user when industry manages it: the factory prunes its build cache and keeps its two newest sandbox images by its own rules. While its hold step is on, the disk cannot be read, or the finding is more than five minutes old (the guard may have stopped), the loop reads the finding and gives every factory a limit of 0, whose reason says which of the three it is: running cycles go on and no new one starts, until the guard reads the disk back under the hold's undo line and reports again. On a low disk the factory's own stop acts: tehas ends the cycle whose scratch is the largest at the cap `disk` (`TEHAS_CYCLE_STOP_FREE`, `TEHAS_SCRATCH_MAX`) and starts none under `TEHAS_CYCLE_MIN_FREE`. Each turn the guard reads what ended since the last one (`tehas history --json --after <cursor>`), and a factory that stopped a cycle at the cap `disk` runs its cleaner on that turn, whatever the prune step says; a run that fails is tried again an hour later. The guard freezes nothing (#828) |
 | `industry-millwright.timer` | One run of millwright, every hour, when the settings have `[millwright]` |
 | `industry-archive@<project>.timer` | `industry factory archive <project>`, once a day at a random time in the first four hours after midnight. A template: every host has it and `init` enables no instance. See "Archiving a factory's history" |
 | `industry-om.timer` | `industry om intake` every five minutes: files tehas-om's field reports for each factory with `[om]`. Every host has it and `init` does not enable it. See "Field reports from tehas-om" |
+| `industry-read-forward.service` | The way from the workshop's container to the factories' read ports over HTTPS: it listens on the bridge at port 8483, for that container alone, and passes each connection on, unopened, to the factory that its TLS hello names. Its list is `/var/lib/industry-read/factories`. `industry workshop create` writes it, and it starts with the first `industry read on`. It has a user of its own and no rights |
+| `industry-read-pass.timer` | `industry read pass` every hour, as root: compares each factory that is read over HTTPS with its record, renews its certificate and its readers' keys when they are due, and writes that list. Every host has it, and it starts with the first `industry read on`. A pass ends with 1 where a person has to act, and `industry doctor` says all that it found, with the next step |
 
 `sudo industry init --units-only` writes the units from this program and
 the current settings, and has systemd read them when one changed, or when a run
@@ -2239,12 +2241,13 @@ as https://linuxcontainers.org/incus/docs/main/installing/ says for it.
 
 ## Upgrading industry
 
-A host that runs 2.0 or 2.1 goes to v2.2.3 first, and from there to this release.
-Follow "From an older release" on the page of
+A host that runs 2.0 or 2.1 goes to v2.2.3 first. From 2.2 a host with a workshop
+goes to the newest 2.3, and from there to this release: on 2.2 the upgrade to this
+release stops before it changes anything and names the command. For the step to v2.2.3
+follow "From an older release" on the page of
 [v2.2.3](https://github.com/tehas-app/tehas-industry/releases/tag/v2.2.3) from its
 first step, and do not run `industry upgrade` before it: without a version that
-command takes the newest stable release, which can be a later one than v2.2.3. This
-release is tried on a real host from v2.2.3 only.
+command takes the newest stable release, which can be a later one than v2.2.3.
 
 An upgrade starts from 1.0.x: `docs/upgrade-2.0.md` is the guide from 1.0.x
 to 2.0, with the order to run it in. A host on an older release moves to the
@@ -2689,17 +2692,18 @@ goes to no factory. It stays where it is, and no session reads it.
 ### The workshop on the way back to 2.2
 
 On every way back to 2.2 or an older release, `industry upgrade` stops the
-workshop and takes out of its container what 2.3 made for each factory's
+workshop and takes out of its container what 2.3 or later made for each factory's
 sessions, before the first program of that release is in place. People are
 refused from then until that release's own `workshop create` ends, the last step
 of the upgrade: half a minute to some minutes. The chat's sessions end. Run no
 `workshop create` meanwhile. The upgrade's own check says nothing of who answers
 people in that time.
 
-Where the older release fails its check, 2.3 is put back and its `workshop
-create` starts the workshop again; where that fails too, the error says so, and
-`sudo industry workshop create` starts it. Where the container cannot be asked,
-or where 2.3 cannot read the settings while the container is there, also in the
+Where the older release fails its check, the release that the host came from is put
+back and its `workshop create` starts the workshop again; where that fails too, the
+error says so, and `sudo industry workshop create` starts it. Where the container
+cannot be asked, or where the release that the host runs cannot read the settings
+while the container is there, also in the
 Incus project that `[backend] project` names, the upgrade changes nothing on the
 host: correct what it names and run it again. Where the container cannot be
 asked at the end, the older release is in place, the workshop is stopped, and
@@ -2712,7 +2716,7 @@ work in a unit of its own: first `sudo systemctl stop
 industry-upgrade-workshop.service`. Then run the same command again, which `sudo
 industry doctor` names. `sudo industry workshop create` alone starts the workshop too,
 but leaves the mark of the cut upgrade: an upgrade forward whose check fails
-later then puts back the 2.3 from before the way back. The doctor of 2.2.2 and
+later then puts back the release from before the way back. The doctor of 2.2.2 and
 older names no cut upgrade: there `sudo industry workshop create` starts the
 workshop, and the same upgrade command with `--force` finishes the upgrade. The
 upgrade says which of the two holds when it stops the workshop. Where the host
@@ -2731,26 +2735,26 @@ sudo incus exec workshop -- sh -c 'set -eu; cd -- "$1"; any=; for f in industry-
 ### Where the Interface's program answers people
 
 The Interface's program answers people at `[workshop] listen`, in the workshop's
-container. The first `workshop create` of this release hands it that address, or
-the next one when that was cut before the workshop had its sockets. Until then
-`industry init` and `annex apply` write Caddy's names of before, also where a
-run that was cut had changed them. Caddy may start twice in that run: early,
-with the names it has and the word it shares with the workshop, and right before
-the workshop stops, with the names that go with the program. From this last
-start until the workshop has stopped, everyone shares the sign-ins of one
-address, and where the answer `names` and `[workshop] url` have different
-suffixes the pages under `names` read 404. The annexes and the senders get no
-answer from that start until the workshop runs again. A run that ends in between
-leaves it so, and `sudo industry doctor` says it. The next run gives Caddy the
-names of before first, so that they are heard again where the workshop still
-runs, until it comes to the same place.
+container. systemd holds that address and hands the workshop its sockets.
+`industry workshop create` writes the units for it. A workshop that is not
+handed its sockets answers nobody: it ends with 78, systemd starts it again
+every 30 seconds, and its log says `systemd handed no socket: this workshop
+answers nobody. On industry's host run: sudo industry workshop create`. That
+command puts it right, and `sudo industry doctor` names it too. Chats, the queue
+and the store are not touched meanwhile.
+
+A `workshop create` that finds a workshop without its sockets, one of an older
+release or one that a run left on the way, stops it before anything else and says
+that nobody is answered until the command has gone through. When it ends before
+that, run it again.
 
 On the way back to an older release, `industry upgrade` also takes the program
 out of the container and lets go of the people's address, as an older release
 does not know how to take over an address that is held ("The workshop on the way
-back to 2.2" says how long people are refused). A `workshop create` that gives
-the address back to the workshop lets people's requests wait while it runs, and
-those that still wait at its end are refused: load the page again.
+back to 2.2" says how long people are refused). From then on nobody is answered
+until the older release's `workshop create` has put that release's workshop in
+place, and a boot does not change that: when that run ends early, run `sudo
+industry workshop create`.
 
 ### Skills from other repositories
 
@@ -3275,12 +3279,27 @@ Look at the checkout as its owner, with `sudo -u industry git -C
 /var/lib/industry/settings log -1`. As root, git refuses it for dubious
 ownership. Do not add a `safe.directory` exception.
 
-When it says `Your local changes to the following files would be overwritten
-by merge`, read the line of `industry` below it. An upgrade writes a factory's
-new tag into the checkout, and leaves it there for you to merge from a clone of
-your own. Once the merged file is the same as the one on the host, the pull
-passes over it and says `the settings checkout is brought forward`: there is
-nothing to do.
+When it says `the settings at <commit> are refused, so the checkout stays at
+<commit>`, the check does not take what was merged. The lines below it name
+every problem, and so does `sudo industry status --state
+/var/lib/industry/state/loop`; a later run says only that the commit is still
+refused. The host goes on with the last settings that passed. Put
+it right in the settings repository and merge: the next pull checks the new commit
+as a whole.
+
+A plugin's line there can say that its version was never confirmed to this host:
+its repository did not answer. The commit waits, with all else it brings, until
+the repository answers; each pull asks again. To ask at once, check that commit
+in a clone of the settings repository on the host:
+
+```
+sudo industry settings check --repo <the settings' folder in the clone>
+```
+
+An upgrade writes a factory's new tag into the checkout, and leaves it there for
+you to merge from a clone of your own. Once the merged file is the same as the one
+on the host, the pull passes over it and says `the settings checkout is at
+<commit>, checked, and brought forward`: there is nothing to do.
 
 When it says `the settings checkout is left as it is` and names a file, that
 file holds a change that is not the one that was merged: another tag, or a line
@@ -3301,6 +3320,50 @@ sudo systemctl start industry-pull.service
 
 Do not take back a tag that is not merged yet: an upgrade that runs again reads
 it.
+
+When it says that a file has a conflict that is not settled, a `git stash pop`
+or another git command there stopped at it. Put the file right and `git add` it.
+The pull touches nothing until then.
+
+When it says that the repository does not have the branch any more, the branch
+was renamed or deleted, and nothing that is merged arrives. Bring it back, or
+follow the one in its place:
+
+```
+sudo -u industry git -C /var/lib/industry/settings fetch origin
+sudo -u industry git -C /var/lib/industry/settings branch --set-upstream-to=origin/<branch>
+```
+
+When it says that the checkout holds a commit that the repository does not, one
+was made on the host, or the repository's history was written anew. Merge the
+host's commit in the repository. When nothing of it is wanted, take the checkout
+back to the last commit that both have; the next pull checks what is merged and
+goes on from there:
+
+```
+sudo -u industry sh -c 'cd /var/lib/industry/settings && git reset --keep $(git merge-base HEAD @{upstream})'
+```
+
+When it says `another git is at work in it` at each run and names the file
+`index.lock`, or names another file that ends in `.lock`, a git command there was
+killed and left it. Remove the file once no git runs there. A pull that was killed
+itself needs no hand: the next one brings it to its end. After a way back to a
+release that has no `industry settings pull`, remove the `index.lock` that such a
+pull left. A pull that is killed again and again within a few seconds starts ten
+times, and then waits for the timer.
+
+When it says that a file or folder `cannot be moved away`, the commit takes it
+away or puts something else in its place, and the user `industry` may not write
+it or the folder it is in, as when root made that folder. Nothing that is merged
+arrives until it may. `<folder>` is the folder that the named one is in, or the
+named one itself where it stands at the top of the checkout:
+
+```
+sudo chown -R industry: /var/lib/industry/settings/<folder>
+sudo -u industry chmod -R u+rwX /var/lib/industry/settings/<folder>
+```
+
+The pull runs none of the hooks that git runs for a merge, such as `post-merge`.
 
 `industry doctor` checks everything again and changes nothing.
 

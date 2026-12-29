@@ -1,0 +1,5 @@
+{
+  "type": "urn:tehas:factory:no-key",
+  "title": "This needs a key of the read interface.",
+  "status": 401
+}

@@ -1,5 +1,5 @@
 //! `cargo xtask surface` writes the surface list of the line this tree is
-//! on: `api/surface-2.3.txt` here, every public name of industry 2.3, one
+//! on: `api/surface-2.4.txt` here, every public name of industry 2.4, one
 //! per line with its kind first, sorted. The line is the `major.minor` of
 //! the version in `crates/industry/Cargo.toml`, and [`file`] names each
 //! line's list; a tree on a line the tool has no list for stops. Once a
@@ -54,6 +54,9 @@ pub const FILE_2_2: &str = "api/surface-2.2.txt";
 
 /// The surface list of the 2.3 line.
 pub const FILE_2_3: &str = "api/surface-2.3.txt";
+
+/// The surface list of the 2.4 line.
+pub const FILE_2_4: &str = "api/surface-2.4.txt";
 
 /// The names that stand without effect until 3.0, from the repository's
 /// root: one name a line, a tab, then what it did, since when it does
@@ -133,6 +136,7 @@ pub fn file(minor: &str) -> Option<&'static str> {
         "2.1" => Some(FILE_2_1),
         "2.2" => Some(FILE_2_2),
         "2.3" => Some(FILE_2_3),
+        "2.4" => Some(FILE_2_4),
         _ => None,
     }
 }
@@ -177,20 +181,36 @@ pub enum Why {
 /// Names the code has that the surface leaves out. A `*` matches any text.
 /// Each entry must match a name the generator found, so the list cannot
 /// keep an entry for a name that is gone.
-pub const NOT_PUBLIC: [(&str, Why); 84] = [
-    // What industry-pull.service runs when git stopped its pull: the unit is
-    // written by the same release, and nobody else calls it.
+pub const NOT_PUBLIC: [(&str, Why); 96] = [
+    // What industry-pull.service runs: its checked pull, and the end of a
+    // pull git stopped. The unit is written by the same release, and nobody
+    // else calls them.
     ("command industry settings finish-pull", Why::Internal),
     (
         "flag industry settings finish-pull --checkout",
         Why::Internal,
     ),
+    ("command industry settings pull", Why::Internal),
+    ("flag industry settings pull --checkout", Why::Internal),
+    ("flag industry settings pull --repo", Why::Internal),
+    ("flag industry settings pull --state", Why::Internal),
     // What an upgrade asks of the release it puts in place.
     ("command industry workshop lock", Why::Internal),
     // What an upgrade to a release that does not know the factories' read
-    // interface runs first, of the release in place.
-    ("command industry read", Why::Internal),
+    // interface runs first, of the release in place, and what the unit
+    // industry-read-pass.service runs.
     ("command industry read leave", Why::Internal),
+    ("command industry read pass", Why::Internal),
+    // The factories' reads over HTTPS (#3400): no factory's release has them
+    // yet. Public with the first list of 2.4, and then these entries go.
+    ("command industry read", Why::Building),
+    ("command industry read on", Why::Building),
+    ("command industry read first", Why::Building),
+    ("command industry read learn", Why::Building),
+    ("command industry read keys", Why::Building),
+    ("command industry read confirm", Why::Building),
+    ("flag industry read on --yes", Why::Building),
+    ("flag industry read learn --yes", Why::Building),
     // Field reports from tehas-om (spec 2026-11-21-om-intake.md): deployed
     // nowhere yet.
     ("command industry om", Why::Building),
@@ -925,7 +945,7 @@ mod tests {
     }
 
     /// A name taken out of the Interface's list is gone from the surface, and
-    /// so is all of the list but the headers that the annex module has too.
+    /// so is all of the list but the headers that industry's own code has too.
     #[test]
     fn a_name_the_interface_does_not_list_is_missed() {
         use ::settings::view::annex::{FRAMED_HEADER, RELAY_HEADER};
@@ -946,7 +966,13 @@ mod tests {
         let rest = theirs.iter().map(String::as_str);
         let rest: Vec<&str> = rest.filter(|n| *n != health).collect();
         assert_eq!(gone(&rest), [health.to_owned()].into());
-        let ours = [FRAMED_HEADER, RELAY_HEADER].map(|h| format!("header {h}"));
+        // The workshop's old web server has some of them too, until it leaves
+        // industry (tehas-app/tehas-interface#186).
+        let old = Code::load(&root, &[WEB]).unwrap();
+        let old = literals(old.file(WEB).unwrap());
+        let ours = [FRAMED_HEADER, RELAY_HEADER].map(str::to_owned);
+        let ours = ours.into_iter().chain(old).map(|h| format!("header {h}"));
+        let ours: BTreeSet<String> = ours.collect();
         let want = rest.iter().map(|n| (*n).to_owned());
         assert_eq!(
             gone(&[health]),

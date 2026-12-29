@@ -81,10 +81,18 @@ pub fn verb(given: &[String]) -> u8 {
     };
     let me = Me::this_account();
     let mut warned = Vec::new();
-    let found = findings(settings::this_environment(), &me, bash, |vars| {
+    let mut loaded = None;
+    let mut found = findings(settings::this_environment(), &me, bash, |vars| {
         settings::load_keeping_warnings(vars, uid, bash, &mut warned)
-            .map_err(|line| format!("tehas: {line}"))
+            .map_err(|line| format!("tehas: {line}"))?;
+        loaded = Some(vars.clone());
+        Ok(())
     });
+    // Last, and not in `findings`: it may ask upstream.
+    if found.is_empty() {
+        found.extend(loaded.as_ref().and_then(crate::rukas::too_old));
+    }
+    warned.extend(loaded.as_ref().and_then(merge_not_allowed));
     for line in &warned {
         say(&format!("{WARNING}{line}"));
     }
@@ -199,6 +207,26 @@ fn model_findings(dir: &Folder, vars: &Vars) -> Vec<String> {
         }
     }
     found
+}
+
+/// The warning where the product asks that its cycles merge and the instance
+/// says nothing of it: until 2.4 the product's word was enough. A line that
+/// turns the setting off is an answer, and draws none.
+fn merge_not_allowed(vars: &Vars) -> Option<String> {
+    const NAME: &str = "TEHAS_CYCLE_MERGE";
+    let file = format!("{}/.pi/work.json", vars.text("TEHAS_WORK_REPO"));
+    let asks: Value = serde_json::from_slice(&fs::read(&file).ok()?).ok()?;
+    let instance = settings::instance_dir(vars).file(kept::INSTANCE_ENV);
+    let set = fs::read_to_string(&instance)
+        .ok()
+        .and_then(|text| super::carry::setting_line(&text, NAME));
+    let silent = set.is_none() && vars.text(NAME) != "1";
+    (silent && asks["autoMerge"] == Value::Bool(true)).then(|| {
+        format!(
+            "{file} says \"autoMerge\": true, and this factory's cycles do not merge without {NAME}=1 in {}: their pull requests wait for a person",
+            instance.display()
+        )
+    })
 }
 
 /// Whether the provider's models hold one with this id.
@@ -512,10 +540,10 @@ mod tests {
     fn a_pi_rukas_this_release_cannot_build_on_is_the_one_finding() {
         for (follow, stops) in [
             ("release", true),
+            ("release:4", true),
             ("release:1", true),
-            ("release:2", true),
-            ("release:0.16", true),
-            ("release:1.0", false),
+            ("release:1.0", true),
+            ("release:2", false),
             ("branch:main", false),
         ] {
             let (_d, vars) = instance(&[("models.json", MODELS)]);
@@ -581,6 +609,35 @@ mod tests {
             said[0].starts_with("tehas: models.json: provider p has an apiKey"),
             "{said:?}"
         );
+    }
+
+    /// An instance updated from 2.3, whose product merged by its own word.
+    #[test]
+    fn a_product_that_merged_by_its_word_alone_is_warned_of_until_the_instance_says() {
+        const ASKS: &str = r#"{"version": 1, "autoMerge": true}"#;
+        for (env, work, warns) in [
+            ("", Some(ASKS), true),
+            ("# TEHAS_CYCLE_MERGE=1\n", Some(ASKS), true),
+            ("TEHAS_CYCLE_MERGE=on\n", Some(ASKS), false),
+            ("export TEHAS_CYCLE_MERGE=off\n", Some(ASKS), false),
+            ("", Some(r#"{"version": 1, "autoMerge": "true"}"#), false),
+            ("", Some("not json"), false),
+            ("", None, false),
+        ] {
+            let (d, mut vars) = instance(&[("instance.env", env)]);
+            let product = d.0.join("product");
+            fs::create_dir_all(product.join(".pi")).unwrap();
+            if let Some(text) = work {
+                fs::write(product.join(".pi/work.json"), text).unwrap();
+            }
+            vars.set("TEHAS_WORK_REPO", product.to_str().unwrap().to_string());
+            vars.set("TEHAS_CYCLE_MERGE", "0".to_string());
+            let said = merge_not_allowed(&vars);
+            assert_eq!(said.is_some(), warns, "{env:?} {work:?}: {said:?}");
+            if let Some(line) = said {
+                assert!(line.contains("TEHAS_CYCLE_MERGE=1 in "), "{line}");
+            }
+        }
     }
 
     #[test]

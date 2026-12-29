@@ -1,0 +1,64 @@
+{
+  "api": 1,
+  "time": "2026-10-17T13:59:40Z",
+  "age": 40,
+  "stale": false,
+  "state": "warn",
+  "reasons": [
+    "Which cycles run could not be read, so one may be running: live/running.json is missing or broken, or the state store was busy. The next run looks again."
+  ],
+  "paused": {
+    "local": false,
+    "label": false
+  },
+  "limit": {
+    "state": "none"
+  },
+  "order": {
+    "state": "none"
+  },
+  "running": [
+    {
+      "issue": 12,
+      "cycle": "12-3",
+      "since": "2026-10-17T11:20:00Z",
+      "how": "approved",
+      "by": "alice",
+      "status": "running",
+      "statusText": "Reviewing the change.",
+      "console": "console-12.txt",
+      "updatedAt": "2026-10-17T13:58:00Z",
+      "attempt": 3,
+      "progress": {
+        "step": "review"
+      }
+    }
+  ],
+  "runningKnown": false,
+  "planning": [],
+  "demand": null,
+  "hold": null,
+  "held": [],
+  "room": null,
+  "capacity": null,
+  "versions": {
+    "platform": {
+      "release": null,
+      "commit": null,
+      "latest": null,
+      "behind": null
+    },
+    "harness": {
+      "name": null,
+      "version": null,
+      "commit": null,
+      "image": null,
+      "latest": null,
+      "behind": null
+    },
+    "manager": {
+      "name": null,
+      "version": null
+    }
+  }
+}

@@ -10,6 +10,9 @@ use crate::ticket::{AWAITING_MERGE, NEEDS_PERSON, REFRESHING, RUNNING};
 /// The prefixes titles carried before the labels; they come off and are
 /// never written.
 const OLD_PREFIXES: [&str; 3] = ["WIP: ", "HALT: ", "STUCK: "];
+/// What a lean cycle's branch is called before its issue's number, the driver's own name for it.
+const LEAN_BRANCH: &str = "lean/issue-";
+/// The same of the cycles before tehas 2.4.
 const CYCLE_BRANCH: &str = "feature/issue-";
 
 /// The labels a pull request's state is said with. Only these are added or
@@ -93,11 +96,13 @@ pub fn bare(title: &str) -> &str {
     bare
 }
 
-/// The issue a cycle's branch names: `feature/issue-<n>` or
-/// `feature/issue-<n>-<words>`.
+/// The issue a cycle's branch names: `lean/issue-<n>`, which takes no words, or
+/// `feature/issue-<n>` and `feature/issue-<n>-<words>`, the names before tehas 2.4.
 pub fn issue_of(head: &str) -> Option<u64> {
-    let rest = head.strip_prefix(CYCLE_BRANCH)?;
-    let digits = rest.split('-').next()?;
+    let digits = match head.strip_prefix(LEAN_BRANCH) {
+        Some(rest) => rest,
+        None => head.strip_prefix(CYCLE_BRANCH)?.split('-').next()?,
+    };
     if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }

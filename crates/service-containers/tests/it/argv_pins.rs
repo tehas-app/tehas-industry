@@ -279,9 +279,20 @@ fn with_workshop<T>(f: impl FnOnce(&WorkshopMachine<'_>) -> T) -> T {
                 mode: "0644",
                 text: "[Service]\n".to_owned(),
             },
+            Put {
+                path: "/etc/systemd/system/industry-interface.socket".to_owned(),
+                owner: "root".to_owned(),
+                mode: "0644",
+                text: "[Socket]\n".to_owned(),
+            },
+            Put {
+                path: "/etc/systemd/system/industry-workshop.service.d/interface.conf".to_owned(),
+                owner: "root".to_owned(),
+                mode: "0644",
+                text: "[Service]\nSockets=\n".to_owned(),
+            },
         ],
-        program: None,
-        lets_go: false,
+        listen: "0.0.0.0:8490".parse().unwrap(),
         url: Some("http://industry.lan"),
         start_settings: Vec::new(),
         mills: &mills,
@@ -657,6 +668,17 @@ exec workshop: install -d -m 0755 -o root -g root /etc/systemd/system/industry-a
 exec workshop: test -d /etc/industry-mills/96de3724 [ask, within 25s]
 say make /etc/industry-mills/96de3724
 exec workshop: install -d -m 0700 -o root -g root /etc/industry-mills/96de3724 [stream, within 1800s, limit 1710s]
+exec workshop: id -u interface [ask, within 25s]
+say make the user of the Interface's program
+exec workshop: useradd --system --user-group --no-create-home --shell /usr/sbin/nologin interface [stream, within 1800s, limit 1710s]
+say check that the program's user is nobody else's
+exec workshop: sh -c set -eu; no() { echo "$*" >&2; exit 1; }; u=$(id -u "$1"); a=$(id -u "$2"); w=$(id -u "$3"); [ "$u" != 0 ] || no "the user $1 is root"; [ "$u" != "$a" ] || no "the users $1 and $2 have one uid"; [ "$u" != "$w" ] || no "the users $1 and $3 have one uid"; [ "$a" != "$w" ] || no "the users $2 and $3 have one uid"; same=$(getent passwd | awk -F: -v id="$u" -v u="$1" '$3 == id && $1 != u { print $1 }'); [ -z "$same" ] || no "the uid of the user $1 is also the uid of $same"; shell=$(getent passwd "$1" | cut -d: -f7); case "$shell" in */nologin|*/false) ;; *) no "the user $1 has a shell: $shell";; esac; groups=$(id -Gn "$1"); [ "$groups" = "$1" ] || no "the user $1 is in the groups $groups, not in its own alone"; others=$(getent group "$1" | cut -d: -f4); [ -z "$others" ] || no "the group $1 has other members: $others"; g=$(id -g "$1"); also=$(getent passwd | awk -F: -v g="$g" -v u="$1" '$4 == g && $1 != u { print $1 }'); [ -z "$also" ] || no "the group $1 is also the group of $also" apart interface workshop-agent millwright [stream, within 1800s, limit 1710s]
+exec workshop: test -d /etc/systemd/system/industry-interface.service.d [ask, within 25s]
+say make /etc/systemd/system/industry-interface.service.d
+exec workshop: install -d -m 0755 -o root -g root /etc/systemd/system/industry-interface.service.d [stream, within 1800s, limit 1710s]
+exec workshop: sh -c [ "$(cat -- "$1")" = "$3" ] && [ "$(cat -- "$2")" = 1024 ] limit-stands /etc/sysctl.d/zz-industry-annex.conf /proc/sys/net/ipv4/ip_unprivileged_port_start net.ipv4.ip_unprivileged_port_start = 1024 [ask, within 25s]
+say keep the ports below 1024 root's
+exec workshop: sh -c set -eu; umask 022; mkdir -p -- "$(dirname -- "$1")"; printf '%s\n' "$3" >"$1.new"; mv -fT -- "$1.new" "$1"; "$4" "$1" || :; is=$(cat -- "$2") || is=; if [ "$is" = 1024 ]; then exit 0; fi; echo "$2 is ${is:-not there}, not 1024: the port of the annexes and the senders does not open. Another file of /etc/sysctl.d may set it" >&2; exit 1 set-limit /etc/sysctl.d/zz-industry-annex.conf /proc/sys/net/ipv4/ip_unprivileged_port_start net.ipv4.ip_unprivileged_port_start = 1024 /usr/lib/systemd/systemd-sysctl [stream, within 1800s, limit 1710s]
 exec workshop: test -d /etc/systemd/system/industry-workshop.service.d [ask, within 25s]
 say make /etc/systemd/system/industry-workshop.service.d
 exec workshop: install -d -m 0755 -o root -g root /etc/systemd/system/industry-workshop.service.d [stream, within 1800s, limit 1710s]
@@ -713,7 +735,43 @@ say move pi-rukas to the commit the factory follows
 exec workshop as millwright in /home/millwright with HOME=/home/millwright with USER=millwright: git -C /home/millwright/pi-rukas checkout -q --detach 1111111111111111111111111111111111111111 [stream, within 1800s, limit 1710s]
 exec workshop as millwright in /home/millwright with HOME=/home/millwright with USER=millwright: sh -c test "$(cat /home/millwright/pi-rukas/.industry-installed)" = "$(git -C /home/millwright/pi-rukas rev-parse HEAD)" [ask, within 25s]
 say install pi-rukas
-exec workshop as millwright in /home/millwright/pi-rukas with HOME=/home/millwright with USER=millwright: sh -c ./install.sh && git rev-parse HEAD > /home/millwright/pi-rukas/.industry-installed [stream, within 1800s, limit 1710s]
+exec workshop as millwright in /home/millwright/pi-rukas with HOME=/home/millwright with USER=millwright: bash -c # shellcheck shell=bash
+# Builds pi-rukas in its clone, the folder this runs in, and links it into the user's
+# Pi. pi-rukas has no installer of its own from 3.0 on. These are the steps of
+# install_rukas in the vendored bootstrap.sh, which a factory's host takes; no sandbox
+# image, since no Docker runs in the workshop's container.
+set -euo pipefail
+dir=$PWD agent=$HOME/.pi/agent
+loads=$agent/extensions/pi-rukas
+if [ -e "$loads" ] && [ ! -L "$loads" ]; then
+  echo "$loads is no link, and Pi has to load pi-rukas from there: move it away, then run sudo industry workshop create again" >&2
+  exit 1
+fi
+# From here to the last line Pi finds no pi-rukas, so it never loads a half of one.
+rm -f -- "$loads" .industry-installed
+rm -rf -- dist/prompts
+PI_ENSEMBLE_BASE=$dir PROMPTS_DIR=$dir/dist/prompts bash build.sh standard
+for role in developer explore code-review-specialist; do
+  [ -s "dist/prompts/standard/$role.md" ] || { echo "build.sh did not write dist/prompts/standard/$role.md" >&2; exit 1; }
+done
+(cd extension && bun install --frozen-lockfile && bun run build:aot)
+[ -f extension/aot/.built ] || { echo "pi-rukas's extension was not built" >&2; exit 1; }
+mkdir -p "$agent/extensions" "$agent/skills"
+# A link for each skill of this commit, and none to a skill it no longer has. A folder
+# that is no link is industry's own skill or a person's, and stays.
+find "$agent/skills" -maxdepth 1 -xtype l -lname "$dir/skill/*" -delete
+for skill in "$dir"/skill/*/; do
+  skill=${skill%/}
+  link=$agent/skills/${skill##*/}
+  if [ -d "$link" ] && [ ! -L "$link" ]; then
+    echo "$link is a folder, so pi-rukas's skill of that name is not linked"
+    continue
+  fi
+  ln -sfnT -- "$skill" "$link"
+done
+ln -sfnT -- "$dir/extension/aot" "$loads"
+git rev-parse HEAD > .industry-installed
+ [stream, within 1800s, limit 1710s]
 exec workshop: test -s /var/lib/industry-workshop/secrets/INDUSTRY_WORKSHOP_GATE_KEY [ask, within 25s]
 say make the gate's key pair
 exec workshop as millwright in /home/millwright with HOME=/home/millwright with USER=millwright: ssh-keygen -q -t ed25519 -N  -C industry-workshop-gate -f /var/lib/industry-workshop/secrets/INDUSTRY_WORKSHOP_GATE_KEY [stream, within 1800s, limit 1710s]
@@ -773,6 +831,9 @@ say put industry-mcp in place
 say push industry-millwright
 install /opt/industry/bin/industry-millwright as workshop:/usr/local/bin/industry-millwright
 say put industry-millwright in place
+say push industry-interface
+install /opt/industry/bin/industry-interface as workshop:/usr/local/bin/industry-interface
+say put industry-interface in place
 say clear the skill old-skill of before
 exec workshop: sh -c case "$2" in ""|.|..|*/*) echo "$2 is no name in $1" >&2; exit 1;; esac; cd -- "$1" && [ "$(pwd -P)" = "$1" ] && exec rm -rf -- "./$2"; echo "$1 is not that folder itself, so $2 stays" >&2; exit 1 clear /home/millwright/.pi/agent/skills old-skill [stream, within 1800s, limit 1710s]
 say clear the skill millwright-remanufacture of an earlier release
@@ -869,6 +930,18 @@ say start the workshop at boot
 exec workshop: systemctl enable industry-workshop.service [stream, within 1800s, limit 1710s]
 say stop the workshop to hand it its sockets
 exec workshop: systemctl stop industry-workshop.service [stream, within 1800s, limit 1710s]
+say let go of an address people are no longer answered at
+exec workshop: sh -c set -eu; cd -- "$1"; s=industry-interface.socket; if [ ! -e "$s" ] || grep -qxF -- "ListenStream=$2" "$s"; then exit 0; fi; systemctl stop "$s"; systemctl stop industry-interface.service let-go /etc/systemd/system 0.0.0.0:8490 [stream, within 1800s, limit 1710s]
+say write /etc/systemd/system/industry-interface.socket
+put workshop:/etc/systemd/system/industry-interface.socket root:root 0644 <<< "[Socket]\n"
+say write /etc/systemd/system/industry-workshop.service.d/interface.conf
+put workshop:/etc/systemd/system/industry-workshop.service.d/interface.conf root:root 0644 <<< "[Service]\nSockets=\n"
+say systemd: read who has the people's address
+exec workshop: systemctl daemon-reload [stream, within 1800s, limit 1710s]
+say hold the people's address
+exec workshop: systemctl start industry-interface.socket [stream, within 1800s, limit 1710s]
+say have a unit that runs already run this release's program
+exec workshop: systemctl try-restart industry-interface.service [stream, within 1800s, limit 1710s]
 say start the workshop with what was written
 exec workshop: systemctl restart industry-workshop.service [stream, within 1800s, limit 1710s]
 say take away what 1.x's patrol left in the container
@@ -877,6 +950,8 @@ say take away the token of 1.x's patrol
 exec workshop as millwright in /home/millwright with HOME=/home/millwright with USER=millwright: rm -rf -- /var/lib/industry-workshop/patrol-gh [stream, within 1800s, limit 1710s]
 say take away the gh logins of 2.1's agent and of its settings pull
 exec workshop as millwright in /home/millwright with HOME=/home/millwright with USER=millwright: rm -rf -- /var/lib/industry-workshop/gh /var/lib/industry-workshop/pull-gh [stream, within 1800s, limit 1710s]
+say wait for the Interface's program to answer (its log: journalctl -u industry-interface, in the container)
+exec workshop: sh -c if curl -q -s -f -o /dev/null --max-time 5 --retry 45 --retry-delay 2 --retry-max-time 90 --retry-all-errors "$1" 2>/dev/null; then exit 0; fi; is=$(systemctl show -p ActiveState -p SubState -p ExecMainStatus industry-interface.service | paste -sd' ' -); echo "the Interface's program does not answer. systemd: $is" >&2; exit 1 answers http://127.0.0.1:8490/health [stream, within 1800s, limit 1710s]
 say write /var/lib/industry-workshop.applied
 put workshop:/var/lib/industry-workshop.applied root:root 0600 <<< "d1\n"
 say write /var/lib/industry-workshop/applied
@@ -1126,6 +1201,17 @@ exec workshop: install -d -m 0755 -o root -g root /etc/systemd/system/industry-a
 exec workshop: test -d /etc/industry-mills/96de3724 [ask, within 25s]
 say make /etc/industry-mills/96de3724
 exec workshop: install -d -m 0700 -o root -g root /etc/industry-mills/96de3724 [stream, within 1800s, limit 1710s]
+exec workshop: id -u interface [ask, within 25s]
+say make the user of the Interface's program
+exec workshop: useradd --system --user-group --no-create-home --shell /usr/sbin/nologin interface [stream, within 1800s, limit 1710s]
+say check that the program's user is nobody else's
+exec workshop: sh -c set -eu; no() { echo "$*" >&2; exit 1; }; u=$(id -u "$1"); a=$(id -u "$2"); w=$(id -u "$3"); [ "$u" != 0 ] || no "the user $1 is root"; [ "$u" != "$a" ] || no "the users $1 and $2 have one uid"; [ "$u" != "$w" ] || no "the users $1 and $3 have one uid"; [ "$a" != "$w" ] || no "the users $2 and $3 have one uid"; same=$(getent passwd | awk -F: -v id="$u" -v u="$1" '$3 == id && $1 != u { print $1 }'); [ -z "$same" ] || no "the uid of the user $1 is also the uid of $same"; shell=$(getent passwd "$1" | cut -d: -f7); case "$shell" in */nologin|*/false) ;; *) no "the user $1 has a shell: $shell";; esac; groups=$(id -Gn "$1"); [ "$groups" = "$1" ] || no "the user $1 is in the groups $groups, not in its own alone"; others=$(getent group "$1" | cut -d: -f4); [ -z "$others" ] || no "the group $1 has other members: $others"; g=$(id -g "$1"); also=$(getent passwd | awk -F: -v g="$g" -v u="$1" '$4 == g && $1 != u { print $1 }'); [ -z "$also" ] || no "the group $1 is also the group of $also" apart interface workshop-agent millwright [stream, within 1800s, limit 1710s]
+exec workshop: test -d /etc/systemd/system/industry-interface.service.d [ask, within 25s]
+say make /etc/systemd/system/industry-interface.service.d
+exec workshop: install -d -m 0755 -o root -g root /etc/systemd/system/industry-interface.service.d [stream, within 1800s, limit 1710s]
+exec workshop: sh -c [ "$(cat -- "$1")" = "$3" ] && [ "$(cat -- "$2")" = 1024 ] limit-stands /etc/sysctl.d/zz-industry-annex.conf /proc/sys/net/ipv4/ip_unprivileged_port_start net.ipv4.ip_unprivileged_port_start = 1024 [ask, within 25s]
+say keep the ports below 1024 root's
+exec workshop: sh -c set -eu; umask 022; mkdir -p -- "$(dirname -- "$1")"; printf '%s\n' "$3" >"$1.new"; mv -fT -- "$1.new" "$1"; "$4" "$1" || :; is=$(cat -- "$2") || is=; if [ "$is" = 1024 ]; then exit 0; fi; echo "$2 is ${is:-not there}, not 1024: the port of the annexes and the senders does not open. Another file of /etc/sysctl.d may set it" >&2; exit 1 set-limit /etc/sysctl.d/zz-industry-annex.conf /proc/sys/net/ipv4/ip_unprivileged_port_start net.ipv4.ip_unprivileged_port_start = 1024 /usr/lib/systemd/systemd-sysctl [stream, within 1800s, limit 1710s]
 exec workshop: test -d /etc/systemd/system/industry-workshop.service.d [ask, within 25s]
 say make /etc/systemd/system/industry-workshop.service.d
 exec workshop: install -d -m 0755 -o root -g root /etc/systemd/system/industry-workshop.service.d [stream, within 1800s, limit 1710s]

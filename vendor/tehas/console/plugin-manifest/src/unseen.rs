@@ -1,7 +1,7 @@
 //! The characters a reader does not see.
 
 /// The invisible characters: the format characters of Unicode (category Cf).
-/// The list is here, outside the `mask` feature, and `mask::is_format` reads it.
+/// The list is here, and `mask::is_format` reads it.
 pub fn invisible(c: char) -> bool {
     matches!(
         c,

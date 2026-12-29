@@ -27,6 +27,7 @@ use testing::fake_mcp;
 use workshop_sync::Store;
 use workshop_sync::open_work::{self, QueueSite, Speaker};
 
+use crate::reads::Host;
 use crate::support::{REPO, queue_item};
 
 const APP: &str = "acme-workshop[bot]";
@@ -91,12 +92,13 @@ async fn sync_ordering(
 ) -> Result<open_work::SyncReport, String> {
     let mcp_fake =
         fake_mcp::start(fake_mcp::Script::default().tool(FactoryTool::Status.name(), status()));
-    let mcp = mcp::Client::new(&mcp_fake.url, fake_mcp::KEY.into()).unwrap();
+    let host = Host::over_mcp("acme-web");
+    let factory = host.factory(&mcp_fake.url);
     let q = QueueSite::new(site);
     let markers: BTreeSet<String> = ["acme-owner".to_owned()].into();
     open_work::sync(
         &q,
-        &mcp,
+        &factory,
         REPO,
         &queue::Order {
             priority: Vec::new(),

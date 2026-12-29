@@ -20,7 +20,7 @@ use std::path::Path;
 use millwright::Said;
 use millwright::facts::Factory;
 use millwright::tickets::Index;
-use millwright::{DELTA_MAX, HostStart, gateway, run, sync};
+use millwright::{DELTA_MAX, HostStart, NotStarted, gateway, run, sync};
 use port_site::callers;
 use port_site::pass;
 use port_site::sites::Sites;
@@ -121,17 +121,27 @@ pub async fn ask_can_start<B: Backend>(backend: &B, project: &str) -> Result<(),
 /// Whether what `tehas start <n> --json` gave records the host's approval
 /// of `issue`. Anything else is an error, which the run reports: the
 /// decision comment stays, and the next run leaves the issue to a person.
-pub fn started(answer: io::Result<Output>, issue: u64) -> Result<(), String> {
+pub fn started(answer: io::Result<Output>, issue: u64) -> Result<(), NotStarted> {
+    // Every exit but 0 records nothing (`factory_api::StartAsk`); a command
+    // that did not come to its end, or an answer that does not read, may
+    // stand beside an approval that was recorded.
+    let refused = matches!(&answer, Ok(out) if out.status.is_some_and(|code| code != 0));
     // The reader takes a start only from an answer that records the host's
     // approval of the issue asked for; its words say why nothing was.
-    factory_api::StartAsk::recorded(issue, answer)
+    factory_api::StartAsk::recorded(issue, answer).map_err(|why| {
+        if refused {
+            NotStarted::Refused(why)
+        } else {
+            NotStarted::Unknown(why)
+        }
+    })
 }
 
 /// The host start through a factory backend.
 pub struct ByBackend<'a, B>(pub &'a B);
 
 impl<B: Backend + Sync> HostStart for ByBackend<'_, B> {
-    async fn start(&self, project: &str, issue: u64) -> Result<(), String> {
+    async fn start(&self, project: &str, issue: u64) -> Result<(), NotStarted> {
         let factory = provision::Factory::new(self.0, project);
         started(factory.start(issue).await, issue)
     }

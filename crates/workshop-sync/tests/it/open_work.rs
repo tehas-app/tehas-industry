@@ -6,6 +6,7 @@ use queue::{Order, Pin, State, Unnamed};
 use serde_json::{Value, json};
 use workshop_sync::open_work;
 
+use crate::reads::Host;
 use crate::support::{self, item, items};
 use testing::fake_mcp;
 
@@ -234,13 +235,16 @@ fn an_asked_refresh_holds_an_issue_whose_paths_meet_it() {
 #[test]
 fn a_stopped_cycle_with_a_pull_request_is_stuck() {
     let needs = "needs-human-attention";
-    let i = in_review(5, &[needs], "feature/issue-5-a-word", &[]);
-    assert_eq!(state(&i, &none(), &none(), &markers()), State::Stuck(105));
-    // Held or not, the pull request is stuck and is shown so.
-    assert_eq!(
-        state(&i, &set(&[5]), &none(), &markers()),
-        State::Stuck(105)
-    );
+    // A lean cycle's branch, and one of before tehas 2.4.
+    for head in ["lean/issue-5", "feature/issue-5-a-word"] {
+        let i = in_review(5, &[needs], head, &[]);
+        assert_eq!(state(&i, &none(), &none(), &markers()), State::Stuck(105));
+        // Held or not, the pull request is stuck and is shown so.
+        assert_eq!(
+            state(&i, &set(&[5]), &none(), &markers()),
+            State::Stuck(105)
+        );
+    }
 }
 
 #[test]
@@ -268,6 +272,8 @@ fn only_the_pull_request_of_the_issues_own_cycle_is_stuck() {
     for head in [
         "a-persons-branch",
         "feature/issue-6-another",
+        "lean/issue-6",
+        "lean/issue-5-another",
         "takeover/issue-5",
     ] {
         let i = in_review(5, &[needs], head, &[]);
@@ -1077,10 +1083,11 @@ async fn unreadable_status_sends_no_order() {
         status: Some(500),
         ..Default::default()
     });
-    let mcp = mcp::Client::new(&mcp_fake.url, fake_mcp::KEY.into()).unwrap();
+    let host = Host::over_mcp("acme-web");
+    let factory = host.factory(&mcp_fake.url);
     let got = open_work::sync(
         &q,
-        &mcp,
+        &factory,
         REPO,
         &order_two_first(),
         &open_work::Rules {
@@ -1109,10 +1116,11 @@ async fn status_of_another_repo_sends_no_order() {
     status["repo"] = json!("acme/elsewhere");
     let mcp_fake =
         fake_mcp::start(fake_mcp::Script::default().tool(FactoryTool::Status.name(), status));
-    let mcp = mcp::Client::new(&mcp_fake.url, fake_mcp::KEY.into()).unwrap();
+    let host = Host::over_mcp("acme-web");
+    let factory = host.factory(&mcp_fake.url);
     let err = open_work::sync(
         &q,
-        &mcp,
+        &factory,
         REPO,
         &order_two_first(),
         &open_work::Rules {
@@ -1154,10 +1162,11 @@ async fn sync_reads_the_links_and_starts_no_linked_issue() {
     let mcp_fake = fake_mcp::start(
         fake_mcp::Script::default().tool(FactoryTool::Status.name(), status_running_one()),
     );
-    let mcp = mcp::Client::new(&mcp_fake.url, fake_mcp::KEY.into()).unwrap();
+    let host = Host::over_mcp("acme-web");
+    let factory = host.factory(&mcp_fake.url);
     let report = open_work::sync(
         &q,
-        &mcp,
+        &factory,
         REPO,
         &order_two_first(),
         &open_work::Rules {
@@ -1193,10 +1202,11 @@ async fn sync_with(
     let (q, world) = support::queue_of(&support::issues_of_pages(&pages()));
     let mcp_fake =
         fake_mcp::start(fake_mcp::Script::default().tool(FactoryTool::Status.name(), status));
-    let mcp = mcp::Client::new(&mcp_fake.url, fake_mcp::KEY.into()).unwrap();
+    let host = Host::over_mcp("acme-web");
+    let factory = host.factory(&mcp_fake.url);
     let report = open_work::sync(
         &q,
-        &mcp,
+        &factory,
         REPO,
         &order_two_first(),
         &open_work::Rules {
@@ -1272,7 +1282,8 @@ async fn sync_holds_an_issue_whose_paths_meet_running_work() {
     let mcp_fake = fake_mcp::start(
         fake_mcp::Script::default().tool(FactoryTool::Status.name(), status_running_one()),
     );
-    let mcp = mcp::Client::new(&mcp_fake.url, fake_mcp::KEY.into()).unwrap();
+    let host = Host::over_mcp("acme-web");
+    let factory = host.factory(&mcp_fake.url);
     let order = Order {
         priority: vec![Pin::Issue(5)],
         epics: vec![1, 4],
@@ -1280,7 +1291,7 @@ async fn sync_holds_an_issue_whose_paths_meet_running_work() {
     };
     let report = open_work::sync(
         &q,
-        &mcp,
+        &factory,
         REPO,
         &order,
         &open_work::Rules {
@@ -1407,7 +1418,8 @@ async fn sync_holds_an_issue_that_meets_an_asked_refreshs_files() {
         let mcp_fake = fake_mcp::start(
             fake_mcp::Script::default().tool(FactoryTool::Status.name(), status_running_one()),
         );
-        let mcp = mcp::Client::new(&mcp_fake.url, fake_mcp::KEY.into()).unwrap();
+        let host = Host::over_mcp("acme-web");
+        let factory = host.factory(&mcp_fake.url);
         let order = Order {
             priority: vec![],
             epics: vec![1, 4],
@@ -1415,7 +1427,7 @@ async fn sync_holds_an_issue_that_meets_an_asked_refreshs_files() {
         };
         let report = open_work::sync(
             &q,
-            &mcp,
+            &factory,
             REPO,
             &order,
             &open_work::Rules {
@@ -1545,10 +1557,11 @@ async fn sync_labels_a_marked_epic_and_starts_its_parts() {
     let mcp_fake = fake_mcp::start(
         fake_mcp::Script::default().tool(FactoryTool::Status.name(), status_running_one()),
     );
-    let mcp = mcp::Client::new(&mcp_fake.url, fake_mcp::KEY.into()).unwrap();
+    let host = Host::over_mcp("acme-web");
+    let factory = host.factory(&mcp_fake.url);
     let report = open_work::sync(
         &q,
-        &mcp,
+        &factory,
         REPO,
         &Order {
             priority: vec![Pin::Issue(40)],
@@ -1678,10 +1691,11 @@ async fn order_reserved(
     let (q, world) = support::queue_of(&support::issues_of_pages(&pages));
     let mcp_fake =
         fake_mcp::start(fake_mcp::Script::default().tool(FactoryTool::Status.name(), status));
-    let mcp = mcp::Client::new(&mcp_fake.url, fake_mcp::KEY.into()).unwrap();
+    let host = Host::over_mcp("acme-web");
+    let factory = host.factory(&mcp_fake.url);
     let report = open_work::sync(
         &q,
-        &mcp,
+        &factory,
         REPO,
         &order_two_first(),
         &open_work::Rules {
@@ -1720,10 +1734,11 @@ async fn stall_sync(
         script = script.tool(FactoryTool::Decisions.name(), d);
     }
     let mcp_fake = fake_mcp::start(script);
-    let mcp = mcp::Client::new(&mcp_fake.url, fake_mcp::KEY.into()).unwrap();
+    let host = Host::over_mcp("acme-web");
+    let factory = host.factory(&mcp_fake.url);
     open_work::sync(
         &q,
-        &mcp,
+        &factory,
         REPO,
         &order_two_first(),
         &open_work::Rules {
@@ -1941,7 +1956,8 @@ async fn with_issues_held_the_order_is_empty_and_never_cleared() {
     let (q, _world) = support::queue_of(&support::issues_of_pages(&pages));
     let mcp_fake =
         fake_mcp::start(fake_mcp::Script::default().tool(FactoryTool::Status.name(), status));
-    let mcp = mcp::Client::new(&mcp_fake.url, fake_mcp::KEY.into()).unwrap();
+    let host = Host::over_mcp("acme-web");
+    let factory = host.factory(&mcp_fake.url);
     let rules = open_work::Rules {
         lanes: 1,
         reserved: &none(),
@@ -1953,7 +1969,7 @@ async fn with_issues_held_the_order_is_empty_and_never_cleared() {
         stalls: &Default::default(),
         holds: &Default::default(),
     };
-    let report = open_work::sync(&q, &mcp, REPO, &order, &rules)
+    let report = open_work::sync(&q, &factory, REPO, &order, &rules)
         .await
         .unwrap();
     assert!(report.ranked.is_empty(), "{:?}", report.ranked);

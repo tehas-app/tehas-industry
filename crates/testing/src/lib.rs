@@ -11,6 +11,7 @@
 //! the adapter's own, `github_client::fake` behind its `fake` feature (I4
 //! slice 23); the host's commands meet tehas's fake site over a `World`
 //! instead (I4 slice 22c).
+//! With the `read` feature, a factory's read interface over TLS too.
 //! With the `schema` feature, a check of JSON against the schemas in
 //! `api/`.
 //!
@@ -33,6 +34,8 @@ pub mod fake_host;
 pub mod fake_http;
 #[cfg(feature = "fakes")]
 pub mod fake_mcp;
+#[cfg(feature = "read")]
+mod fake_read;
 mod keep_rules;
 pub mod node;
 #[cfg(feature = "fakes")]
@@ -41,6 +44,8 @@ mod port;
 mod schema;
 #[cfg(feature = "fakes")]
 mod units;
+#[cfg(feature = "read")]
+pub use fake_read::{FakeRead, ReadScript, ReadSeen};
 #[cfg(feature = "fakes")]
 pub use port::Port;
 #[cfg(feature = "schema")]

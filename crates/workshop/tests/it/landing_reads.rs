@@ -1,28 +1,24 @@
-//! What the pages that show every factory say to whom: the landing page,
-//! its usage file and its stream, and the chat's list. Each shows the
-//! factories the person may read, and so does the bar.
+//! What the calls of every factory say to whom, at the program's socket: the
+//! status, the token use and the chat's list. Each has the factories the
+//! person may read, by one question about each of them.
 
 use std::collections::BTreeMap;
-use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use bytes::Bytes;
-use http_body_util::{BodyExt, Full};
-use hyper::{Request, Response, body::Incoming};
-use hyper_util::rt::TokioIo;
 use serde_json::{Value, json};
 use tehas_ports::fake::{FakeSite, Fault, Faulty, IdentityOp, Op, World};
 use tehas_ports::{AccountKind, Actor, Outcome, Passing, PersonKey, Sent, Site, Standing};
 use testing::TestDir;
-use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
+use workshop::Moment;
 use workshop::web::{App, Chatless};
 use workshop_auth::{Auth, Person, Sites};
 use workshop_sessions::Sink;
 use workshop_sync::ticket_chat::Setup;
 use workshop_sync::{Act, Known, Store};
 
+use crate::doors::{Answer, Doors};
 use crate::ports_forward::{Hooks, PassSite};
 use crate::support::{Quiet, seconds_now};
 
@@ -34,8 +30,8 @@ pub(crate) const OPEN: &str = "acme-open";
 pub(crate) const SHUT: &str = "acme-shut";
 /// The workshop knows no repository of it; jules is on its list.
 pub(crate) const ALONE: &str = "acme-alone";
-const SAID: &str = "Industry is still finding out which factories you may read. \
-                    What is missing comes by itself.";
+/// The calls that are of every factory, for somebody signed in.
+const EVERY: [&str; 3] = ["/v1/status", "/v1/usage", "/v1/factories"];
 
 /// A press on a ticket that any reader may make.
 const NOTE: &str = r#"{"kind":"log","text":"Noted."}"#;
@@ -172,7 +168,7 @@ impl Host {
 
 pub(crate) struct Rig {
     _dir: TestDir,
-    pub(crate) addr: SocketAddr,
+    pub(crate) doors: Doors,
     pub(crate) app: Arc<App>,
     pub(crate) store: Arc<Store>,
     pub(crate) host: Host,
@@ -180,7 +176,6 @@ pub(crate) struct Rig {
     /// The same person, signed in anew.
     again: Person,
     pub(crate) stranger: Person,
-    pub(crate) auth: Arc<Auth>,
 }
 
 pub(crate) fn setup_of(factory: &str, repo: &str) -> Setup {
@@ -208,7 +203,7 @@ pub(crate) async fn rig() -> Rig {
         .with_factories([OPEN.to_owned(), SHUT.to_owned()])
         .with_host_sites(true),
     );
-    app.sign_in_with(Arc::clone(&auth));
+    app.sign_in_with(auth);
     let jules = Person::new("jules".into(), "gho_jules".into());
     let again = Person::new("jules".into(), "gho_jules_2".into());
     let stranger = Person::new("mallory".into(), "gho_mallory".into());
@@ -250,105 +245,39 @@ pub(crate) async fn rig() -> Rig {
         setup: setup_of(ALONE, ""),
         instance,
     }]);
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(Arc::clone(&app).serve(listener));
+    let doors = Doors::of(&app, dir.path());
     Rig {
         _dir: dir,
-        addr,
+        doors,
         app,
         store,
         host,
         jules,
         again,
         stranger,
-        auth,
     }
 }
 
 impl Rig {
-    /// `path` of `host`, asked by `who` or by somebody not signed in.
-    pub(crate) async fn open(
-        &self,
-        who: Option<&Person>,
-        host: &str,
-        path: &str,
-    ) -> Response<Incoming> {
-        let cookie = who.map(|p| self.cookie(p));
-        self.ask(
-            host,
-            path,
-            cookie.map(|c| ("cookie", c)).into_iter().collect(),
-        )
-        .await
+    /// What `path` answers a new sign-in of `who`.
+    async fn get(&self, who: &Person, path: &str) -> Answer {
+        let handle = self.doors.handle(who.clone());
+        self.doors.get(path, Some(&handle)).await
     }
 
-    /// The landing site's session of `p`.
-    pub(crate) fn cookie(&self, p: &Person) -> String {
-        let id = self.auth.session_for(p.clone(), seconds_now()).unwrap();
-        format!("industry_session={id}")
-    }
-
-    /// `path` of `host`, asked with `headers`.
-    pub(crate) async fn ask(
-        &self,
-        host: &str,
-        path: &str,
-        headers: Vec<(&str, String)>,
-    ) -> Response<Incoming> {
-        self.send("GET", host, path, headers, "").await
-    }
-
-    async fn send(
-        &self,
-        method: &str,
-        host: &str,
-        path: &str,
-        headers: Vec<(&str, String)>,
-        body: &'static str,
-    ) -> Response<Incoming> {
-        let stream = TcpStream::connect(self.addr).await.unwrap();
-        let (mut tx, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
-            .await
-            .unwrap();
-        tokio::spawn(conn);
-        let mut req = Request::builder()
-            .method(method)
-            .uri(path)
-            .header("host", host);
-        for (k, v) in headers {
-            req = req.header(k, v);
-        }
-        tx.send_request(req.body(Full::new(Bytes::from(body))).unwrap())
-            .await
-            .unwrap()
-    }
-
-    pub(crate) async fn get(&self, who: &Person, host: &str, path: &str) -> (u16, String) {
-        let r = self.open(Some(who), host, path).await;
-        let status = r.status().as_u16();
-        let body = r.into_body().collect().await.unwrap().to_bytes();
-        (status, String::from_utf8_lossy(&body).into_owned())
-    }
-
-    /// The landing page `who` gets, whole.
-    async fn page(&self, who: &Person) -> String {
-        let (status, page) = self.get(who, LANDING, "/").await;
-        assert_eq!(status, 200, "{page}");
-        page
-    }
-
-    /// What of it is not the bar.
-    async fn cards(&self, who: &Person) -> String {
-        beside_the_bar(&self.page(who).await)
+    fn lives(&self, handle: &str) -> bool {
+        self.app.people().person(handle, Moment::now()).is_some()
     }
 }
 
-/// `page` without the shell's bar.
-pub(crate) fn beside_the_bar(page: &str) -> String {
-    let (before, rest) = page.split_once("<header class=\"shell-bar\"").unwrap();
-    let (_, after) = rest.split_once("</header>").unwrap();
-    format!("{before}{after}")
+/// Whether the answer says that some of it is still being found out.
+fn waits(got: &Answer) -> bool {
+    let seen = got.headers["x-industry-seen"].to_str().unwrap();
+    seen.starts_with("waiting ")
+}
+
+fn text(got: &Answer) -> String {
+    String::from_utf8_lossy(&got.body).into_owned()
 }
 
 /// The word that stands in every text a factory gives, beside its name.
@@ -531,137 +460,13 @@ fn acts(now: i64) -> Vec<Act> {
 }
 
 impl Rig {
-    /// Every read of the pages that show all factories, with each factory's
+    /// Every read of the calls that show all factories, with each factory's
     /// word in each of its texts.
     pub(crate) fn fill(&self) {
         let now = seconds_now();
         self.app.set_status(status(now));
         self.app.set_usage(usage(now), now).unwrap();
         self.app.board().set_activity(acts(now), now);
-    }
-}
-
-/// The bar names the factories with a chat that a person may read.
-#[tokio::test]
-async fn the_bar_names_the_factories_a_person_may_read() {
-    let r = rig().await;
-    let page = r.page(&r.stranger).await;
-    let bar = page.split_once("</header>").unwrap().0;
-    for (f, named) in [(OPEN, true), (SHUT, false)] {
-        assert_eq!(
-            bar.contains(&format!("href=\"/factory/{f}\">{f}</a>")),
-            named,
-            "{bar}"
-        );
-    }
-}
-
-/// The landing page shows a person the factories they may read, and says
-/// nothing of the others beside the bar: no name, no count, no card.
-#[tokio::test]
-async fn the_landing_page_shows_what_a_person_may_read() {
-    let r = rig().await;
-    r.fill();
-    let (reads, not) = (r.cards(&r.jules).await, r.cards(&r.stranger).await);
-    let mut wrong = Vec::new();
-    for f in [OPEN, SHUT, ALONE] {
-        for text in [
-            "alert", "why", "problem", "blocker", "tag", "fails", "line", "act",
-        ] {
-            let text = format!("{text} {}", word(f));
-            if !reads.contains(&text) {
-                wrong.push(format!("jules does not see {text:?}"));
-            }
-            if not.contains(&text) != (f == OPEN) {
-                wrong.push(format!(
-                    "the stranger and {text:?}: {}",
-                    not.contains(&text)
-                ));
-            }
-        }
-        if not.contains(f) != (f == OPEN) {
-            wrong.push(format!("the stranger and the name {f}"));
-        }
-    }
-    // A pool with no factory the person may read is not there, not even its
-    // name.
-    let pool = format!("Pool pool-{}", word(ALONE));
-    if !reads.contains(&pool) {
-        wrong.push(format!("jules does not see {pool:?}"));
-    }
-    if not.contains(&pool) {
-        wrong.push(format!("the stranger sees {pool:?}"));
-    }
-    let counts = [
-        // The parts and annexes that fail, and the lines that are missing.
-        ("3 of 4 failing", "7 of 8 failing"),
-        ("0 stale, 1 missing", "0 stale, 3 missing"),
-        // A total of the pool names nobody.
-        ("5 of 8 cycles running", "5 of 8 cycles running"),
-    ];
-    for (few, all) in counts {
-        if !not.contains(few) {
-            wrong.push(format!("the stranger does not see {few:?}"));
-        }
-        if !reads.contains(all) {
-            wrong.push(format!("jules does not see {all:?}"));
-        }
-    }
-    for page in [&reads, &not] {
-        if page.contains(SAID) || page.contains("on for no factory") {
-            wrong.push("a settled page says what is not so".to_owned());
-        }
-    }
-    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-}
-
-/// Somebody who may read no factory at all is told so, with no word on what
-/// there is.
-#[tokio::test]
-async fn a_person_who_may_read_no_factory_is_told_so() {
-    let r = rig().await;
-    r.fill();
-    r.app.set_known(Known {
-        factories: [SHUT, ALONE].map(str::to_owned).into(),
-        repos: [(SHUT.to_owned(), "acme/kissashut".to_owned())].into(),
-        endpoints: Vec::new(),
-    });
-    let page = r.cards(&r.stranger).await;
-    assert!(
-        page.contains("No factory here that you may read."),
-        "{page}"
-    );
-    for not in ["No pools", "id=\"activity\"", SAID, "acme-"] {
-        assert!(!page.contains(not), "{not}: {page}");
-    }
-}
-
-/// The names of the people whose local work a factory's use holds are told
-/// to its readers; the totals are everybody's.
-#[tokio::test]
-async fn the_use_names_people_to_the_readers_of_their_factory() {
-    let r = rig().await;
-    r.fill();
-    let person = |f: &str| format!("local work, person-{}: 100 tokens", word(f));
-    for path in ["/", "/usage.json"] {
-        let (_, reads) = r.get(&r.jules, LANDING, path).await;
-        let (_, not) = r.get(&r.stranger, LANDING, path).await;
-        for f in [OPEN, SHUT, ALONE] {
-            assert!(reads.contains(&person(f)), "{path}, jules: {f}");
-            assert_eq!(
-                not.contains(&person(f)),
-                f == OPEN,
-                "{path}, the stranger: {f}"
-            );
-        }
-        assert!(
-            not.contains("local work, others: 200 tokens"),
-            "{path}: {not}"
-        );
-        for page in [&reads, &not] {
-            assert!(page.contains("m: 600 tokens"), "{path}: the total stays");
-            assert!(page.contains("<b>300</b> tokens were local work"), "{path}");
-        }
     }
 }
 
@@ -672,57 +477,28 @@ async fn the_chat_lists_what_a_person_may_read() {
     for (who, want) in [(&r.jules, vec![OPEN, SHUT]), (&r.stranger, vec![OPEN])] {
         let mut want = want;
         want.sort_unstable();
-        let (status, body) = r.get(who, CHAT, "/api/factories").await;
-        assert_eq!(status, 200, "{body}");
-        let list: Vec<Value> = serde_json::from_str(&body).unwrap();
+        let got = r.get(who, "/v1/factories").await;
+        assert_eq!(got.status, 200, "{got:?}");
+        let list: Vec<Value> = serde_json::from_slice(&got.body).unwrap();
         let names: Vec<&str> = list.iter().map(|f| f["name"].as_str().unwrap()).collect();
         assert_eq!(names, want, "{}", who.login);
     }
 }
 
-/// While a right is not known the page shows the rest and says that it is
-/// being asked, never that there is nothing; once it is known, the next
-/// look has the cards and the sentence is gone.
-#[tokio::test]
-async fn a_right_that_is_not_known_yet_is_said_and_the_cards_come() {
-    let r = rig().await;
-    r.fill();
-    r.host.say(&r.jules, Says::Waits);
-    let shut = format!("why {}", word(SHUT));
-    let page = r.cards(&r.jules).await;
-    assert!(page.contains(SAID), "{page}");
-    assert!(page.contains(&format!("why {}", word(OPEN))) && !page.contains(&shut));
-    assert!(!page.contains(SHUT), "it says which: {page}");
-    let (status, body) = r.get(&r.jules, CHAT, "/api/factories").await;
-    assert!(status == 202 && !body.contains(SHUT), "{status} {body}");
-    r.host.say(&r.jules, Says::Lets);
-    let page = r.cards(&r.jules).await;
-    assert!(page.contains(&shut) && !page.contains(SAID), "{page}");
-    assert_eq!(r.get(&r.jules, CHAT, "/api/factories").await.0, 200);
-    assert_eq!(r.host.asked(&r.jules), 1);
-}
-
 /// One question goes to the code host for each person and factory in the
-/// time its answer is kept, however many pages and files are asked for at
-/// once, whatever the answer is.
+/// time its answer is kept, however many calls ask at once, whatever the answer
+/// is.
 #[tokio::test]
 async fn one_question_for_each_person_and_factory_is_asked() {
     for says in [Says::Lets, Says::Hides, Says::Fails] {
         let r = rig().await;
         r.fill();
         r.host.say(&r.jules, Says::Waits);
-        let shut = format!("/factory/{SHUT}");
-        let paths = [
-            (LANDING, "/"),
-            (LANDING, "/usage.json"),
-            (CHAT, "/api/factories"),
-            (LANDING, shut.as_str()),
-        ];
-        let all = (0..5).flat_map(|_| paths);
-        let tabs = futures_all(
-            all.map(|(host, path)| r.get(&r.jules, host, path))
-                .collect(),
-        );
+        let own = format!("/v1/f/{SHUT}/releases");
+        let handle = r.doors.handle(r.jules.clone());
+        let ask = |path| r.doors.get(path, Some(&handle));
+        let all = (0..5).flat_map(|_| EVERY.into_iter().chain([own.as_str()]));
+        let tabs = futures_all(all.map(ask).collect());
         let then = async {
             tokio::time::sleep(Duration::from_millis(300)).await;
             assert_eq!(r.host.asked(&r.jules), 1, "while it is under way");
@@ -730,16 +506,19 @@ async fn one_question_for_each_person_and_factory_is_asked() {
         };
         tokio::join!(tabs, then);
         for _ in 0..3 {
-            for (host, path) in &paths[..3] {
-                r.get(&r.jules, host, path).await;
+            for path in EVERY {
+                let got = ask(path).await;
+                assert_eq!(got.status, 200, "{path}: {got:?}");
+                // An answer that was no answer is not a no: it goes on saying
+                // that it is asking, and never of which.
+                let fails = matches!(says, Says::Fails);
+                assert_eq!(waits(&got), fails, "{path}: {got:?}");
+                let has = text(&got).contains(SHUT);
+                assert_eq!(has, matches!(says, Says::Lets), "{path}: {got:?}");
             }
         }
         assert_eq!(r.host.asked(&r.jules), 1);
         assert_eq!(r.host.asked(&r.stranger), 0);
-        // An answer that was no answer is not a no: the page goes on saying
-        // that it is asking.
-        let page = r.cards(&r.jules).await;
-        assert_eq!(page.contains(SAID), matches!(says, Says::Fails), "{page}");
     }
 }
 
@@ -761,62 +540,29 @@ pub(crate) async fn futures_all<F: Future>(mut all: Vec<F>) {
     .await;
 }
 
-impl Rig {
-    /// The landing page and the chat's list answer the session of `cookie`
-    /// with what jules may read, twice.
-    async fn stays(&self, cookie: &str) {
-        let all = [(LANDING, "/"), (CHAT, "/api/factories")];
-        for (host, path) in all.iter().chain(&all) {
-            let r = self
-                .ask(host, path, vec![("cookie", cookie.to_owned())])
-                .await;
-            let status = r.status().as_u16();
-            let body = r.into_body().collect().await.unwrap().to_bytes();
-            let body = String::from_utf8_lossy(&body);
-            assert!(
-                status == 200 && body.contains(&word(SHUT)),
-                "{path}: {status} {body}"
-            );
-        }
-    }
-
-    fn lives(&self, cookie: &str) -> bool {
-        self.auth.person(Some(cookie), seconds_now()).is_some()
-    }
-}
-
-/// A sign-in the code host takes no more ends its session, and the next
-/// sign-in of the same person stays: the refusal was of the one before.
-#[tokio::test]
-async fn a_new_sign_in_stays_after_one_that_was_refused() {
-    let r = rig().await;
-    r.fill();
-    r.host.say(&r.jules, Says::Refuses);
-    let old = r.cookie(&r.jules);
-    r.ask(LANDING, "/", vec![("cookie", old.clone())]).await;
-    assert!(!r.lives(&old), "the refused sign-in ends");
-    let page = r.ask(LANDING, "/", vec![("cookie", old)]).await;
-    let page = page.into_body().collect().await.unwrap().to_bytes();
-    assert!(!String::from_utf8_lossy(&page).contains(&word(OPEN)));
-    r.stays(&r.cookie(&r.again)).await;
-}
-
 /// A question asked with one sign-in is under way when the person signs in
 /// again. The newer one asks with its own sign-in while the older question is
-/// still open, and the refusal that comes then ends the session that asked.
+/// still open, and the refusal that comes then ends the sign-in that asked.
 #[tokio::test]
 async fn a_refusal_that_comes_late_ends_the_session_that_asked() {
     let r = rig().await;
     r.fill();
     r.host.say(&r.jules, Says::Waits);
-    let old = r.cookie(&r.jules);
-    r.ask(LANDING, "/", vec![("cookie", old.clone())]).await;
-    let new = r.cookie(&r.again);
+    let old = r.doors.handle(r.jules.clone());
+    assert!(waits(&r.doors.get("/v1/status", Some(&old)).await));
+    let new = r.doors.handle(r.again.clone());
+    let stays = async {
+        for path in EVERY.iter().chain(&EVERY) {
+            let got = r.doors.get(path, Some(&new)).await;
+            assert_eq!(got.status, 200, "{path}: {got:?}");
+            assert!(text(&got).contains(SHUT), "{path}: {got:?}");
+        }
+    };
     let refused = async {
         r.host.until_asked(&r.again).await;
         r.host.say(&r.jules, Says::Refuses);
     };
-    tokio::join!(r.stays(&new), refused);
+    tokio::join!(stays, refused);
     let ended = async {
         while r.lives(&old) {
             tokio::time::sleep(Duration::from_millis(5)).await;
@@ -830,7 +576,7 @@ async fn a_refusal_that_comes_late_ends_the_session_that_asked() {
 
 /// The code host refuses the app of one factory of three, or gives it no
 /// answer, and the person's own sign-in is good: that factory is not found
-/// out, the two others show, and the person stays signed in, on its own page
+/// out, the two others show, and the person stays signed in, on its own call
 /// and at a press too.
 #[tokio::test]
 async fn a_factory_whose_app_is_refused_signs_nobody_out() {
@@ -845,53 +591,44 @@ async fn a_factory_whose_app_is_refused_signs_nobody_out() {
         let r = rig().await;
         r.fill();
         *r.host.out.lock().unwrap() = Some(out);
-        let cookie = r.cookie(&r.jules);
-        let with = || vec![("cookie", cookie.clone())];
-        let text = async |r: Response<Incoming>| {
-            let status = r.status().as_u16();
-            let body = r.into_body().collect().await.unwrap().to_bytes();
-            (status, String::from_utf8_lossy(&body).into_owned())
-        };
+        let handle = r.doors.handle(r.jules.clone());
+        let get = |path| r.doors.get(path, Some(&handle));
         for _ in 0..2 {
-            let (status, page) = text(r.ask(LANDING, "/", with()).await).await;
-            assert_eq!(status, 200, "{out:?}: {page}");
+            let got = get("/v1/status").await;
+            let page = text(&got);
+            assert_eq!(got.status, 200, "{out:?}: {page}");
             for f in [OPEN, ALONE] {
                 assert!(page.contains(&format!("why {}", word(f))), "{out:?}: {f}");
             }
-            assert!(
-                page.contains(SAID) && !page.contains(&word(SHUT)),
-                "{out:?}"
-            );
-            let (status, list) = text(r.ask(CHAT, "/api/factories", with()).await).await;
-            assert!(
-                status == 202 && list.contains(OPEN),
-                "{out:?}: {status} {list}"
-            );
+            assert!(waits(&got) && !page.contains(&word(SHUT)), "{out:?}");
+            let got = get("/v1/factories").await;
+            let list = text(&got);
+            assert_eq!(got.status, 200, "{out:?}: {list}");
+            assert!(waits(&got) && list.contains(OPEN), "{out:?}: {list}");
             assert!(!list.contains(SHUT), "{out:?}: {list}");
         }
-        let page = format!("/factory/{SHUT}");
+        let own = format!("/v1/f/{SHUT}/releases");
         let ticket = format!("/api/{SHUT}/ticket/1/act");
-        let mut press = with();
-        press.push(("origin", format!("http://{CHAT}")));
-        press.push(("content-type", "application/json".to_owned()));
-        for (what, answer) in [
-            ("page", r.ask(LANDING, &page, with()).await),
-            ("press", r.send("POST", CHAT, &ticket, press, NOTE).await),
+        let press = ("POST", CHAT, ticket.as_str());
+        for (what, got) in [
+            ("read", get(&own).await),
+            ("press", r.doors.ask(press, Some(&handle), &[], NOTE).await),
         ] {
-            let (status, said) = text(answer).await;
-            assert_eq!(status, 502, "{out:?}, {what}: {said}");
+            let said = text(&got);
+            let unsure = (503, "unsure".to_owned());
+            assert_eq!(got.refusal(), unsure, "{out:?}, {what}: {said}");
             // A press does not say what failed.
-            let is_page = what == "page";
+            let is_read = what == "read";
             assert_eq!(
                 said.contains("read the repository"),
-                is_page,
+                is_read,
                 "{out:?}, {what}: {said}"
             );
             let says = "no longer takes the adapter's app's token";
-            let refused = is_page && matches!(out.1, Fault::SignedOut);
+            let refused = is_read && matches!(out.1, Fault::SignedOut);
             assert_eq!(said.contains(says), refused, "{out:?}, {what}: {said}");
             assert!(!said.contains("your sign-in"), "{out:?}, {what}: {said}");
-            assert!(r.lives(&cookie), "{out:?}, {what}");
+            assert!(r.lives(&handle), "{out:?}, {what}");
         }
     }
 }
@@ -901,7 +638,8 @@ async fn a_factory_whose_app_is_refused_signs_nobody_out() {
 async fn a_person_whose_sign_in_is_refused_is_signed_out() {
     let r = rig().await;
     *r.host.out.lock().unwrap() = Some((Out::Person, Fault::SignedOut));
-    let cookie = r.cookie(&r.jules);
-    r.ask(LANDING, "/", vec![("cookie", cookie.clone())]).await;
-    assert!(!r.lives(&cookie));
+    let handle = r.doors.handle(r.jules.clone());
+    let got = r.doors.get("/v1/status", Some(&handle)).await;
+    assert_eq!(got.refusal(), (401, "signed-out".to_owned()));
+    assert!(!r.lives(&handle));
 }

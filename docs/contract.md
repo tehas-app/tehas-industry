@@ -58,9 +58,9 @@ for them.
   because Obeya reads them today, each under its own rule: a ticket's
   `phase` in Obeya's answers ("Obeya's answers"), and the route `GET
   /annex/obeya/f/<factory>/skills` ("What is building").
-- A public name is one line of `api/surface-2.3.txt`, the list of the
-  release the tree is on; `api/surface-2.2.txt` is 2.2's list, written by
-  the 2.2 line alone, and `api/surface-2.1.txt` is 2.1's list, kept as that
+- A public name is one line of `api/surface-2.4.txt`, the list of the
+  release the tree is on; `api/surface-2.3.txt` is 2.3's list and
+  `api/surface-2.2.txt` 2.2's, each written by its own line alone, and `api/surface-2.1.txt` is 2.1's list, kept as that
   release has it and never written again. A name that is not there is
   internal or building, and may change in any release.
   `api/surface-2.0.txt` is the list industry 2.0 released, kept as that
@@ -166,11 +166,11 @@ supersedes say so where they stand, with this date.
 
 ## How the list is kept
 
-`api/surface-2.3.txt` holds one name per line, its kind first, sorted. It is
+`api/surface-2.4.txt` holds one name per line, its kind first, sorted. It is
 written by `cargo xtask surface` from the code, never by hand
 (`crates/xtask/src/surface/`). `cargo xtask surface check` says whether it
-is current. `api/surface-2.2.txt` is 2.2's list, written by the 2.2 line
-alone. `api/surface-2.1.txt` is 2.1's list, kept as that release has
+is current. `api/surface-2.3.txt` is 2.3's list and `api/surface-2.2.txt`
+2.2's, each written by its own line alone. `api/surface-2.1.txt` is 2.1's list, kept as that release has
 it and never written again. `api/surface-2.0.txt` is industry 2.0's list as
 v2.0.2 released it, and is never written again. `api/surface-2.1-departures.txt`
 names, by hand, each 2.0 name that 2.1 removes: the name as the 2.0 list
@@ -434,8 +434,9 @@ changes the release of a ticket or an epic (`POST releases/move` and `POST
 releases/apply`) are of a person who may write to the repository and whom the
 factory takes work from. One who is not on the list gets the 403 above; one
 who may not write gets 409 `conflict`, `Your account cannot write to this
-repository.`. A list or a right that could not be read is a 502 that says so,
-for `POST queue` too, which asks the list alone. The right is asked once for
+repository.`. A list or a right that could not be read is a 502 that says so
+for Obeya, for `POST queue` too, which asks the list alone, and a 503 that says
+so on the Milestones page. The right is asked once for
 all the tickets of a move, before the first is written. Nothing is written in
 any of these, and only a refused sign-in of the person's own ends it, with 401
 `sign in first`. A new ticket that is filed under an epic still goes into the
@@ -729,11 +730,19 @@ whatever uses it.
   The last is `annex`, port 811
   of the workshop's container, for the annexes and the senders. The routes
   they ask are public, the port is not.
-- `industry settings finish-pull`, which only `industry-pull.service` runs,
-  when its `git pull` fails. The release writes that unit too.
+- `industry settings pull` and `industry settings finish-pull`, which only
+  `industry-pull.service` runs: the pull, which checks a merged commit
+  before it moves the checkout there (#3458), and the end of a `git pull`
+  that failed. The release writes that unit too. The pull's file
+  `refused.json` in its state folder, and the liveness part `settings
+  pull` the loop raises from it, are internal as well.
 - `industry workshop lock`, which only `industry upgrade` runs, of the release
   it puts in place: the file its `workshop create` locks. That `create` is told
   to wait for its turn by `INDUSTRY_WORKSHOP_CREATE_WAITS=1`.
+- `industry read leave`, which only `industry upgrade` runs, on the way to a
+  release before 2.4, and `industry read pass`, which only
+  `industry-read-pass.service` runs. The other verbs of `industry read` are for
+  people and are being built.
 - The workshop's pages, their scripts' routes (`/api/<factory>/ticket/*`,
   `/api/<factory>/lines` and the like), `/factory/<name>/*`, the host site's
   ticket page and its API, `/usage.json` and `/live`.
@@ -743,8 +752,7 @@ whatever uses it.
   `millwright.env` sets no `MW_PASS_MINUTES`; a factory that sets it
   runs on its own.
 - Environment names that are not secrets: `INDUSTRY_BY`,
-  `INDUSTRY_WORKSHOP_PI`, `INDUSTRY_WORKSHOP_LISTEN`,
-  `INDUSTRY_VERSION`.
+  `INDUSTRY_WORKSHOP_PI`, `INDUSTRY_VERSION`.
 - tehas's labels industry writes (`tehas:ready`, `tehas:blocked` and the
   others): tehas owns them, in `host/labels.tsv`.
 - The markers industry only reads: `<!-- tehas:park ...` and
@@ -3982,7 +3990,7 @@ answer, the exit masks it, each match `[hidden]`. What changes:
 | The millwright's decision comment on a factory's issue masks the model's text, the reason, the note, the question and each answer. A question is known as asked before by its masked words, so one that holds a secret still goes to a person when it is asked again. Before, only mentions and HTML comments were broken | issue comment | People reading a factory's issues, which may be public |
 | The workshop's chat masks each line it keeps and shows, and the answer a sender takes away over `GET /api/<factory>/messages/<id>`, after it takes out the known secrets as before. The transcript, the shift record and the handover still take out the known secrets only | the chat's lines, the senders' answer | People in the chat and the senders. No field changes |
 | Three of the workshop's masks also hide a private key block, from its BEGIN line to its END line or a BEGIN line alone, and a JWT: the report filed from a debug output (its title and body), a factory's console as the ticket page shows it, and every text of the debug output's answer. The console is masked one read at a time, so a block is hidden only in the read that holds its BEGIN line | the report's issue, the ticket page, `debug.json` | People and Obeya, behind `[obeya] experimental` for the debug output |
-| `industry-millwright factory` masks what a read's child (ssh to the factory or the gate, `industry-mcp`) says on standard error before it passes it on. Bytes that are not UTF-8 pass on as U+FFFD. Since #2016 it also masks what `status` and `status --json` over ssh, and `status --sweep` and the hold note over MCP, print on standard output. A verb that hands the child the terminal, such as `status` over MCP or `park-evidence`, is not masked yet, nor what `disk`, `clean` and `follow` print | log line, standard output | Operators reading a pass's transcript |
+| `industry-millwright factory` masks what a read's child (ssh to the factory or the gate, `industry-mcp`) says on standard error before it passes it on. Bytes that are not UTF-8 pass on as U+FFFD. Since #2016 it also masks what `status` and `status --json` over ssh, and `status --sweep` and the hold note over MCP, print on standard output. A verb that hands the child the terminal, such as `status` over MCP, is not masked yet, nor what `follow` prints | log line, standard output | Operators reading a pass's transcript |
 | The model gateway sends a pool's token to a model server only as a sensitive header. A token that cannot be a header value stops the call with a recorded 502, `the model server's token cannot be sent`, and nothing goes to that server or the next; `GET models` skips that server. The gateway names the server by its URL on standard error, never the token. Before, the call went out with no key (#2016) | status and refusal of the gateway's model calls | The gateway's callers. The settings already refuse such a token when the gateway starts, so only a token they did not check reaches this |
 
 No public name of the surface changes. `workshop_sessions::scrub`,
@@ -4860,7 +4868,8 @@ since they sent people to the chat:
 | "Add to logbook" takes the text and a key of the press. The same press sent again posts nothing twice and answers as the first did. When no word came of the first press, as when the workshop stopped in the middle of it or the code host's answer was lost, that holds for 30 minutes from it; after that the same press posts the comment again, also when the first one is on the ticket. The answer is the whole view, and once the comment is posted no answer says that it was not | page | The ticket page's own script |
 | A press whose comment got an answer from the code host that does not read: the comment may be there, so the same press sent again within 30 minutes looks for it first and posts it only when it is not. One such press is kept for each person and ticket: another of theirs that is half done takes its place, and the first press then writes its comment a second time. Before, a hold, a close and every other press but a withdrawal wrote its comment again, and a repeat of Obeya's `key` was 409 until its claim aged out | behaviour | People on the ticket page and in Obeya |
 | The stream of `/annex/obeya/f/<f>/events` sends no `chat` hint any more. It told a person's page to read their own chat about a ticket again, and nothing can cause it now. The other hints stay | stream hint, removed | Obeya, whose sample `events.sse` never had it |
-| A press, and any other request of a page, its live stream among them, may name its person in the header `x-industry-login`, and the number of their account in `x-industry-account`. When that is not who is signed in, whatever the letters' case of the login, the answer is 409 and nothing is done; where the request names no number, or an empty one, the login alone decides, and a number is refused too where the sign-in has none; that answer carries `x-industry-other-person: true`, and no other answer does, not one that an annex gave with that header either; under `/relay/` it carries `x-industry-relay: refused` as well. A request without the header is taken as before, and a call under `/annex/`, whose person is in the annex's session, is not compared. It is no sign-in, and it goes on to no annex | `header`, added | The Interface's pages |
+| A press names its person in the header `x-industry-login`, and any other request of a page, its live stream among them, may name them there, and the number of their account in `x-industry-account`. When that is not who is signed in, whatever the letters' case of the login, the answer is 409 and nothing is done; where the request names no number, or an empty one, the login alone decides, and a number is refused too where the sign-in has none; that answer carries `x-industry-other-person: true`, and no other answer does, not one that an annex gave with that header either; under `/relay/` it carries `x-industry-relay: refused` as well. A press without the header is answered 400 and nothing is done, and so is one with the own login twice; any other request without it is taken as before. A call under `/annex/`, whose person is in the annex's session, is not compared. It is no sign-in, and it goes on to no annex | `header`, added | The Interface's pages |
+| A press of a page's route that does not say whose page it is from is refused, since 2.3.0: 400, `This press does not say whose page it is from, so nothing was posted. Load the page again.` Before, it was made as the person signed in. A program that presses with a person's session sends `x-industry-login` with that person's login. The steps of a sign-in and sign out, and a sender's message, which has a key and no person, need no such header | status | Whoever wrote a program that presses with a person's session |
 | `industry-workshop serve --relay` is still taken and held to its shape, and nothing reads it | behaviour | `industry workshop create`, whose unit names it no more |
 | The workshop's container gets no `tesseract-ocr`. An installed one is left | host | Operators |
 
@@ -4893,26 +4902,27 @@ closed after each answer. A call over that is answered 503. Where the workshop
 may open fewer than 4096 files the annexes' numbers are smaller, and its log
 says them. A body of which nothing comes for 30 seconds ends its call.
 
-Handed none of them the workshop behaves as before, and so it does with the
-queue's alone, on which it then answers too. Handed them all, it leaves the
-people's address to the Interface's program. It does not start (78) when it is
+The workshop starts with all of them, and the Interface's program has the
+people's address. In 2.3 a workshop that was handed none, or the queue's alone,
+answered people itself. Since 2.4 it does not start (78), and names `sudo
+industry workshop create`. It does not start (78) either when it is
 handed `ui` or `annex` without all the others, some of the queue's sockets
 and not each that is named, or a `ui` or one of the queue's whose user is
 not there, is root, or has the uid of the workshop's own user or of the other
 socket's.
 
 `industry-workshop queue` asks on the factory's own socket,
-`/run/industry/mill-<id>.sock`. Only where no such file is there does it ask at
-`INDUSTRY_WORKSHOP_LISTEN`, as in 2.2. A socket that is there and refuses, or
-does not answer, is an error (1), and the command does not go on to the
-address. With neither it exits 78.
+`/run/industry/mill-<id>.sock`, and nowhere else. A socket that is there and
+refuses, or does not answer, is an error (1). Where no such file is there it
+asks nobody and exits 78. In 2.3 it asked at `INDUSTRY_WORKSHOP_LISTEN` then.
 
 No name of the public surface changes, and `scripts/queue` and
 `scripts/approvals` are called as before. `industry workshop create` makes
 the queue's sockets and both of the others. A session has
-no way to the people's address any more. The way over
-`INDUSTRY_WORKSHOP_LISTEN` is deprecated. Where the Interface's program has that
-address the socket is there, and the command asks on it alone.
+no way to the people's address any more. Since 2.4 it is not told that address
+either: `INDUSTRY_WORKSHOP_LISTEN` is given to no session and read by nothing. At
+people's address nobody moves or reads a queue without a sign-in, and that
+holds for a caller in the container too.
 
 | Changed | Kind | Readers |
 | --- | --- | --- |
@@ -5405,6 +5415,34 @@ reads it as an approval (tehas-app/tehas-industry#3472).
 
 `refine` stays in the `a2ui` 2.0 catalog and in `api/chat-catalog.schema.json`
 until 3.0. Nothing offers it, and its press gets the 400 above.
+
+### A workshop without its sockets answers nobody
+
+In 2.3 a workshop that systemd handed no sockets, or the queue's alone, answered
+people itself at `[workshop] listen`. Since 2.4 the Interface's program alone
+answers there.
+
+- `industry-workshop serve` without its sockets ends with 78 and names `sudo
+  industry workshop create`, which hands them over.
+- `industry-workshop queue` asks on the factory's own socket alone. Where that is
+  not there it asks nobody and ends with 78.
+- At the address where people are answered nobody reads or moves a queue without a
+  sign-in, and that holds for a caller in the container too.
+- A `workshop create` that stops a workshop without its sockets leaves it off, after
+  a boot too, until a run has gone through.
+
+Adopter action: for a host with a `[workshop]`, and only where the last `sudo
+industry workshop create` did not go through, for one after an upgrade that was
+cut off: run `sudo industry workshop create`. `sudo industry upgrade` runs it
+itself. It worked when `sudo industry doctor` has no line that says `nobody
+answers people` and the workshop's page opens in a browser. A script that asks
+for a queue at the address where people are answered needs a sign-in now.
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| `industry-workshop serve` without its sockets ends with 78 | behaviour | The host's owner; systemd, which starts it again every 30 seconds |
+| `industry-workshop queue` without the factory's socket ends with 78 | behaviour | The millwright's skill in a chat, which has the socket; a person who runs the command by hand |
+| A queue asked for without a sign-in, where people are answered, is refused with 401 | behaviour | Scripts of an adopter that asked there |
 
 ## Contract changes by date
 

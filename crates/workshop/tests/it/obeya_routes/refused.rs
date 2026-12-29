@@ -43,8 +43,9 @@ async fn whom_the_code_host_refuses_presses_nothing_from_obeya_on_a_public_repos
     let public: Arc<dyn Site> = Arc::new(FakeSite::new(&World::new()));
     let sites = BTreeMap::from([(FACTORY.to_owned(), public)]);
     r.app.read_public_words(&sites).await;
-    let page = format!("/factory/{FACTORY}");
-    assert_eq!(r.send("GET", &page, &[], None).await.0, 200, "not public");
+    let read = format!("/factory/{FACTORY}/milestones.json");
+    let nobody = r.doors.ask(("GET", LANDING, &read), None, &[], "").await;
+    assert_eq!(nobody.status, 200, "not public");
     let session = r.session().await;
     let before = left(&r);
 

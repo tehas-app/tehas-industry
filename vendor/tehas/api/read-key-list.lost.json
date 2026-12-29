@@ -1,0 +1,8 @@
+{
+  "api": 1,
+  "unlisted": {
+    "word": "list-lost",
+    "step": "tehas read-key remove --all"
+  },
+  "keys": []
+}

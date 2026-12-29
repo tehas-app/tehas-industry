@@ -63,6 +63,8 @@ order:
    that fails with `cargo: command not found`, or a job with no steps, is
    the runner, not the code: rerun it once. The tag of a candidate or a
    final runs the Kani proofs first, and nothing is published without them.
+   Every tag, an alpha's too, runs the upgrades from the released versions in the
+   job `hops`, and nothing is published without them either.
    When a proof is red, cure the code and tag the next candidate; a tag is
    never moved. When the job waits or runs out of time, look at its runner,
    then rerun the failed job. Rerun `release` by itself: it takes the packs of
@@ -202,7 +204,8 @@ final, and decisions with weight made in proved Rust". The rules in short:
   pinned, with a small number of cases on each pull request and a larger
   number in the release gate";
 - R14 a plugin uses the host's surfaces, never its own copies;
-- R15 the prototype is the oracle (a SHOULD, with the oracle kit in
+- R15 the prototype is the oracle (a SHOULD): the pages, their prototype and
+  its oracle are the Interface's (tehas-app/tehas-interface,
   `prototype/oracle/`);
 - R16 a front end searches the existing code first, uses what the browser
   offers natively, and reviews Modern Web Guidance 1.x for the features
@@ -252,13 +255,13 @@ adds it to `retired.names`, and `crates/xtask/tests/it/retired.rs` fails when it
 comes back anywhere but tests and docs. The list's header names the files it
 reads.
 
-`api/surface-2.3.txt` lists every public name, written by `cargo xtask
+`api/surface-2.4.txt` lists every public name, written by `cargo xtask
 surface` from the code; `docs/contract.md` says what is public.
 `api/surface-2.0.txt` is 2.0's list as released, never written again.
 `crates/xtask/tests/it/surface.rs` fails when a name of the 2.0 list is gone
 from the code without its line in `api/surface-2.1-departures.txt` or
 `api/surface-2.3-departures.txt`, when a
-departure is still in the code, and when the 2.3 list is stale. A change
+departure is still in the code, and when the 2.4 list is stale. A change
 that adds a command, flag, setting, route, label or other public name runs
 `cargo xtask surface` and commits the file. One that deletes a public name
 does the same and adds the name to `retired.names`, and only before the

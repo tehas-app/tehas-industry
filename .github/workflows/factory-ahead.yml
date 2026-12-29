@@ -1,0 +1,157 @@
+# Industry's tests against the factory ahead of the pin: once a day, the
+# workspace's tests run with vendor/tehas taken from tehas-factory's main
+# and, apart, from its newest prerelease tag ahead of the pin, so a change
+# there that breaks what industry calls is seen before the pin moves
+# (tehas-app/tehas-industry#3459). The factory guards its own side with an
+# add-only test of its surface; this is the consumer's half. GitHub starts
+# a schedule from the default branch alone, so main is held to main: work on
+# a branch of a next minor is seen here once it is on the main of both, or
+# once a prerelease of it is tagged.
+#
+# It only reports, in the job's summary. No pull request and no push starts
+# it, it gates nothing, it opens no issue, and it never commits or pushes
+# the folder it takes: `cargo xtask tehas trial` writes it in the job's
+# checkout alone, and a trial of main names a branch that every check
+# refuses. It is the one workflow a schedule starts
+# (crates/testing/tests/it/workflows.rs). While a run of the release
+# workflow is under way, it tries nothing and says so.
+#
+# The tests are the workspace's, under the pinned cargo nextest as
+# scripts/verify.sh runs them, each tried up to three times, but for
+# xtask's vendored:: tests, which hold the folder to a signed pin and so
+# always fail on a trial, and on the prerelease leg the two that name the
+# pinned tag. CI is unset for them, so the test that runs a
+# script in Node skips as it does on a laptop: verify.yml covers it.
+# Cargo.lock may move with the vendored crates, so the build is not
+# --locked; the summary says when it moved.
+name: factory-ahead
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: factory-ahead
+  cancel-in-progress: false
+jobs:
+  trial:
+    if: github.repository == 'tehas-app/tehas-industry'
+    # The org's own runner: rustup, cargo, curl and git on its PATH.
+    runs-on: [self-hosted, tehas]
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: the cargo build kept between runs
+        run: |
+          # Outside the workspace, so the checkout's git clean keeps it: one
+          # per runner instance, so two jobs never wait on each other's lock.
+          dir=$HOME/.cache/tehas-industry-target/$RUNNER_NAME-ahead
+          mkdir -p "$dir"
+          echo "CARGO_TARGET_DIR=$dir" >> "$GITHUB_ENV"
+      - name: cargo nextest at the pinned version
+        env:
+          # A new version: its release's cargo-nextest-<version>-x86_64-
+          # unknown-linux-gnu.tar.gz and the sha256 GitHub gives for it.
+          NEXTEST_VERSION: 0.9.152
+          NEXTEST_SHA256: d039b43c3e0958441b6ad0a39c8884d018b3d2e8fb9928f209074b1100b5e17a
+        run: |
+          # The runner of the workspace's tests (scripts/verify.sh). The sum
+          # is checked before anything is unpacked, and only the program is.
+          dir=$RUNNER_TEMP/nextest
+          rm -rf "$dir" && mkdir -p "$dir"
+          curl -q -fsSL --proto '=https' --tlsv1.2 --retry 3 --retry-all-errors \
+            -o "$dir/nextest.tar.gz" \
+            "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-$NEXTEST_VERSION/cargo-nextest-$NEXTEST_VERSION-x86_64-unknown-linux-gnu.tar.gz"
+          echo "$NEXTEST_SHA256  $dir/nextest.tar.gz" | sha256sum -c -
+          tar -xzf "$dir/nextest.tar.gz" -C "$dir" --no-same-owner cargo-nextest
+          rm -f "$dir/nextest.tar.gz"
+          "$dir/cargo-nextest" nextest --version | head -n 1 | grep -qF "cargo-nextest $NEXTEST_VERSION "
+          echo "$dir" >> "$GITHUB_PATH"
+      - name: the tests against the factory's main and its newest prerelease
+        env:
+          CI: ""
+          RUNS: https://api.github.com/repos/${{ github.repository }}/actions/workflows/release.yml/runs?per_page=20
+        run: |
+          # Not while a release runs its gate on these machines: a run of
+          # release.yml that has not ended. When GitHub does not answer, the
+          # step fails.
+          runs=$(curl -q -fsS --proto '=https' --max-time 60 "$RUNS")
+          busy=$(echo "$runs" | grep -cE '"status": *"(queued|in_progress|waiting|pending|requested)"' || true)
+          if [ "$busy" != 0 ]; then
+            echo "A release run is under way, so nothing was tried today." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          # main: the head of tehas-factory's main, unsigned. prerelease: its
+          # newest prerelease tag ahead of the pin, signed and checked as a
+          # pull is; with none ahead, the leg says so and passes. Each leg
+          # starts from the checkout as committed.
+          git checkout -q -- . && git clean -fdq -- vendor crates
+          pinned=$(cat vendor/tehas/PIN)
+          # Main is source, not a packed release: the pack resolves
+          # PI_RUKAS_FOLLOW in host/versions.env to a commit, so these two
+          # laws of a packed release's bytes fail on any source.
+          source_not_release='test(=workshop::the_release_pins_pi_rukas_by_commit) | test(=create::the_vendored_bootstrap_root_part_run_again_at_its_tag_converges)'
+          # These two name the pinned tag on purpose, so a moved pin fails them.
+          names_the_pin='test(=host_front::a_fresh_host_install_takes_the_version_the_pin_names) | test(=adapter::the_adapter_pin_reads_and_names_every_member)'
+          failed=
+          for leg in main prerelease; do
+            git checkout -q -- . && git clean -fdq -- vendor crates
+            log=$RUNNER_TEMP/$leg.log
+            rc=0
+            tried=
+            none=
+            if ! cargo xtask tehas trial "$leg" > "$log" 2>&1; then
+              rc=1
+            elif grep -q '^vendor/tehas: no prerelease ahead of ' "$log"; then
+              tried=nothing
+              none=1
+            else
+              tried="\`$(cat vendor/tehas/PIN)\`, commit \`$(sed -n 's/^commit //p' vendor/tehas/MANIFEST)\`"
+              filter='not (package(xtask) & test(/^vendored::/))'
+              if [ "$leg" = main ]; then
+                filter="$filter & not ($source_not_release)"
+              else
+                filter="$filter & not ($names_the_pin)"
+              fi
+              # A test of time that fails once under the load of the whole
+              # run is tried again, so a slow moment is not a break.
+              # The tests' own lines on what they skipped stay in the log.
+              GITHUB_STEP_SUMMARY='' cargo nextest run --workspace --all-targets --no-fail-fast --retries 2 \
+                --cargo-quiet --show-progress none --status-level fail \
+                --final-status-level flaky --failure-output final -E "$filter" >> "$log" 2>&1 || rc=$?
+            fi
+            {
+              echo "### $leg"
+              echo
+              echo "Pinned: \`$pinned\`. Tried: ${tried:-nothing, the trial itself failed}."
+              echo
+              git diff --quiet -- Cargo.lock || echo "Cargo.lock moved with the vendored crates."
+              echo
+              if [ -n "$none" ]; then
+                echo "No prerelease ahead of \`$pinned\`, so nothing was tested."
+              elif [ "$rc" = 0 ]; then
+                echo "Every test passed."
+              else
+                echo "It failed. The first failures:"
+                echo
+                echo '```'
+                # nextest's final lines, then what stopped a build.
+                sed -n '/^ *Summary \[/,$p' "$log" |
+                  grep -E '^ +(TRY [0-9]+ )?[A-Z]+[A-Z0-9 -]* \[ *[0-9.]+s\] ' | head -n 40 || true
+                grep -E '^error(\[|:)' "$log" | grep -vx 'error: test run failed' | head -n 20 || true
+                echo '```'
+              fi
+              echo
+            } >> "$GITHUB_STEP_SUMMARY"
+            if [ "$rc" != 0 ]; then
+              failed="$failed $leg"
+              echo "::group::the end of the $leg leg's log"
+              tail -n 200 "$log"
+              echo "::endgroup::"
+            fi
+          done
+          git checkout -q -- . && git clean -fdq -- vendor crates
+          [ -z "$failed" ]

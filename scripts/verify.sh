@@ -17,8 +17,8 @@
 #                        signed v2.0.0 release on the settings of
 #                        deploy/README.md, "Obeya from 2.0", and
 #                        this tree after the signed v2.1.0 release and
-#                        after the signed v2.2.3 one, with a way back to
-#                        it, on their settings, secrets and state
+#                        after the signed v2.2.3 and v2.3.1 ones, with a
+#                        way back to each, on their settings, secrets and state
 #                        (cargo xtask hop)
 #   scripts/verify.sh --changed
 #                        the light check of a pull request: the steps up
@@ -30,25 +30,31 @@
 #                        checks scan the whole tree. The millwright scripts'
 #                        cases and the hops run when the change reaches a
 #                        package they run (millwright; xtask, for the
-#                        hops from 2.1 and 2.2 industry too, and for the
-#                        one from 2.2 millwright) through its normal
+#                        hops from 2.1, 2.2 and 2.3 industry too, and for the
+#                        ones from 2.2 and 2.3 millwright) through its normal
 #                        dependencies. A change outside crates/ and
 #                        docs/ tests everything. It stops at the first step
 #                        that fails and names on a "note" line what it left
 #                        out.
 #   scripts/verify.sh --alpha
 #                        the gate of an alpha's release: the whole gate
-#                        without the hop, which std4 section 7 and the
-#                        owner leave to a beta, a candidate and a final.
+#                        without the hops, which a job of the release runs
+#                        for every tag.
 #
 # The steps run by cost, the cheapest first. The tests run under cargo
 # nextest, every test of every program in one pool; where nextest is not
 # installed cargo test runs them, one program after the other, and a "note"
 # line says so, except under CI, where that fails. Needs cargo with rustfmt
 # and clippy, git and python3. Any other missing tool is a failure, not a
-# skip, but for bwrap in the light check: without it the hops from 2.1 and 2.2 are
-# skipped there, and the line says so. The whole gate fails without it. Cargo fetches the crates the first time it builds, and the hop steps
-# download the v2.0.0, v2.1.0 and v2.2.3 releases the first time they run,
+# skip, but for bwrap in the light check: without it the hops from 2.1, 2.2 and
+# 2.3 are skipped there, and the line says so. The whole gate fails without it,
+# but where its workflow gives the hops to a job of their own and names it in
+# INDUSTRY_HOPS_JOB: then it names that job in their place. So it is with the tests
+# that need a sandbox (cargo xtask sandboxed): without bwrap they fail in the whole
+# gate, are left to that job where one is named, and are passed over in the light
+# check, which says how many. Cargo fetches the crates the first time it builds,
+# and the hop steps
+# download the v2.0.0, v2.1.0, v2.2.3 and v2.3.1 releases the first time they run,
 # keeping them in ~/.cache/tehas-industry-hop by tag: without the network and with
 # nothing kept, a step fails and says why. Prints one line per step, "ok" for one
 # that ran whole, "skip" for one that did not, and under it what it left out.
@@ -75,6 +81,13 @@ case "${1:-}" in
     ;;
 esac
 left=()
+# The whole gate leaves the hops, and the tests that need a sandbox, to another
+# job where its workflow names one.
+# Only there: anywhere else they run here, or fail. The gate's own cases do not
+# inherit the name.
+hops_job=
+if [ "$changed" = 0 ] && [ "${GITHUB_ACTIONS:-}" = true ]; then hops_job=${INDUSTRY_HOPS_JOB:-}; fi
+unset INDUSTRY_HOPS_JOB
 
 # The red list of the alpha stage (tehas-app/tehas-industry#2989): while this
 # file stands, a tests step whose every failure is a test it names ends green
@@ -126,6 +139,7 @@ test_step() { # name [filterset]
   local out rc=0 reds bad=
   runs "$1" || return 0
   out=$(tests "${2:-}" 2>&1) || rc=$?
+  sandboxed
   # A run cut short by a signal leaves tests unrun: nothing is tolerated
   # then, as the nextest warning names them.
   if [ "$rc" != 0 ] && [ -f "$red_list" ] && ! grep -q 'not run due to' "$tmp/tests"; then
@@ -153,6 +167,16 @@ test_step() { # name [filterset]
     echo "note  not on the red list, $(printf '%s\n' "$bad" | wc -l | tr -d ' '): $(printf '%s\n' "$bad" | head -n 40 | paste -sd ',' - | sed 's/,/, /g')"
 }
 
+# What became of the tests that need a sandbox, when not all of them had to run.
+sandboxed() {
+  local over
+  if [ -n "$hops_job" ]; then
+    echo "skip  the tests that need a sandbox, where there is none: the job $hops_job of this workflow runs them all, and is red where it cannot"
+  elif over=$(grep -cE '^ *\*\*\* SKIPPED' "$tmp/tests"); then
+    echo "skip  $over tests that need a sandbox, which this machine does not give: they passed themselves over"
+  fi
+}
+
 # The tests: nextest where it is installed, over the filterset in $1 when
 # one is given. A run of no test fails: the selection names packages that
 # hold tests, and the whole workspace holds many.
@@ -165,18 +189,27 @@ tests() { # [filterset]
   # read, runs them all, so that one run names every fault: a run cut short
   # would hide the failures the reader has to weigh.
   [ "$changed" = 0 ] || [ -f "$red_list" ] || keep_on=()
+  # A test that needs a sandbox and finds none fails here in the whole gate, and
+  # no caller lets it off, unless a job of the workflow has them. The light check
+  # keeps the words of the tests that passed, which say that they did not run.
+  local need=() words=()
+  if [ "$changed" = 1 ]; then
+    words=(--success-output final)
+  elif [ -z "$hops_job" ]; then
+    need=(env MW_REQUIRE_SANDBOX=1)
+  fi
   if cargo nextest --version >/dev/null 2>&1; then
-    cargo nextest run --workspace --all-targets --locked --cargo-quiet \
+    "${need[@]}" cargo nextest run --workspace --all-targets --locked --cargo-quiet \
       --show-progress none --status-level pass --final-status-level fail \
-      --failure-output final --no-tests fail "${keep_on[@]}" ${1:+-E "$1"} >"$out" 2>&1 || rc=$?
+      --failure-output final --no-tests fail "${words[@]}" "${keep_on[@]}" ${1:+-E "$1"} >"$out" 2>&1 || rc=$?
     grep -q '^ *Summary \[' "$out" || [ "$rc" != 0 ] || rc=1
   else
-    cargo test --workspace --all-targets --locked "${keep_on[@]}" >"$out" 2>&1 || rc=$?
+    "${need[@]}" cargo test --workspace --all-targets --locked "${keep_on[@]}" >"$out" 2>&1 || rc=$?
   fi
   # The names of what failed first, then the run's own last lines: the step
   # prints forty lines of what it is given.
   if [ "$rc" != 0 ]; then
-    sed -n '/^ *Summary \[/,$p' "$out" | grep -E '^ +[A-Z]+[A-Z0-9 -]* \[ *[0-9.]+s\] ' | grep -v Summary | head -n 20
+    sed -n '/^ *Summary \[/,$p' "$out" | grep -E '^ +[A-Z]+[A-Z0-9 -]* \[ *[0-9.]+s\] ' | grep -vE '^ +(PASS|LEAK|Summary) ' | head -n 20
     grep -E '^test .* FAILED$' "$out" | head -n 20
     # Without the tests that passed: a run that ends before its summary has
     # its failures among them.
@@ -288,8 +321,10 @@ if reaches millwright; then
     env INDUSTRY_MILLWRIGHT="$target/debug/industry-millwright" \
     skills/millwright/scripts/test.sh
 fi
-if [ "$alpha" = 1 ]; then
-  echo "skip  the hop (an alpha: a beta runs it)"
+if [ -n "$hops_job" ]; then
+  echo "skip  the hops from the released versions: the job $hops_job of this workflow runs them all, and is red where it cannot"
+elif [ "$alpha" = 1 ]; then
+  echo "skip  the hops (an alpha's gate: a job of the release runs them)"
 else
   # A host on 2.0 follows the guide with 2.0's program: it must read each
   # state before the upgrade and refuse the one in 2.1's names (#2335). It
@@ -298,16 +333,16 @@ else
     step "the 2.0 release on the guide from 2.0 (cargo xtask hop)" \
       cargo run -q -p xtask --locked -- hop 2.0
   fi
-  # What 2.1 and 2.2 wrote on a host, this tree goes on from
-  # (tehas-app/tehas-industry#3199), side by side in one run. Both hops start
+  # What 2.1, 2.2 and 2.3 wrote on a host, this tree goes on from
+  # (tehas-app/tehas-industry#3199), side by side in one run. All three start
   # this tree's industry, which xtask is not built from, and its
   # industry-workshop, which is of a package xtask is built from, and its
-  # industry-interface. The one from 2.2 starts its industry-millwright too.
+  # industry-interface. Those from 2.2 and 2.3 start its industry-millwright too.
   hops=()
   if reaches xtask || reaches industry || reaches interface; then
-    hops=(2.1 2.2)
+    hops=(2.1 2.2 2.3)
   elif reaches millwright; then
-    hops=(2.2)
+    hops=(2.2 2.3)
   fi
   if [ "${#hops[@]}" -gt 0 ]; then
     # The gate of a beta, a candidate and a final leaves nothing out.

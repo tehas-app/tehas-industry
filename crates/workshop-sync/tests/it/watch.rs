@@ -17,6 +17,7 @@ use workshop_sync::Store;
 use workshop_sync::open_work::{self, QueueSite};
 use workshop_sync::{Gate, NO_WATCH, Watched, noted_path, read_mark, write_mark};
 
+use crate::reads::Host;
 use crate::support::{self, Hubbed};
 
 use testing::fake_mcp;
@@ -68,19 +69,23 @@ impl workshop_sync::Orders for FakeOrders {
 
 /// The start order of a factory with `features`, and what it was sent.
 fn ordering(features: Vec<&'static str>) -> (workshop_sync::Ordering, Arc<Mutex<Vec<Vec<u64>>>>) {
-    let asked = Arc::new(Mutex::new(Vec::new()));
-    let orders = FakeOrders {
-        features,
-        asked: Arc::clone(&asked),
-    };
-    (workshop_sync::Ordering::new(Arc::new(orders)), asked)
+    let asked = Arc::default();
+    (ordering_into(features, Arc::clone(&asked)), asked)
+}
+
+/// The same, which keeps what it is sent in `asked`.
+pub fn ordering_into(
+    features: Vec<&'static str>,
+    asked: Arc<Mutex<Vec<Vec<u64>>>>,
+) -> workshop_sync::Ordering {
+    workshop_sync::Ordering::new(Arc::new(FakeOrders { features, asked }))
 }
 
 /// Every feature industry needs, as a tehas 2.0 factory lists them.
 const NEEDED_FEATURES: [&str; factory_api::NEEDED.len()] = factory_api::NEEDED;
 
 #[derive(Default)]
-struct Double(Mutex<Vec<Input>>);
+pub struct Double(pub Mutex<Vec<Input>>);
 
 impl Sink for Double {
     fn input(&self, i: Input) {
@@ -95,6 +100,7 @@ struct Setup {
     session: Arc<Double>,
     watched: Arc<Watched>,
     _fake: fake_mcp::Fake,
+    _host: Host,
     /// The World the factory's tickets are read from through its queue site.
     world: World,
 }
@@ -113,6 +119,7 @@ fn setup(script: fake_mcp::Script) -> Setup {
     let sink: Arc<dyn Sink> = session.clone();
     let app = Hubbed::new(store.clone(), notify, vec![(FACTORY.to_string(), sink)]);
     let fake = fake_mcp::start(script);
+    let host = Host::over_mcp(FACTORY);
     let watched = Arc::new(Watched {
         name: FACTORY.into(),
         repo: "acme/acme-web".into(),
@@ -123,7 +130,7 @@ fn setup(script: fake_mcp::Script) -> Setup {
         tickets: Tickets::Labels,
         milestones: settings::Milestones::Industry,
         login: APP_LOGIN.into(),
-        mcp: Arc::new(mcp::Client::new(&fake.url, fake_mcp::KEY.into()).unwrap()),
+        factory: host.factory(&fake.url),
         queue: QueueSite::new(Arc::new(FakeSite::new(&world))),
         ordering: ordering(NEEDED_FEATURES.to_vec()).0,
     });
@@ -134,6 +141,7 @@ fn setup(script: fake_mcp::Script) -> Setup {
         session,
         watched,
         _fake: fake,
+        _host: host,
         world,
     }
 }
@@ -150,7 +158,7 @@ impl Setup {
     }
 }
 
-async fn until(what: &str, done: impl Fn() -> bool) {
+pub async fn until(what: &str, done: impl Fn() -> bool) {
     for _ in 0..200 {
         if done() {
             return;
@@ -318,6 +326,7 @@ fn setup_queue_faulty(
         },
     };
     let (ordering, asked) = ordering(features);
+    let host = Host::over_mcp(FACTORY);
     let watched = Arc::new(Watched {
         name: FACTORY.into(),
         repo: "acme/acme-web".into(),
@@ -328,7 +337,7 @@ fn setup_queue_faulty(
         tickets,
         milestones: settings::Milestones::Industry,
         login: APP_LOGIN.into(),
-        mcp: Arc::new(mcp::Client::new(&fake.url, fake_mcp::KEY.into()).unwrap()),
+        factory: host.factory(&fake.url),
         queue,
         ordering,
     });
@@ -339,6 +348,7 @@ fn setup_queue_faulty(
         session,
         watched,
         _fake: fake,
+        _host: host,
         world,
     };
     (setup, asked)
@@ -1246,7 +1256,7 @@ fn a_stalled_issue_is_said_with_its_reason() {
     assert_eq!(
         workshop_sync::held_lines("web", &mut said, &held),
         [
-            "web: #7 held out of the start order: the factory refused it on 2 syncs running while it was first and a lane was free: its question on record could not be read"
+            "web: #7 held out of the start order: the factory refused it on 2 syncs running while it was first and a lane was free: \"its question on record could not be read\""
         ]
     );
 }

@@ -959,14 +959,36 @@ fn a_session_is_shown_the_record_of_its_own_factory_alone() {
         assert!(!unit.iter().any(|line| line.contains(other.factory)));
     }
     let whole = lines(&f, &format!("{UNITS}/industry-workshop.service"));
-    assert!(
-        !whole
-            .iter()
-            .any(|line| line.contains("/var/lib/industry-read"))
-    );
+    let of_records = |line: &&String| line.contains("/var/lib/industry-read");
+    let named: Vec<_> = whole.iter().filter(of_records).collect();
+    assert_eq!(named.len(), 1, "{named:?}");
+    let told: Vec<_> = words(&whole, "ExecStart=");
+    let after = |flag: &str| told[told.iter().position(|w| w == flag).unwrap() + 1].clone();
+    assert_eq!(after("--read-records"), at.as_str());
+    let keys = service_containers::read_keys_folder();
+    assert_eq!(after("--read-keys"), keys);
     let adapter = adapter(&f, MILLS[0].repository);
     let hidden = words(&adapter, "InaccessiblePaths=");
     assert!(hidden.contains(&"-/var/lib/industry-read".to_owned()));
+}
+
+/// A host of before has no record of how a factory is read, and one that is
+/// missing stops its reads. So each has its first, and the container is shown
+/// them, before the workshop that goes by them starts.
+#[test]
+fn the_records_are_there_before_the_workshop_starts() {
+    let w = rows_world();
+    let records = w.l.read_records();
+    assert!(!records.exists());
+    let f = with_users(first(&w));
+    f.fail(STARTS);
+    assert!(run(&f, &w).is_err());
+    for mill in &MILLS {
+        let record = factory_read::Record::read(&records, mill.factory, chrono::Utc::now());
+        assert_eq!(*record.unwrap().road(), factory_read::Road::Mcp);
+    }
+    let ran = f.ran();
+    assert!(position(&ran, "show workshop ") < position(&ran, STARTS));
 }
 
 /// Nothing that is written for a factory's sessions tells of another.
@@ -1428,12 +1450,11 @@ fn a_run_that_writes_nothing_says_nothing_of_a_stopped_workshop() {
     let Err(Stop::Failed(why)) = done else {
         panic!("the run went on: {said:#?}");
     };
-    let on = SERVED_BY == ServedBy::Program;
     let says = |what: &str| said.iter().any(|l| l.contains(what));
-    assert_eq!(says("already applied"), !on, "{said:#?}");
+    assert!(!says("already applied"), "{said:#?}");
     let again = "the workshop does not run: it is started again";
-    assert_eq!(says(again), on, "{said:#?}");
-    assert_eq!(why.contains("the workshop is stopped"), on, "{why}");
+    assert!(says(again), "{said:#?}");
+    assert!(why.contains("the workshop is stopped"), "{why}");
 }
 
 const APPLIED_LINE: &str = "workshop's files, programs and skills: already applied";
@@ -1587,33 +1608,30 @@ fn steps_of(f: &Fake) -> Vec<String> {
 /// stopped or started: the workshop and the other factory's sessions go on.
 #[test]
 fn a_socket_that_does_not_listen_is_started_alone() {
-    use service_containers::workshop::ServedBy;
-    for by in [ServedBy::Program, ServedBy::Workshop] {
-        for mill in &MILLS {
-            let w = rows_world();
-            let before = with_users(first(&w));
-            crate::program::run_served_by(by, &before, &w).unwrap();
-            let f = with_users(next(&before, &w));
-            listening(&f, mill, 3);
-            let said = crate::program::run_served_by(by, &f, &w).unwrap();
-            let line = format!(
-                "the chat of {} does not listen for its sessions: its socket is started",
-                mill.factory
-            );
-            let of_chats: Vec<&String> = said
-                .iter()
-                .filter(|l| l.contains("does not listen"))
-                .collect();
-            assert_eq!(of_chats, [&line], "{said:#?}");
-            assert!(said.iter().any(|l| l == APPLIED_LINE), "{said:#?}");
-            let starts = ["enable", "restart"].map(|verb| {
-                format!(
-                    "exec workshop: systemctl {verb} industry-agent-{}.socket",
-                    mill.id
-                )
-            });
-            assert_eq!(steps_of(&f), starts, "{said:#?}");
-        }
+    for mill in &MILLS {
+        let w = rows_world();
+        let before = with_users(first(&w));
+        run(&before, &w).unwrap();
+        let f = with_users(next(&before, &w));
+        listening(&f, mill, 3);
+        let said = run(&f, &w).unwrap();
+        let line = format!(
+            "the chat of {} does not listen for its sessions: its socket is started",
+            mill.factory
+        );
+        let of_chats: Vec<&String> = said
+            .iter()
+            .filter(|l| l.contains("does not listen"))
+            .collect();
+        assert_eq!(of_chats, [&line], "{said:#?}");
+        assert!(said.iter().any(|l| l == APPLIED_LINE), "{said:#?}");
+        let starts = ["enable", "restart"].map(|verb| {
+            format!(
+                "exec workshop: systemctl {verb} industry-agent-{}.socket",
+                mill.id
+            )
+        });
+        assert_eq!(steps_of(&f), starts, "{said:#?}");
     }
 }
 
@@ -1692,12 +1710,10 @@ fn a_socket_that_is_not_known_to_listen_stops_the_run() {
     assert_eq!(steps_of(&f), [""; 0]);
 }
 
-/// Which keys are to be renewed is kept before the first of the steps, also
-/// where the names change in the middle of them: wherever such a run stops, the
-/// next one and the doctor have it.
+/// Which keys are to be renewed is kept before the first of the steps: wherever
+/// such a run stops in them, the next one and the doctor have it.
 #[test]
 fn which_keys_are_to_be_renewed_is_kept_before_any_step() {
-    use service_containers::workshop::ServedBy;
     let w = rows_world();
     let kept = w.l.root.join("var/lib/industry-chat-keys");
     let new = of_before(with_users(first(&w)), false, 0);
@@ -1711,7 +1727,7 @@ fn which_keys_are_to_be_renewed_is_kept_before_any_step() {
     // The first of the steps is the second that forgets what was applied: the
     // stop of a workshop without its sockets has the other, before all else.
     let forgets = "rm -f -- /var/lib/industry-workshop.applied";
-    for stop in [forgets, "part acme-web ", "systemctl restart caddy"] {
+    for stop in [forgets, "part acme-web "] {
         assert!(!kept.exists());
         let f = of_before(with_users(next(&new, &w)), true, 0);
         applied_is(&f, "of 2.2");
@@ -1730,7 +1746,7 @@ fn which_keys_are_to_be_renewed_is_kept_before_any_step() {
         } else {
             f.fail(stop);
         }
-        let done = crate::program::run_served_by(ServedBy::Program, &f, &w);
+        let done = run(&f, &w);
         assert!(done.is_err(), "{stop}: {:#?}", f.ran());
         assert!(f.ran().iter().any(|l| l.contains(stop)), "{:#?}", f.ran());
         let text = std::fs::read_to_string(&kept).unwrap_or_else(|e| panic!("{stop}: {e}"));

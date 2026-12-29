@@ -722,3 +722,19 @@ fn an_envelope_no_raise_makes_is_refused_and_reaches_no_listener() {
         assert_eq!(d.raise_envelope(&s.bare).refused, None, "{:?}", s.name);
     }
 }
+
+/// The word is one text everywhere: in an event, in the store and in the
+/// analytics.
+#[test]
+fn each_fault_class_is_written_as_its_word() {
+    let words = FaultClass::ALL.map(FaultClass::as_str);
+    assert_eq!(words, ["model", "provider", "limit", "platform", "unknown"]);
+    for class in FaultClass::ALL {
+        assert_eq!(to_node(&class).unwrap(), text(class.as_str()));
+        assert_eq!(
+            from_node::<FaultClass>(text(class.as_str())).unwrap(),
+            class
+        );
+    }
+    assert!(from_node::<FaultClass>(text("tooling")).is_err());
+}

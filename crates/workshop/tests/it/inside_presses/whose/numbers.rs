@@ -16,24 +16,22 @@ async fn a_said_key_is_found_by_the_login_alone_where_its_row_has_that_alone() {
         (PERSON, "2", true),
         (PERSON, "", true),
     ] {
-        for web in [false, true] {
-            let what = format!("{row} by {number:?} {web}");
-            let mut r = rig().await;
-            r.does(web, 21).await;
-            r.db()
-                .execute("UPDATE said_keys SET login = ?1", [row])
-                .unwrap();
-            r.next_signs_in(PERSON, number);
-            let p = press(21);
-            let control = Press {
-                window: p.window,
-                ..press(24)
-            };
-            assert_eq!(r.by(web, &control).await.0, 200);
-            let answer = r.by(web, &p).await;
-            assert_eq!(answer, (200, json!({"ok": true})), "{what}");
-            assert_eq!(r.made(21), if found { 1 } else { 2 }, "{what}");
-            assert_eq!(r.said_by()[0], row, "{what}");
-        }
+        let what = format!("{row} by {number:?}");
+        let mut r = rig().await;
+        r.does(21).await;
+        r.db()
+            .execute("UPDATE said_keys SET login = ?1", [row])
+            .unwrap();
+        r.next_signs_in(PERSON, number);
+        let p = press(21);
+        let control = Press {
+            window: p.window,
+            ..press(24)
+        };
+        assert_eq!(r.pressed(PERSON, &control).await.0, 200);
+        let answer = r.pressed(PERSON, &p).await;
+        assert_eq!(answer, (200, json!({"ok": true})), "{what}");
+        assert_eq!(r.made(21), if found { 1 } else { 2 }, "{what}");
+        assert_eq!(r.said_by()[0], row, "{what}");
     }
 }

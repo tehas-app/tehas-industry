@@ -1,0 +1,8 @@
+{
+ "asked": {
+  "the one that waits": ["3ba5c9d379ed"]
+ },
+ "said": {
+  "3ba5c9d379ed": {"status":504,"headers":["cache-control: private, no-store","content-type: application/problem+json","x-content-type-options: nosniff"],"body":{"type":"urn:tehas:industry:internal","title":"An earlier press on this ticket is still under way. Load the page again and look before you press again.","status":504}}
+ }
+}

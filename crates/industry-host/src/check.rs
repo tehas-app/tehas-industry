@@ -7,9 +7,8 @@
 //! `doctor` asks whether systemd gives each service its secrets.
 
 use service_containers::workshop::{
-    NobodyAnswers, PastProxy, SERVED_BY, ServedBy, annexes_led_past, annexes_unheard,
-    came_past_the_proxy, create_did_not_end, has_container, nobody_answers, sockets_not_open,
-    what_leaves_the_record,
+    NobodyAnswers, PastProxy, annexes_led_past, annexes_unheard, came_past_the_proxy,
+    create_did_not_end, has_container, nobody_answers, sockets_not_open, what_leaves_the_record,
 };
 use settings::bridge::ANNEXES_PORT;
 use std::collections::BTreeSet;
@@ -20,7 +19,7 @@ use settings::Settings;
 
 use provision::create::{self, Runner};
 use provision::layout::Layout;
-use provision::layout::{ENABLE, units};
+use provision::layout::{ENABLE, READ_FORWARD, READ_PASS, units};
 use provision::releases::EntryHost;
 use provision::{
     BRIDGE, Bridge, BridgeProbe, GuestPath, HostName, MachineHost, MachineName, MachineState,
@@ -137,11 +136,27 @@ pub fn found<R: Runner>(r: &R, name: &str) -> Result<Found, String> {
     }
 }
 
-/// The units a host with these settings runs.
-pub fn running(s: &Settings) -> Vec<&'static str> {
+/// The units a host with these settings runs. The timer of the pass over the
+/// factories' reads is one of them while a factory is read over HTTPS, which a
+/// person said yes to: a record that says so is what tells.
+pub fn running(l: &Layout, s: &Settings) -> Vec<&'static str> {
     let mut u = ENABLE.to_vec();
     if s.millwright.is_some() {
         u.push("industry-millwright.timer");
+    }
+    if !service_containers::over_https(l).is_empty() {
+        u.push(READ_PASS[0]);
+    }
+    u
+}
+
+/// Those that `init` starts: with the pass goes the workshop's way to the read
+/// ports. The check that an upgrade ends with does not ask for that one, as the
+/// workshop's own `create` brings it up to date after it.
+pub(crate) fn started(l: &Layout, s: &Settings) -> Vec<&'static str> {
+    let mut u = running(l, s);
+    if u.contains(&READ_PASS[0]) && l.units().join(READ_FORWARD).exists() {
+        u.push(READ_FORWARD);
     }
     u
 }
@@ -821,7 +836,7 @@ pub fn run<R: HostRunner>(
     s: &Settings,
     say: &mut impl FnMut(&str),
 ) -> Result<(), Vec<String>> {
-    check(r, l, s, (SERVED_BY, LastRun::Said, true, false), say)
+    check(r, l, s, (LastRun::Said, true, false), say)
 }
 
 /// [`run`] in an upgrade. Where the release in place is not this program's
@@ -835,27 +850,16 @@ pub(crate) fn run_in_upgrade<R: HostRunner>(
     (own, stopped): (bool, bool),
     say: &mut impl FnMut(&str),
 ) -> Result<(), Vec<String>> {
-    check(r, l, s, (SERVED_BY, LastRun::Said, own, stopped), say)
+    check(r, l, s, (LastRun::Said, own, stopped), say)
 }
 
 /// The check `doctor` runs: as `run`, and millwright's last run, a secret not
-/// set and a factory's archive that failed fail it.
+/// set, a factory's archive that failed and a factory's read over HTTPS that
+/// has something wrong fail it.
 /// It also names each extra milestone ([`extra_milestones`]) and each line
 /// of the secrets that may be a value with no name ([`creds::doubts`]), and
 /// what the chat does not do where public and private share the workshop.
 pub fn doctor<R: HostRunner>(
-    r: &R,
-    l: &Layout,
-    s: &Settings,
-    say: &mut impl FnMut(&str),
-) -> Result<(), Vec<String>> {
-    doctor_served_by(SERVED_BY, r, l, s, say)
-}
-
-/// [`doctor`], where `by` has the people's address: a test asks for both.
-#[doc(hidden)]
-pub fn doctor_served_by<R: HostRunner>(
-    by: ServedBy,
     r: &R,
     l: &Layout,
     s: &Settings,
@@ -866,7 +870,7 @@ pub fn doctor_served_by<R: HostRunner>(
     unnamed_pairs(l, s, say);
     let shared = service_containers::public_text_notes(r, s);
     shared.iter().for_each(|n| say(n));
-    check(r, l, s, (by, LastRun::Fails, true, false), say)
+    check(r, l, s, (LastRun::Fails, true, false), say)
 }
 
 /// Says each line of the host's secrets that may be a value with no name, by
@@ -919,10 +923,7 @@ pub fn extra_milestones<R: Runner>(r: &R, s: &Settings, say: &mut impl FnMut(&st
 fn in_words<R: Runner>(r: &R, why: NobodyAnswers) -> String {
     let to_start = match why {
         NobodyAnswers::Program(words) => return words,
-        NobodyAnswers::CreateStarts => "sudo industry workshop create".to_owned(),
-        NobodyAnswers::SystemdStarts => {
-            super::upgrade::in_container_as(r, "systemctl start industry-workshop.service")
-        }
+        NobodyAnswers::CreateStarts => "sudo industry workshop create",
     };
     format!(
         "nobody answers people: the workshop does not run (its log: journalctl -u \
@@ -966,13 +967,9 @@ fn not_looked_at<R: HostRunner>(r: &R) -> Option<String> {
 /// bridge's address, and the Interface's program believes it from the settings'
 /// one alone.
 fn proxy_elsewhere(
-    by: ServedBy,
     have: Result<Option<Bridge>, String>,
     want: Result<Ipv4Addr, String>,
 ) -> Option<String> {
-    if by == ServedBy::Workshop {
-        return None;
-    }
     let at = match (have, want) {
         (Ok(Some(Bridge::At(have, _))), Ok(want)) if have == want => return None,
         (Ok(Some(have)), Ok(want)) => format!("{BRIDGE} is at {have}, the settings want {want}"),
@@ -1021,7 +1018,7 @@ fn check<R: HostRunner>(
     r: &R,
     l: &Layout,
     s: &Settings,
-    (by, last, own_front, stopped): (ServedBy, LastRun, bool, bool),
+    (last, own_front, stopped): (LastRun, bool, bool),
     say: &mut impl FnMut(&str),
 ) -> Result<(), Vec<String>> {
     let mut failed = Vec::new();
@@ -1034,7 +1031,7 @@ fn check<R: HostRunner>(
         LastRun::Fails => failed.push(line),
         LastRun::Said => say(&line),
     });
-    for u in running(s) {
+    for u in running(l, s) {
         let active = argv_owners::systemd_argv("is-active", &["--quiet"], u);
         if !ok(r, active[0], &v(&active[1..])) {
             failed.push(format!("{u} is not running (journalctl -u {u})"));
@@ -1089,6 +1086,10 @@ fn check<R: HostRunner>(
         failed.extend(chat_keys(r, l, s, &mut |line| {
             not_known.push(line.to_owned())
         }));
+        let (wrong, notes) = service_containers::reads_doctor(r, &r.machines(), l, s);
+        // A factory's words can stand in one, whatever way they came.
+        failed.extend(wrong.iter().map(|line| redact::mask(line)));
+        notes.iter().for_each(|line| say(&redact::mask(line)));
     }
     adapter_hosts(r, l, s, last, &mut failed, say);
     let proxy = s.workshop.iter().flat_map(|_| -> Vec<String> {
@@ -1096,11 +1097,11 @@ fn check<R: HostRunner>(
         let want = settings::bridge::bridge(s).map(|(at, _)| at);
         // An upgrade makes the word right after its check, by itself.
         let asks = matches!(last, LastRun::Fails);
-        let mut proxy: Vec<String> = proxy_elsewhere(by, have, want).into_iter().collect();
+        let mut proxy: Vec<String> = proxy_elsewhere(have, want).into_iter().collect();
         if asks {
             proxy.extend(service_containers::names::word_off(r, l, s));
             proxy.extend(annex_key(r, l, s));
-            proxy.extend(past_the_proxy(&came_past_the_proxy(r, by), names.is_some()));
+            proxy.extend(past_the_proxy(&came_past_the_proxy(r), names.is_some()));
         }
         proxy
     });
@@ -1113,14 +1114,7 @@ fn check<R: HostRunner>(
     let amiss = chat.and_then(|chat| {
         if let Some(line) = not_looked_at(r) {
             Some(line)
-        } else if service_containers::workshop::people_wait(r) {
-            Some(
-                "people's requests wait: an industry workshop create has not started the \
-                 workshop at their address yet. If none runs now, run it again: sudo industry \
-                 workshop create"
-                    .to_owned(),
-            )
-        } else if let Some(why) = nobody_answers(r, by, chat.listen.port()) {
+        } else if let Some(why) = nobody_answers(r, chat.listen.port()) {
             Some(in_words(r, why))
         } else if annexes_led_past(r, l) {
             Some(format!(
@@ -1176,12 +1170,11 @@ mod tests {
 
     use super::*;
 
-    /// A bridge that is not where the settings want it is said where the
-    /// program has the people's address, and only there.
+    /// A bridge that is not where the settings want it is said.
     #[test]
     fn a_proxy_at_another_address_is_said() {
         let want = Ipv4Addr::new(192, 0, 2, 1);
-        let said = |have| proxy_elsewhere(ServedBy::Program, have, Ok(want));
+        let said = |have| proxy_elsewhere(have, Ok(want));
         assert_eq!(said(Ok(Some(Bridge::At(want, 24)))), None);
         let moved = || Ok(Some(Bridge::At(Ipv4Addr::new(192, 0, 2, 9), 24)));
         for (have, words) in [
@@ -1194,9 +1187,8 @@ mod tests {
             assert!(line.contains(words), "{line}");
             assert!(line.contains("count as one"), "{line}");
         }
-        let unset = proxy_elsewhere(ServedBy::Program, moved(), Err("no [gateway]".to_owned()));
+        let unset = proxy_elsewhere(moved(), Err("no [gateway]".to_owned()));
         assert!(unset.unwrap().starts_with("no [gateway]. "));
-        assert_eq!(proxy_elsewhere(ServedBy::Workshop, moved(), Ok(want)), None);
     }
 
     /// It blames no proxy of the operator's own, which it cannot know, and on a

@@ -26,7 +26,7 @@ fn the_certificates_are_read_with_the_factorys_time() {
     let bytes = answer("read-cert-show.old");
     let show = Body::new(&bytes, MOST).unwrap().cert_show().unwrap();
     assert_eq!(show.state.word, PortWord::Old);
-    assert_eq!((show.now - show.state.written.unwrap()).num_minutes(), 241);
+    assert_eq!((show.now - show.state.written.unwrap()).num_minutes(), 120);
 
     let bytes = answer("read-cert-make.full");
     let made = Body::new(&bytes, MOST).unwrap().cert_made().unwrap();
@@ -50,6 +50,19 @@ fn the_keys_are_listed_and_removed_by_their_ids() {
     let life = |k: &KeyRow| Some((k.ends? - k.made?).num_days());
     let lives: Vec<_> = list.keys.iter().map(life).collect();
     assert_eq!(lives, [Some(90), Some(90), None]);
+
+    // Those of a closed store, and a list that lacks a key: neither is taken for good.
+    let bytes = answer("read-key-list.closed");
+    let list = Body::new(&bytes, MOST).unwrap().key_list().unwrap();
+    let states: Vec<_> = list.keys.iter().map(|k| k.state).collect();
+    assert_eq!(
+        states,
+        [KeyState::Removed, KeyState::Closed, KeyState::Ended]
+    );
+    assert!(list.closed.is_some() && list.standing().count() == 2);
+    let bytes = answer("read-key-list.short");
+    let list = Body::new(&bytes, MOST).unwrap().key_list().unwrap();
+    assert!(list.closed.is_none() && list.keys[0].state == KeyState::Good);
 
     let bytes = answer("read-key-remove.unreadable");
     let gone = Body::new(&bytes, MOST).unwrap().keys_removed().unwrap();

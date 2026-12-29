@@ -131,3 +131,6 @@ logs/protolab.log.1
 # The panels' copy for the dashboard, which left core in 2.0: nothing writes
 # or reads it, and the docs server would serve the last one for ever.
 live/panels.json
+# What the poll gave a session that planned a large issue as one for a single
+# cycle: nothing starts such a session.
+lib/refine-brief.md

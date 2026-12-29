@@ -19,6 +19,7 @@ use std::sync::{Arc, Mutex};
 
 use factory_api::OrderShow;
 use factory_api::mcp::StatusAnswer;
+use factory_read::Factory;
 use port_site::callers::WORKSHOP_SYNC;
 use port_site::entry::{
     GIT_FILES, SHIPPED_LIST, SHIPPED_PIN, SHIPPED_WORLD, adapter, git_files, label,
@@ -39,6 +40,7 @@ use tehas_ports::{
     Unread, Window, WorkItem,
 };
 
+use crate::factory_words;
 use crate::holders::{self, Holders, Judged};
 use crate::ports::Orders;
 use crate::tickets::{LabelEvent, Read};
@@ -1245,7 +1247,21 @@ pub struct Rules<'a> {
     pub holds: &'a KeptHolds,
 }
 
-/// How many cycles the factory says are running, from `factory_status`.
+/// The factory's status, by the road that its record names now. One that leaves
+/// out a fact is refused: taken for an answer it would say that nothing runs.
+async fn status(factory: &Factory) -> Result<StatusAnswer, String> {
+    let read = async { factory.reads()?.status().await };
+    let status = read.await.map_err(|e| {
+        let why = factory_words::unread(factory, &e);
+        format!("the factory's status could not be read: {why}")
+    })?;
+    status.answer().cloned().ok_or_else(|| {
+        "the factory's status could not be read: it leaves out a fact that the queue rests on"
+            .to_owned()
+    })
+}
+
+/// How many cycles the factory says are running.
 /// An answer without a status, or of another repository, is refused, and
 /// the start order is left as it is.
 fn running(status: &StatusAnswer, repo: &str) -> Result<u32, String> {
@@ -1256,7 +1272,8 @@ fn running(status: &StatusAnswer, repo: &str) -> Result<u32, String> {
         && !r.eq_ignore_ascii_case(repo)
     {
         return Err(format!(
-            "factory_status is of {r}, not {repo}: the MCP setting names another factory"
+            "the factory's status is of {}, not {repo}: another factory answers where this one is read",
+            factory_words::quoted(r)
         ));
     }
     let building = status.queue.building.unwrap_or(0);
@@ -1268,13 +1285,14 @@ const DECISIONS: u32 = 200;
 
 /// The newest decision of each issue the factory's dispatcher logged, as
 /// the stall rule reads it (`queue::stall`).
-async fn decisions(mcp: &mcp::Client) -> Result<BTreeMap<u64, queue::Decided>, String> {
+async fn decisions(factory: &Factory) -> Result<BTreeMap<u64, queue::Decided>, String> {
     use factory_api::mcp::DecisionKind;
     use queue::{Decided, Said};
-    let read = mcp
-        .decisions(DECISIONS)
-        .await
-        .map_err(|e| format!("the factory's decisions could not be read: {e}"))?;
+    let read = async { factory.reads()?.decisions(DECISIONS).await };
+    let read = read.await.map_err(|e| {
+        let why = factory_words::unread(factory, &e);
+        format!("the factory's decisions could not be read: {why}")
+    })?;
     Ok(read
         .newest()
         .into_iter()
@@ -1284,7 +1302,7 @@ async fn decisions(mcp: &mcp::Client) -> Result<BTreeMap<u64, queue::Decided>, S
                 DecisionKind::Wait => Said::Waits,
                 _ => Said::Other,
             };
-            let reason = d.reason.clone().unwrap_or_default();
+            let reason = factory_words::kept(d.reason.as_deref().unwrap_or_default());
             Some((
                 n,
                 Decided {
@@ -1301,8 +1319,9 @@ async fn decisions(mcp: &mcp::Client) -> Result<BTreeMap<u64, queue::Decided>, S
 /// the chat.
 pub fn stalled_says(reason: &str) -> String {
     format!(
-        "the factory refused it on {} syncs running while it was first and a lane was free: {reason}",
-        queue::SYNCS
+        "the factory refused it on {} syncs running while it was first and a lane was free: {}",
+        queue::SYNCS,
+        factory_words::quoted(reason)
     )
 }
 
@@ -1624,7 +1643,7 @@ async fn mark_epics(q: &QueueSite, numbers: Vec<u64>) -> Vec<(u64, Result<(), Ou
 
 /// Hands what the queue rule ranks for `order` to the factory, and marks
 /// `epic` on each open ticket whose title marks it an epic (`queue::epic`).
-/// `factory_status` is read first: when it cannot be read, nothing changes.
+/// The factory's status is read first: when it cannot be read, nothing changes.
 /// The open tickets are read through the board as the factory's account,
 /// on the seam's pass, which keeps nothing; a ticket that did not
 /// read is left out of the view alone, never read as closed, and a marker
@@ -1635,18 +1654,15 @@ async fn mark_epics(q: &QueueSite, numbers: Vec<u64>) -> Vec<(u64, Result<(), Ou
 /// mark of order is written or read.
 pub async fn sync(
     q: &QueueSite,
-    mcp: &mcp::Client,
+    factory: &Factory,
     repo: &str,
     order: &Order,
     rules: &Rules<'_>,
 ) -> Result<SyncReport, String> {
-    let status = mcp
-        .status()
-        .await
-        .map_err(|e| format!("the factory's status could not be read: {e}"))?;
+    let status = status(factory).await?;
     let running = running(&status, repo)?;
     let live = Live::of(&status);
-    let (decided, decisions_unread) = match decisions(mcp).await {
+    let (decided, decisions_unread) = match decisions(factory).await {
         Ok(d) => (Some(d), None),
         Err(why) => (None, Some(why)),
     };

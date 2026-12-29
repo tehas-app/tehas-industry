@@ -13,6 +13,7 @@
     "state": "none"
   },
   "running": [],
+  "runningKnown": true,
   "planning": [],
   "demand": null,
   "hold": null,

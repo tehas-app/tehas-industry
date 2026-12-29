@@ -146,6 +146,13 @@ impl<'a> Body<'a> {
         self.read("decisions")
     }
 
+    /// The same, of which `most` were asked for. One with more does not read.
+    pub(crate) fn decisions_within(&self, most: u32) -> Result<Decisions, Unread> {
+        let shape: DecisionsShape = self.read("decisions")?;
+        no_more(shape.decisions.len(), most)?;
+        self.decisions()
+    }
+
     /// `/v1/runs`. A run that does not read fails the page: left out, it
     /// would be a run the factory never made.
     pub fn runs(&self) -> Result<RunsPage<Sessions>, Unread> {
@@ -249,8 +256,16 @@ impl fmt::Debug for Body<'_> {
     }
 }
 
-/// The error may quote the factory's own text, so only plain signs are kept
-/// of it.
+/// Refuses `count` decisions where `most` were asked for.
+pub(crate) fn no_more(count: usize, most: u32) -> Result<(), Unread> {
+    match count > most as usize {
+        true => Err(damaged("decisions", "there are more than were asked for")),
+        false => Ok(()),
+    }
+}
+
+/// The error may quote the factory's own text, so what looks like a secret is hidden
+/// in it, and only plain signs are kept.
 pub(crate) fn damaged(answer: &'static str, detail: &str) -> Unread {
     Unread::Damaged {
         answer,
@@ -258,8 +273,10 @@ pub(crate) fn damaged(answer: &'static str, detail: &str) -> Unread {
     }
 }
 
-/// The start of a text of another program's, in plain signs.
+/// The start of a text of another program's, in plain signs and with no secret in it.
+/// It is masked whole and then cut, so a key at the cut is hidden too.
 pub(crate) fn plain(text: &str) -> String {
     let sign = |c: char| if matches!(c, ' '..='~') { c } else { '?' };
-    text.chars().take(DETAIL_MAX).map(sign).collect()
+    let masked = redact::mask(text);
+    masked.chars().take(DETAIL_MAX).map(sign).collect()
 }

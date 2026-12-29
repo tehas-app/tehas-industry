@@ -61,6 +61,45 @@ fn an_aws_key_id_is_found() {
 }
 
 #[test]
+fn a_read_key_is_found() {
+    holds(Shape::ReadKey);
+}
+
+/// It goes from its prefix to the end of its word, wherever it stands, as in the
+/// factory's own mask: glued to a letter, cut at any place, ending in `-` or `_`. Over a
+/// line end the part after it has nothing to be known by, as with every token.
+#[test]
+fn a_read_key_goes_whole_wherever_it_stands_and_cut() {
+    let secret = "Zk3vQ9sLx1TfYb7RrWm2HdUe8KcNq5JpAo4GiVtBzX";
+    for last in ["y", "-", "_"] {
+        let key = format!("tehasr_0a1b2c3d_{secret}{last}");
+        for (text, want) in [
+            (format!("key {key} end"), "key [hidden] end"),
+            (format!(r#"{{"said":"{key}"}}"#), r#"{"said":"[hidden]"}"#),
+            (
+                format!("sent Bearer {key}, twice"),
+                "sent Bearer [hidden], twice",
+            ),
+            (format!("x{key} end"), "x[hidden] end"),
+            (format!("{key} {key}."), "[hidden] [hidden]."),
+        ] {
+            assert_eq!(mask(&text), want, "{text}");
+            assert!(holds_secret(&text).is_some(), "{text}");
+        }
+        for end in 17..=key.len() {
+            assert_eq!(mask(&format!("has {}.", &key[..end])), "has [hidden].");
+        }
+        let (first, rest) = key.split_at(40);
+        assert_eq!(
+            mask(&format!("{first}\n{rest}")),
+            format!("{HIDDEN}\n{rest}")
+        );
+    }
+    let form = "tehasr_<id>_<secret>";
+    assert_eq!((mask(form), holds_secret(form)), (form.to_owned(), None));
+}
+
+#[test]
 fn a_private_key_is_found() {
     holds(Shape::PrivateKey);
 }
@@ -96,7 +135,7 @@ fn every_shape_has_a_test_and_a_sample() {
     for shape in Shape::ALL {
         samples_of(shape);
     }
-    assert_eq!(Shape::ALL.len(), 11);
+    assert_eq!(Shape::ALL.len(), 12);
 }
 
 #[test]
@@ -129,6 +168,7 @@ fn only_a_model_key_shape_gives_way_to_an_ssh_key_type() {
         Shape::GitlabToken,
         Shape::SlackToken,
         Shape::AwsKeyId,
+        Shape::ReadKey,
     ];
     for shape in tokens {
         for s in samples_of(shape) {

@@ -2809,10 +2809,24 @@ fn status(state: &Path, records: Option<&Path>, repo: Option<&Path>, json: bool)
     let text = if json {
         json_value(&view, totals.as_ref())
     } else {
-        industry_loop::status::render(&view, t, totals.as_ref())
+        let mut text = industry_loop::status::render(&view, t, totals.as_ref());
+        // For a person on the host alone: `--json` is what the workshop reads
+        // and shows to the people of each factory.
+        match industry_host::pull_refused(&pull_state(state)) {
+            Ok(None) => {}
+            Ok(Some(r)) => text.push_str(&format!("\nsettings pull: {}", r.why())),
+            Err(e) => text.push_str(&format!("\nsettings pull: its refusal does not read: {e}")),
+        }
+        text
     };
     show(&text);
     ExitCode::SUCCESS
+}
+
+/// The settings pull's state folder, beside the loop's `state` (`@STATE@/pull`
+/// and `@STATE@/loop` in the units).
+fn pull_state(state: &Path) -> PathBuf {
+    state.with_file_name("pull")
 }
 
 /// `industry status --line`: the line's record of each factory of
@@ -2947,8 +2961,14 @@ async fn run_loop(repo: &Path, state: &Path, secrets: Option<&Path>, once: bool)
         }
         // The settings are read again each turn, so a merged change applies
         // without a restart. Malformed ones stop the turn: no limit is set,
-        // and the ones held expire.
-        let mut loaded = match provision::layout::load_settings_each(&host(), repo) {
+        // and the ones held expire (AGENTS.md rule 2). The settings pull
+        // brings no commit here that the check refuses (#3458), so this is
+        // a change made in the checkout by hand, which a person is there to
+        // see; the loop does not set limits from settings it no longer reads.
+        let read = industry_host::unmoved(repo, || {
+            provision::layout::load_settings_each(&host(), repo)
+        });
+        let mut loaded = match read {
             Ok(loaded) => loaded,
             Err(problems) => {
                 log("the settings are malformed; no limits set this turn:");
@@ -3077,12 +3097,17 @@ async fn run_loop(repo: &Path, state: &Path, secrets: Option<&Path>, once: bool)
             log(&line);
         }
         // After the turn, so a slow container never holds a limit back.
-        let verdicts =
+        let mut verdicts =
             match industry_loop::liveness_gather(&industry::WorkshopProbe(&backend), current).await
             {
                 Some(reading) => industry_loop::verdicts(&reading, &mut live.restarts, t),
                 None => Vec::new(),
             };
+        // The settings pull keeps a commit the check refused out of the
+        // checkout these settings are read from. Here it is only seen that
+        // it does: what the refusal says is for the host's owner.
+        let refused = !matches!(industry_host::pull_refused(&pull_state(state)), Ok(None));
+        verdicts.extend(industry_loop::pull_verdict(&live, refused));
         for line in industry_loop::step(&mut live, &verdicts, t) {
             log(&line);
         }
@@ -3096,15 +3121,17 @@ async fn run_loop(repo: &Path, state: &Path, secrets: Option<&Path>, once: bool)
             .as_ref()
             .map(|w| w.factories.clone())
             .unwrap_or_default();
-        let live_alerts = industry_loop::factory_alerts(&live, &workshop_factories, |name| {
-            current.factories.get(name).map(|f| {
-                industry_loop::alerts::Links {
-                    repo: &f.repo,
-                    domain: f.domain.as_deref(),
-                }
-                .page()
-            })
-        });
+        let all_factories: Vec<String> = current.factories.keys().cloned().collect();
+        let live_alerts =
+            industry_loop::factory_alerts(&live, &workshop_factories, &all_factories, |name| {
+                current.factories.get(name).map(|f| {
+                    industry_loop::alerts::Links {
+                        repo: &f.repo,
+                        domain: f.domain.as_deref(),
+                    }
+                    .page()
+                })
+            });
         for line in industry_loop::alerts::write_all(&backend, &mut memory, &live_alerts).await {
             log(&line);
         }

@@ -70,14 +70,17 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use testing::fake_mcp;
 
-use super::browser::{Answer, Browser, CHAT, LANDING, Lines, Queue, decoded, differing, texts};
+use super::browser::{
+    Answer, Browser, CAN_START, CHAT, LANDING, Lines, NEEDS_APPROVAL, Queue, decoded, differing,
+    texts,
+};
 use super::fake_adapter;
 use super::fake_github::LOGIN;
 use super::host::{Host, Programs, Said, Served, Tree, WITHIN, json_of, new_lines};
 use super::units::Units;
 use memory::Memory;
 
-/// The settings of a host on 2.2.
+/// The settings of a host on 2.2, which it still has on 2.3.
 const FIXTURE: &str = "crates/xtask/tests/fixtures/hop-from-2.2";
 /// The sender of the settings, and the key [`Host::new`] gives it.
 const SENDER_KEY: &str = "not-a-real-sender-key";
@@ -87,8 +90,8 @@ const REPLY: &str = "It printed `hello-from-shell`.";
 const UNANSWERED: &str = "wait-for-go";
 
 /// A factory of the host.
-struct Factory {
-    name: &'static str,
+pub(super) struct Factory {
+    pub(super) name: &'static str,
     repo: &'static str,
     private: bool,
     issue: u64,
@@ -101,7 +104,7 @@ struct Factory {
     pressed: &'static str,
 }
 
-const FACTORIES: [Factory; 2] = [
+pub(super) const FACTORIES: [Factory; 2] = [
     Factory {
         name: "acme-web",
         repo: "acme/acme-web",
@@ -146,12 +149,19 @@ const ASKED: [(&str, &str); 14] = [
 
 /// What this tree's `settings check` says of the settings and 2.2's does not.
 /// The order is the one the notes are said in.
-const NEW_LINES: [&str; 2] = [
+pub(super) const NEW_LINES: [&str; 2] = [
     "industry: industry.toml: [fleet] is ignored, since 2.4 has no industry-fleet; take it out of \
      the settings repository once no host that shares it runs industry 2.3.x",
     "industry: industry.toml: [workshop] vision_model is ignored, since 2.3 has no chat about a \
      ticket; take it out of the settings repository once no host that shares it runs industry \
      2.2.x",
+];
+
+/// Where the contract tells of each of [`NEW_LINES`].
+const TOLD: [&str; 2] = [
+    "[fleet] is ignored: docs/contract.md, \"industry-fleet is removed\"",
+    "[workshop] vision_model is ignored: docs/contract.md, \"The chat about a ticket is \
+     removed\"",
 ];
 
 /// The tables of this tree's store that 2.2's does not have.
@@ -167,53 +177,90 @@ pub(super) fn run(
     tree: &Tree,
     said: &Said,
 ) -> Result<(), String> {
-    let old = Programs::unpacked(tag, tarball, &scratch.join("old"))?;
+    let old = Programs::unpacked(tag, tarball, &scratch.join("old"), false)?;
     let new = tree.programs(root)?;
-    let rt = tokio::runtime::Runtime::new().map_err(|e| format!("the runtime: {e}"))?;
-    rt.block_on(hop(root, &old, &new, &scratch.join("host"), said))
-        .map_err(|why| format!("FAIL from {tag} to this tree and back: {why}"))
+    on_a_host(root, On::V2_2, &old, scratch, said, async |w, memory| {
+        parts(w, memory, &old, &new).await
+    })
 }
 
-async fn hop(
+/// The parts of a hop `from` the programs `old` to this tree and back, on the
+/// made-up host with the two factories, of which neither the settings nor the
+/// secrets may change by it.
+pub(super) fn on_a_host(
     root: &Path,
+    from: On,
+    old: &Programs,
+    scratch: &Path,
+    said: &Said,
+    parts: impl AsyncFnOnce(&mut Walk<'_>, &Memory<'_>) -> Result<(), String>,
+) -> Result<(), String> {
+    let hop = async {
+        let adapter = fake_adapter::start(&FACTORIES.map(|f| fake_adapter::Repo {
+            name: f.repo,
+            private: f.private,
+            issue: f.issue,
+            title: f.title,
+        }));
+        let factory = fake_mcp::start(
+            fake_mcp::Script::default()
+                .tool(
+                    FactoryTool::Status.name(),
+                    json!({"status": "pass", "cycles": []}),
+                )
+                .tool(
+                    FactoryTool::Events.name(),
+                    json!({"events": [], "next": "c1"}),
+                ),
+        );
+        let names = FACTORIES.map(|f| f.name);
+        let dir = scratch.join("host");
+        let host = Host::new(root, &dir, FIXTURE, &names, &factory.url, said)?;
+        let given = host.given()?;
+        let memory = Memory::new(&host)?;
+        let mut w = Walk {
+            host: &host,
+            from,
+            asks: adapter.args(),
+            kept: FACTORIES.iter().map(Kept::of).collect(),
+            rows: BTreeSet::new(),
+            standing: None,
+        };
+        parts(&mut w, &memory).await?;
+
+        let after = host.given()?;
+        if given != after {
+            let changed: BTreeSet<_> = given
+                .iter()
+                .chain(&after)
+                .filter(|(p, _)| given.get(*p) != after.get(*p))
+                .map(|(p, _)| p.display().to_string())
+                .collect();
+            return Err(format!("settings or secrets changed: {changed:?}"));
+        }
+        said.ok("no settings file and no secret was written, added or taken away");
+        Ok(())
+    };
+    let rt = tokio::runtime::Runtime::new().map_err(|e| format!("the runtime: {e}"))?;
+    rt.block_on(hop)
+        .map_err(|why| format!("FAIL from {} to this tree and back: {why}", old.name))
+}
+
+async fn parts(
+    w: &mut Walk<'_>,
+    memory: &Memory<'_>,
     old: &Programs,
     new: &Programs,
-    dir: &Path,
-    said: &Said,
 ) -> Result<(), String> {
-    let adapter = fake_adapter::start(&FACTORIES.map(|f| fake_adapter::Repo {
-        name: f.repo,
-        private: f.private,
-        issue: f.issue,
-        title: f.title,
-    }));
-    let factory = fake_mcp::start(
-        fake_mcp::Script::default()
-            .tool(
-                FactoryTool::Status.name(),
-                json!({"status": "pass", "cycles": []}),
-            )
-            .tool(
-                FactoryTool::Events.name(),
-                json!({"events": [], "next": "c1"}),
-            ),
-    );
-    let names = FACTORIES.map(|f| f.name);
-    let host = Host::new(root, dir, FIXTURE, &names, &factory.url, said)?;
-    let given = host.given()?;
-    let memory = Memory::new(&host)?;
-    let mut w = Walk {
-        host: &host,
-        asks: adapter.args(),
-        kept: FACTORIES.iter().map(Kept::of).collect(),
-        rows: BTreeSet::new(),
-    };
-
+    let host = w.host;
+    let said = &host.said;
+    new.differ_from(old)?;
     said.line("     A, on 2.2:");
-    settings_read(&host, old, new)?;
+    settings_read(host, old, new, &NEW_LINES)?;
     let looped = host.loop_wrote(old, FACTORIES[0].name)?;
     w.on_2_2(old, "said on 2.2").await?;
     let shared = memory.set_on_2_2(old)?;
+    host.ran(old, new)?;
 
     said.line("     B, this tree, cut:");
     w.first_start_cut(new).await?;
@@ -222,32 +269,24 @@ async fn hop(
     said.line("     C, this tree goes on:");
     host.loop_read(new, "2.2", &looped)?;
     let looped = host.turn(new)?;
-    w.on_this_tree(new, "said on this tree").await?;
+    w.behind_the_program(new, On::Tree, "said on this tree")
+        .await?;
     let owned = memory.parted(new, &shared)?;
+    host.ran(new, old)?;
 
     said.line("     D, back on 2.2:");
     host.loop_read(old, "this tree", &looped)?;
     let looped = host.turn(old)?;
     w.on_2_2(old, "said on the way back").await?;
     let late = memory.set_on_the_way_back(old, new, &shared, &owned)?;
+    host.ran(old, new)?;
 
     said.line("     E, this tree again:");
     host.loop_read(new, "2.2 on the way back", &looped)?;
-    w.on_this_tree(new, "said forward again").await?;
+    w.behind_the_program(new, On::Tree, "said forward again")
+        .await?;
     memory.parted_again(new, &owned, &late)?;
-
-    let after = host.given()?;
-    if given != after {
-        let changed: BTreeSet<_> = given
-            .iter()
-            .chain(&after)
-            .filter(|(p, _)| given.get(*p) != after.get(*p))
-            .map(|(p, _)| p.display().to_string())
-            .collect();
-        return Err(format!("settings or secrets changed: {changed:?}"));
-    }
-    said.ok("no settings file and no secret was written, added or taken away");
-    Ok(())
+    host.ran(new, old)
 }
 
 impl Factory {
@@ -255,6 +294,22 @@ impl Factory {
     fn at(&self, path: &str) -> String {
         path.replace("{f}", self.name)
             .replace("{n}", &self.issue.to_string())
+    }
+
+    /// Those of the answers to [`ASKED`] that are not what they are once the
+    /// repository and the ticket are read: signed in, each is there and tells of the
+    /// factory; signed out, a page does where the repository is public, and what a
+    /// page is drawn from never does.
+    fn not_read(&self, now: &[(String, Answer)]) -> Vec<String> {
+        let read = |at: &str, a: &Answer| {
+            let signed = at.ends_with(" signed in");
+            let open = signed || !(self.private || at.contains("/api/"));
+            (!signed || a.shape.status == 200) && (!at.contains(self.name) || a.shape.tells == open)
+        };
+        now.iter()
+            .filter(|(at, a)| !read(at, a))
+            .map(|(at, a)| format!("{at}: {:?}, before all is read", a.shape))
+            .collect()
     }
 
     /// The words that only the other factory has.
@@ -276,28 +331,35 @@ impl Factory {
 }
 
 /// `settings check` of both programs takes the settings, and this tree's says
-/// [`NEW_LINES`] beside what 2.2's does and nothing else.
-fn settings_read(host: &Host, old: &Programs, new: &Programs) -> Result<(), String> {
+/// `lines`, the first of [`NEW_LINES`], beside what the release's does and nothing
+/// else.
+pub(super) fn settings_read(
+    host: &Host,
+    old: &Programs,
+    new: &Programs,
+    lines: &[&str],
+) -> Result<(), String> {
     let settings = host.settings().display().to_string();
     let ask = ["settings", "check", "--repo", &settings];
     let (was, before) = host.industry(old, &ask)?;
     let (now, says) = host.industry(new, &ask)?;
-    if (was, now) != (0, 0) || new_lines(&before, &says) != NEW_LINES {
+    if (was, now) != (0, 0) || new_lines(&before, &says) != lines {
         return Err(format!(
             "settings check of {} exits {was} and says:\n{before}\nand of this tree {now}:\n{says}\n\
              where these lines are known to be new:\n{}",
             old.name,
-            NEW_LINES.join("\n")
+            lines.join("\n")
         ));
     }
-    host.said
-        .ok("the settings of 2.2: settings check passes and says the two new lines that are known");
-    host.said
-        .line("     [fleet] is ignored: docs/contract.md, \"industry-fleet is removed\"");
-    host.said.line(
-        "     [workshop] vision_model is ignored: docs/contract.md, \"The chat about a ticket is \
-         removed\"",
-    );
+    host.said.ok(&format!(
+        "the settings of {}: settings check passes and says the new lines that are known, {} of \
+         them",
+        old.name,
+        lines.len()
+    ));
+    for told in &TOLD[..lines.len()] {
+        host.said.line(&format!("     {told}"));
+    }
     Ok(())
 }
 
@@ -312,13 +374,15 @@ struct Kept {
     /// text. It is all of these kinds that the chat may hold.
     said: Vec<(&'static str, String)>,
     queue: Option<Queue>,
+    /// How the queue has the ticket once the last press on it is read.
+    stands: &'static str,
     /// The messages and the presses of the ticket's chat, in order.
     thread: Vec<(String, String)>,
     /// The number of each sender's message, and what its sender reads of it.
     answers: Vec<(i64, Value)>,
     /// Those that a restart of this tree left without an answer.
     left: BTreeSet<i64>,
-    /// What [`ASKED`] was answered with on 2.2.
+    /// What [`ASKED`] was answered with on the release at first.
     asked: Option<Vec<(String, Answer)>>,
 }
 
@@ -330,6 +394,7 @@ impl Kept {
             html: BTreeMap::new(),
             said: Vec::new(),
             queue: None,
+            stands: CAN_START,
             thread: Vec::new(),
             answers: Vec::new(),
             left: BTreeSet::new(),
@@ -340,8 +405,8 @@ impl Kept {
     /// The rows the chat's page has, where they begin with all that were there
     /// and say what was said once and in order. What the page has beside the
     /// store's row is taken off and looked at by itself: `html`, which stays as
-    /// it was, and `state`, which this tree has on a message in [`Kept::left`]
-    /// and on no other.
+    /// it was, and `state`, which a page since 2.3 has on a message in
+    /// [`Kept::left`] and on no other.
     async fn shown(&mut self, b: &Browser, on: On) -> Result<Lines, String> {
         let name = self.f.name;
         let mut lines: Lines = b.json(&self.f.at("/api/{f}/lines?after=0")).await?;
@@ -365,16 +430,16 @@ impl Kept {
                 marked.insert(seq);
             }
         }
+        self.follows(&lines)?;
         let left = match on {
-            On::Release => BTreeSet::new(),
-            On::Tree => self.left.clone(),
+            On::V2_2 => BTreeSet::new(),
+            On::V2_3 | On::Tree => self.left.clone(),
         };
         if marked != left {
             return Err(format!(
                 "the chat of {name} marks {marked:?} as not answered, where {left:?} are"
             ));
         }
-        self.follows(&lines)?;
         Ok(lines)
     }
 
@@ -420,17 +485,17 @@ impl Kept {
 
     /// The thread that a page of `on` shows of [`Kept::thread`].
     fn thread_on(&self, on: On) -> Vec<(String, String)> {
-        let shows = |kind: &str| on == On::Release || kind == "press";
+        let shows = |kind: &str| on == On::V2_2 || kind == "press";
         let of = self.thread.iter().filter(|(kind, _)| shows(kind));
         of.cloned().collect()
     }
 
-    /// Whether each sender's message has the answer it had. This tree says of one
-    /// in [`Kept::left`] that it is not answered, and 2.2 that it waits.
+    /// Whether each sender's message has the answer it had. Since 2.3 a workshop
+    /// says of one in [`Kept::left`] that it is not answered, and 2.2 that it waits.
     async fn answered(&self, b: &Browser, on: On) -> Result<(), String> {
         for (id, answer) in &self.answers {
             let want = match on {
-                On::Release if self.left.contains(id) => &json!({"state": "waiting"}),
+                On::V2_2 if self.left.contains(id) => &json!({"state": "waiting"}),
                 _ => answer,
             };
             let now = self
@@ -507,6 +572,7 @@ impl Kept {
             at.is_some_and(|at| all[at..].iter().any(|t| t == REPLY))
         })
         .await
+        .map(drop)
     }
 
     /// A press on the ticket, of which the page then has `text`.
@@ -519,6 +585,34 @@ impl Kept {
     ) -> Result<(), String> {
         b.press(&self.f.at("/api/{f}/ticket/{n}/act"), what).await?;
         self.wrote(b, on, "press", text).await
+    }
+
+    /// Pins the ticket in the queue, once that is there.
+    async fn pin(&self, b: &Browser) -> Result<(), String> {
+        let path = self.f.at("/api/{f}/queue");
+        b.until("the queue", &path, |q: &Queue| !q.view.is_null())
+            .await?;
+        let pin = json!({"kind": "pin", "pin": {"issue": self.f.issue}, "at": 0});
+        b.press(&path, &pin).await
+    }
+
+    /// Holds the ticket, with `words` in the reason.
+    async fn hold(&mut self, b: &Browser, on: On, words: &str) -> Result<(), String> {
+        let reason = format!("{} {words}", self.f.pressed);
+        let hold = json!({"kind": "hold", "reason": reason});
+        self.press(b, on, &hold, &format!("{LOGIN} held this: {reason}"))
+            .await?;
+        self.stands = NEEDS_APPROVAL;
+        Ok(())
+    }
+
+    /// Releases the ticket, which is held.
+    async fn release(&mut self, b: &Browser, on: On) -> Result<(), String> {
+        let release = json!({"kind": "release"});
+        self.press(b, on, &release, &format!("{LOGIN} released the hold"))
+            .await?;
+        self.stands = CAN_START;
+        Ok(())
     }
 
     /// The ticket's chat has one row more, of `kind` with `text`, and
@@ -544,9 +638,23 @@ struct Told {
 
 /// Whose programs are at work.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum On {
-    Release,
+pub(super) enum On {
+    /// Its workshop answers people itself, draws the chat about a ticket, and has
+    /// no word for a message that was left without an answer.
+    V2_2,
+    V2_3,
     Tree,
+}
+
+impl On {
+    /// The release, in what a hop says.
+    fn name(self) -> &'static str {
+        match self {
+            On::V2_2 => "2.2",
+            On::V2_3 => "2.3",
+            On::Tree => "this tree",
+        }
+    }
 }
 
 /// What people and senders said in `lines`: the kind of each such line and its
@@ -561,20 +669,62 @@ fn said_by_people(lines: &Lines) -> Vec<(&str, &str)> {
 }
 
 /// The host with what its state holds, from one workshop to the next.
-struct Walk<'a> {
-    host: &'a Host,
+pub(super) struct Walk<'a> {
+    pub(super) host: &'a Host,
+    /// The release the hop starts from.
+    from: On,
     /// How a workshop is told of the made-up adapter host.
     asks: Vec<OsString>,
     kept: Vec<Kept>,
     /// [`Host::rows`] when a workshop was last down.
     rows: BTreeSet<String>,
+    /// In the hop from 2.3, whose upgrade leaves them as they are, the sockets that
+    /// the last workshop and its program had, and the cookies of a person who was
+    /// signed in there.
+    standing: Option<(Units, BTreeMap<String, String>)>,
 }
 
 impl Walk<'_> {
     /// The workshop of `p` at work, and a person signed in there.
-    async fn opened(&self, p: &Programs) -> Result<(Served, Browser), String> {
-        let served = self.host.serve(p, &self.asks).await?;
+    async fn opened(&mut self, p: &Programs) -> Result<(Served, Browser), String> {
+        let served = match self.standing.take() {
+            Some((units, jar)) => self.taken_over(p, units, jar).await?,
+            None => self.host.serve(p, &self.asks).await?,
+        };
         self.signed_in(p, served).await
+    }
+
+    /// The workshop and the program of `p` on the sockets of those before them. A
+    /// person who asks while neither runs waits there, and is answered as somebody
+    /// who is not signed in, since a sign-in ends with its workshop.
+    async fn taken_over(
+        &self,
+        p: &Programs,
+        units: Units,
+        jar: BTreeMap<String, String>,
+    ) -> Result<Served, String> {
+        const AT: &str = "/api/factories";
+        let mut b = self.host.browser(p);
+        b.jar = jar;
+        let (waited, served) = tokio::join!(
+            b.get(CHAT, AT, true),
+            self.host.serve_with(p, &self.asks, Some(units))
+        );
+        let (served, waited) = (served?, waited?);
+        let out = b.get(CHAT, AT, false).await?;
+        if waited.shape != out.shape || waited.body != out.body || out.shape.status != 401 {
+            return Err(format!(
+                "who asked {AT} with a sign-in of before while {} took over is answered {:?}, and \
+                 somebody who is not signed in {:?}",
+                p.name, waited.shape, out.shape
+            ));
+        }
+        self.host.said.ok(&format!(
+            "{} has the sockets that were there: who asked while nobody ran is answered by it, and \
+             has to sign in anew",
+            p.name
+        ));
+        Ok(served)
     }
 
     /// A person signed in at `served`, a workshop of `p`.
@@ -618,45 +768,46 @@ impl Walk<'_> {
         Ok(())
     }
 
-    /// The addresses of each factory answer as they did on 2.2 at first, whichever
+    /// The addresses of each factory answer as they did on the release at first, whichever
     /// programs are at work. Nothing said to a person
     /// signed in is in an answer to somebody who is not
     /// ([`Browser::kept_back`]), and nothing of the one factory in one of the
     /// other.
     async fn addresses(&mut self, b: &Browser, on: On) -> Result<(), String> {
+        let first = self.kept.iter().any(|k| k.asked.is_none());
+        let from = self.from.name();
         for k in &mut self.kept {
             let f = k.f;
             let asked = ASKED.map(|(host, path)| (host, f.at(path)));
             let end = Instant::now() + WITHIN;
-            // Some answers wait on a first read of the code host or the gate.
+            // Some answers wait on a first read of the code host or the gate, so those
+            // of the release are kept once each is what it is after that.
             loop {
                 b.the_chat_is_shut(f.name).await?;
                 let now = b.answers(f.name, &asked).await?;
                 for (at, a) in now.iter().filter(|(at, _)| at.contains(f.name)) {
                     f.alone(at, &decoded(&String::from_utf8_lossy(&a.body)))?;
                 }
-                let Some(before) = &k.asked else {
-                    // Asked again, so what comes late is in the answers kept.
-                    tokio::time::sleep(Duration::from_secs(1)).await;
-                    k.asked = Some(b.answers(f.name, &asked).await?);
-                    break;
+                let differ = match &k.asked {
+                    Some(before) => differing(before, &now, &[], from, Clone::clone),
+                    None => f.not_read(&now),
                 };
-                let differ = differing(before, &now, &[], "2.2", Clone::clone);
                 if differ.is_empty() {
+                    k.asked.get_or_insert(now);
                     break;
                 }
                 if Instant::now() > end {
                     return Err(format!(
-                        "an address answers otherwise than on 2.2:\n{}",
+                        "an address answers otherwise than on {from}:\n{}",
                         differ.join("\n")
                     ));
                 }
                 tokio::time::sleep(Duration::from_millis(250)).await;
             }
         }
-        if on == On::Tree {
+        if on != On::V2_2 && !first {
             self.host.said.ok(&format!(
-                "{} addresses of each factory, signed in and signed out, are answered as on 2.2, \
+                "{} addresses of each factory, signed in and signed out, are answered as on {from}, \
                  nothing said to a person signed in is in an answer to somebody who is not, and \
                  the chats are for people who are signed in",
                 ASKED.len()
@@ -665,11 +816,15 @@ impl Walk<'_> {
         Ok(())
     }
 
-    /// What the pages have now is what has to be there after the next start.
+    /// What the pages have now is what has to be there after the next start. The
+    /// queue is kept once it has the ticket as the last press left it.
     async fn keeps(&mut self, b: &Browser, on: On) -> Result<(), String> {
         for k in &mut self.kept {
             k.lines = k.shown(b, on).await?;
-            k.queue = Some(b.json(&k.f.at("/api/{f}/queue")).await?);
+            let what = format!("the ticket of {} at {} in the queue", k.f.name, k.stands);
+            let path = k.f.at("/api/{f}/queue");
+            let queue = b.until(&what, &path, |q: &Queue| q.has(k.f.issue, k.stands));
+            k.queue = Some(queue.await?);
         }
         Ok(())
     }
@@ -788,7 +943,7 @@ impl Walk<'_> {
     /// 2.2's workshop on the state, however many went before: all is there, and
     /// more is said in each factory's chat, with `words`.
     async fn on_2_2(&mut self, old: &Programs, words: &str) -> Result<(), String> {
-        let on = On::Release;
+        let on = On::V2_2;
         let since = now();
         let (served, b) = self.opened(old).await?;
         let back = self.kept.iter().any(|k| !k.lines.rows.is_empty());
@@ -808,12 +963,7 @@ impl Walk<'_> {
         for k in &mut self.kept {
             let f = k.f;
             if !back {
-                b.until("the queue", &f.at("/api/{f}/queue"), |q: &Queue| {
-                    !q.view.is_null()
-                })
-                .await?;
-                let pin = json!({"kind": "pin", "pin": {"issue": f.issue}, "at": 0});
-                b.press(&f.at("/api/{f}/queue"), &pin).await?;
+                k.pin(&b).await?;
             }
             let text = format!("{}, a person {words}", f.word);
             b.press(&f.at("/api/{f}/say"), &json!({"text": text}))
@@ -830,10 +980,7 @@ impl Walk<'_> {
             b.press(&f.at("/api/{f}/ticket/{n}/say"), &json!({"text": text}))
                 .await?;
             k.wrote(&b, on, "say", &text).await?;
-            let reason = format!("{} {words}", f.pressed);
-            let hold = json!({"kind": "hold", "reason": reason});
-            k.press(&b, on, &hold, &format!("{LOGIN} held this: {reason}"))
-                .await?;
+            k.hold(&b, on, words).await?;
 
             if back {
                 let keyed = json!({"key": "k-back", "message": "with a key"});
@@ -870,32 +1017,54 @@ impl Walk<'_> {
         self.down()
     }
 
-    /// This tree's workshop on the state: all is there, and more is written in
+    /// The workshop of `p`, which is one since 2.3, on the state, behind the
+    /// Interface's program: all is there, and more is written in
     /// each factory's chat, with `words`, by every way that writes into a table
     /// 2.2 does not have. A message waits for its answer when the workshop is
     /// killed, so the start after it finds one that was left.
-    async fn on_this_tree(&mut self, new: &Programs, words: &str) -> Result<(), String> {
-        let on = On::Tree;
+    pub(super) async fn behind_the_program(
+        &mut self,
+        p: &Programs,
+        on: On,
+        words: &str,
+    ) -> Result<(), String> {
+        let back = self.kept.iter().any(|k| !k.lines.rows.is_empty());
         let (served, b) = {
             let since = now();
-            let (served, b) = self.opened(new).await?;
+            let (served, b) = self.opened(p).await?;
             self.all_there(&b, on, since).await?;
             (served, b)
         };
-        self.same_tables()?;
-        self.host.said.ok(
-            "this tree's workshop has every line of before, whole, once and in order, the pins, \
-             the presses on the tickets and the answers to senders, each factory its own and \
-             nothing of the other's",
-        );
-        self.host.said.line(
-            "     what was said on a ticket is in the store and on no page of this tree, its \
-             presses are: docs/contract.md, \"The chat about a ticket is removed\"",
-        );
+        if on == On::Tree {
+            self.same_tables()?;
+        }
+        if back {
+            self.host.said.ok(&format!(
+                "the workshop of {} has every line of before, whole, once and in order, the pins, \
+                 the presses on the tickets and the answers to senders, each factory its own and \
+                 nothing of the other's",
+                p.name
+            ));
+        } else {
+            self.host.said.ok(&format!(
+                "a person signs in on {}, whose workshop has its sockets handed over and whose \
+                 own Interface program has people's address",
+                p.name
+            ));
+        }
+        if self.from == On::V2_2 {
+            self.host.said.line(
+                "     what was said on a ticket is in the store and on no page of this tree, its \
+                 presses are: docs/contract.md, \"The chat about a ticket is removed\"",
+            );
+        }
         self.addresses(&b, on).await?;
         let mut left = Vec::new();
         for k in &mut self.kept {
             let f = k.f;
+            if !back {
+                k.pin(&b).await?;
+            }
             // Twice, as a page sends again what it has no word of.
             let text = format!("{}, a person {words}", f.word);
             let say = json!({"text": text, "key": format!("say {words}")});
@@ -914,9 +1083,10 @@ impl Walk<'_> {
             k.said.push(("sender", text));
             k.wait_answer(&b, id).await?;
 
-            let release = json!({"kind": "release"});
-            k.press(&b, on, &release, &format!("{LOGIN} released the hold"))
-                .await?;
+            if self.from == On::V2_3 {
+                k.hold(&b, on, words).await?;
+            }
+            k.release(&b, on).await?;
             let log = json!({
                 "kind": "log",
                 "text": format!("{} {words}", f.pressed),
@@ -932,7 +1102,7 @@ impl Walk<'_> {
             left.push(id);
         }
         self.keeps(&b, on).await?;
-        let units = served.killed_at(new, UNANSWERED).await?;
+        let units = served.killed_at(p, UNANSWERED).await?;
         self.down()?;
         for (k, &id) in self.kept.iter_mut().zip(&left) {
             k.left.insert(id);
@@ -943,8 +1113,8 @@ impl Walk<'_> {
 
         // With the program that went on.
         let since = now();
-        let served = self.host.serve_with(new, &self.asks, units).await?;
-        let (served, b) = self.signed_in(new, served).await?;
+        let served = self.host.serve_with(p, &self.asks, units).await?;
+        let (served, b) = self.signed_in(p, served).await?;
         for (k, id) in self.kept.iter().zip(left) {
             // Marked once the session starts, which is after the pages answer.
             let what = format!("the mark on message {id} to {}", k.f.name);
@@ -957,7 +1127,10 @@ impl Walk<'_> {
         }
         self.all_there(&b, on, since).await?;
         self.keeps(&b, on).await?;
-        served.stop(new).await?;
+        let units = served.stop(p).await?;
+        if self.from == On::V2_3 {
+            self.standing = units.map(|units| (units, b.jar));
+        }
         self.down()?;
         self.new_rows()?;
         self.host.said.ok(&format!(

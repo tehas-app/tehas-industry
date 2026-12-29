@@ -16,16 +16,16 @@ use tehas_ports::{AccountKind, Outcome, Passing, Sent, Site, Standing};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::{TcpStream, UnixStream};
 use workshop::web::Chatless;
-use workshop_auth::{Auth, Person, Sites, cookie_names};
+use workshop_auth::{Auth, Person, Sites};
 use workshop_sync::obeya::{Grant, Grants, Machine, ObeyaAccess};
 use workshop_sync::ticket_chat::{Fut, Setup};
 use workshop_sync::{Answering, By, Floor, GatePlace as Place, Known, Places};
 
+use crate::doors::send;
 use crate::inside::{self, Workshop, keep_milestones, own_uid};
 use crate::inside_calls::routes;
-use crate::inside_public::send;
+use crate::inside_public::KEY;
 use crate::ports_forward::{Hooks, PassSite};
-use crate::route_snapshots::own_gets;
 use crate::support::{FACTORY, LANDING, OBEYA, OBEYA_KEY, obeya_keys};
 use crate::web::milestone_view;
 
@@ -160,7 +160,6 @@ pub(crate) struct Rig {
     pub(crate) w: Workshop,
     floor: Arc<Factories>,
     places: Arc<Places>,
-    cookies: BTreeMap<&'static str, String>,
     /// What the code host says to whoever asks it for a repository, in place of
     /// its answer.
     pub(crate) says: Arc<Mutex<Option<Outcome>>>,
@@ -176,25 +175,19 @@ fn person(login: &str) -> Person {
 pub(crate) async fn rig(does: Does) -> Rig {
     let w = Workshop::bare_of(own_uid(), &[FACTORY, SECOND]).await;
     let origin = format!("https://{LANDING}");
-    let sites = Sites {
-        origin: origin.clone(),
-    };
-    let auth = Auth::new(sites).with_factories([FACTORY, SECOND].map(str::to_owned));
+    let auth = Auth::new(Sites { origin }).with_factories([FACTORY, SECOND].map(str::to_owned));
     let auth = Arc::new(auth);
-    w.app.sign_in_with(Arc::clone(&auth));
+    w.app.sign_in_with(auth);
     let obeya = ObeyaAccess::new(OBEYA.into(), OBEYA_KEY.into());
     w.app.obeya_with(obeya.with_factories([FACTORY.to_owned()]));
     let grants = Grants::of(Grant::ALL);
     w.app
         .annex_keys_with(obeya_keys().with_grants("obeya".into(), grants));
     let mut world = World::new().ticket(9, |t| t.title("A ticket"));
-    let mut cookies = BTreeMap::new();
     for login in PEOPLE {
         let person = person(login);
         world = world.with_account(login, AccountKind::Person, Standing::Read);
         world = world.person(person.key(), login);
-        let id = auth.session_for(person.clone(), net::now()).unwrap();
-        cookies.insert(login, format!("{}={id}", cookie_names(&origin).0));
         // Each handle is its person's login here.
         w.people.lock().unwrap().insert(login.to_owned(), person);
     }
@@ -265,7 +258,6 @@ pub(crate) async fn rig(does: Does) -> Rig {
         w,
         floor,
         places,
-        cookies,
         says,
     }
 }
@@ -468,8 +460,8 @@ async fn the_read_gate_is_asked_first() {
 
 /// No other answer has a word of the rows, for nobody, a reader and a labeller:
 /// each call of the socket's own table but `DELETE`, the live stream of the
-/// factory, the `GET`s of the workshop's own sites that the route snapshots
-/// list, and the factory's lists that Obeya may read with its key alone.
+/// factory, the call itself where it is passed on or asked at the annexes' port,
+/// and the factory's lists that Obeya may read with its key alone.
 #[tokio::test]
 async fn no_other_answer_has_a_word_of_the_rows() {
     let r = rig(prints(rows())).await;
@@ -517,24 +509,19 @@ async fn no_other_answer_has_a_word_of_the_rows() {
         }
         let path = format!("/v1/live?factory={FACTORY}");
         look(&path, r.ask(who, "GET", &path).await);
-        let cookie = r.cookies.get(who).map(|c| ("cookie", c.as_str()));
-        let with: Vec<_> = cookie.into_iter().collect();
-        let held = ["/v1/f/acme-web/held", "/api/acme-web/held"];
-        let held = held.map(|path| (LANDING, path.to_owned()));
-        for (host, path) in own_gets().into_iter().chain(held) {
-            let stream = TcpStream::connect(r.w.addr).await.unwrap();
-            let got = whole(stream, ("GET", host, &path), &with).await;
-            look(&format!("{host}{path}"), got);
+        let named = [("x-industry-person", who), KEY[0], KEY[1]];
+        for path in ["/v1/f/acme-web/held", "/annex/obeya/f/acme-web/held"] {
+            let on = UnixStream::connect(&r.w.socket).await.unwrap();
+            let to = format!("/v1/public{path}");
+            look(&to, whole(on, ("GET", LANDING, &to), &named).await);
+            let port = TcpStream::connect(r.w.annexes).await.unwrap();
+            look(path, whole(port, ("GET", LANDING, path), &named).await);
         }
     }
-    let key = [
-        ("x-industry-annex", "obeya"),
-        ("x-industry-annex-key", OBEYA_KEY),
-    ];
     for tail in ["tickets", "queue", "releases"] {
         let path = format!("/annex/obeya/f/{FACTORY}/{tail}");
-        let stream = TcpStream::connect(r.w.addr).await.unwrap();
-        let got = whole(stream, ("GET", LANDING, &path), &key).await;
+        let stream = TcpStream::connect(r.w.annexes).await.unwrap();
+        let got = whole(stream, ("GET", LANDING, &path), &KEY).await;
         assert_eq!(
             (got.0, has(&got)),
             (200, [false, false]),
@@ -542,7 +529,7 @@ async fn no_other_answer_has_a_word_of_the_rows() {
             got.2
         );
     }
-    assert!(read > 60, "{read} answers");
+    assert!(read > 40, "{read} answers");
     assert!(streams > 6, "{streams} streams");
     let after = r.held(LABELLER, FACTORY).await;
     assert_eq!(has(&after), [true, true], "still: {}", after.2);

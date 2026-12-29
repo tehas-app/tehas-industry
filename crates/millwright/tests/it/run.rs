@@ -12,8 +12,8 @@ use millwright::check::{Decision, Precedent};
 use millwright::facts::{self, Factory};
 use millwright::marker::{self, Action};
 use millwright::tickets::Index;
-use millwright::{DELTA_MAX, HostStart, Report, sync};
-use model_client::{Prompt, Reply};
+use millwright::{DELTA_MAX, HostStart, NotStarted, Report, sync};
+use model_client::{NoReply, Prompt, Reply};
 use serde_json::Value;
 use tehas_ports::fake::{FakeSite, Fault, Faulty, IdentityOp, Op, TicketsOp, World};
 use tehas_ports::{
@@ -39,7 +39,7 @@ impl Prompt for Canned<'_> {
     fn name(&self) -> &str {
         "test-model"
     }
-    async fn ask(&self, ask: &str, schema: Option<&Value>) -> Result<Reply, String> {
+    async fn ask(&self, ask: &str, schema: Option<&Value>) -> Result<Reply, NoReply> {
         assert!(schema.is_none(), "millwright's answer is free text");
         self.asked.borrow_mut().push(ask.to_owned());
         (self.meanwhile)();
@@ -431,10 +431,10 @@ async fn nothing_to_decide_asks_no_model() {
 struct NoHostStart;
 
 impl HostStart for NoHostStart {
-    async fn start(&self, project: &str, issue: u64) -> Result<(), String> {
-        Err(format!(
+    async fn start(&self, project: &str, issue: u64) -> Result<(), NotStarted> {
+        Err(NotStarted::Refused(format!(
             "{project}: #{issue}: this run starts nothing from the host"
-        ))
+        )))
     }
 }
 
@@ -442,11 +442,11 @@ impl HostStart for NoHostStart {
 #[derive(Default)]
 struct Host {
     asked: RefCell<Vec<(String, u64)>>,
-    fails: Option<String>,
+    fails: Option<NotStarted>,
 }
 
 impl HostStart for Host {
-    async fn start(&self, project: &str, issue: u64) -> Result<(), String> {
+    async fn start(&self, project: &str, issue: u64) -> Result<(), NotStarted> {
         self.asked.borrow_mut().push((project.to_owned(), issue));
         self.fails.clone().map_or(Ok(()), Err)
     }
@@ -461,7 +461,7 @@ async fn a_failed_host_start_fails_the_run_and_marks_nothing() {
     let index = synced(&s, BASE).await;
     let model = canned(RETRY);
     let host = Host {
-        fails: Some("tehas start 7: exit 1".into()),
+        fails: Some(NotStarted::Refused("tehas start 7: exit 1".into())),
         ..Host::default()
     };
     let e = run(&s, &model, &index, &host).await.0.unwrap_err();

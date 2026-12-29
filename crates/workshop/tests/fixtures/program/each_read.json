@@ -1,0 +1,22 @@
+{
+ "asked": {
+  "GET chat.example.org/api/acme-web/lines": ["2c1fb90bce02"],
+  "GET chat.example.org/api/acme-web/lines?after=1": ["840840ccf873"],
+  "GET chat.example.org/api/acme-web/queue": ["28b808eed6e7"],
+  "GET chat.example.org/api/acme-web/waits": ["49cd02337eff"],
+  "GET chat.example.org/api/factories": ["5f9c78a34875"],
+  "GET industry.example.org/api/acme-web/ticket/9": ["3d20344e2597"],
+  "GET industry.example.org/factory/acme-web/milestones.json": ["138d78a0cba7"],
+  "GET industry.example.org/factory/acme-web/releases.json": ["3e89cc34072e"]
+ },
+ "said": {
+  "138d78a0cba7": {"view":{"repo":"acme/acme-web","latest":"0.9.1","own_releases":false,"hand":false,"current":{"number":1,"title":"0.9 Ripeä Ilves","version":"0.9","open_issues":0,"closed_issues":1,"epics":[]},"next":{"number":2,"title":"0.10 Rohkea Karhu","version":"0.10","open_issues":0,"closed_issues":1,"epics":[]},"later":[],"backlog":null,"target":null,"epics":[],"patch_holds":[],"pending":null,"buttons":{"patch":"0.9.2","minor":"0.10.0"}}},
+  "28b808eed6e7": {"order":{"priority":[],"epics":[],"loose":[9]},"view":{"epics":{},"loose":{"9":{"issue":9,"title":"Issue 9","state":"CanStart"}}},"next":[9],"held":{},"paused":null,"generatedAt":"<now>","age":"<seconds>"},
+  "2c1fb90bce02": [{"seq":1,"line":{"kind":"note","text":"one","links":[],"at":"<now>"}},{"seq":2,"line":{"kind":"note","text":"two","links":[],"at":"<now>"}}],
+  "3d20344e2597": {"factory":"acme-web","issue":9,"title":"Issue 9","url":"https://github.com/acme/acme-web/issues/9","you":"person-1","managed":true,"state":{"says":"Assigned to be worked on","tone":"go"},"lock":null,"waits":null,"question":null,"stop":null,"actions":[{"kind":"start","text":"Start","enabled":false,"why":"It is assigned already."},{"kind":"hold","text":"Hold","enabled":true,"why":null},{"kind":"top","text":"To the top","enabled":false,"why":"Your account is not one this factory takes work from, so the factory would not count this. Ask someone who may assign work here."},{"kind":"retry","text":"Retry","enabled":false,"why":"Only a stopped ticket can be tried again."},{"kind":"plan","text":"Blueprint","enabled":false,"why":"Your account is not one this factory takes work from, so the factory would not count this. Ask someone who may assign work here."}],"chat":[],"assistant":{"on":false,"thinking":false},"logbook":[{"id":"opened","at":1000000,"who":"jules","kind":"opened","text":"What issue 9 asks for.","url":"https://github.com/acme/acme-web/issues/9","more":0,"html":"<p>What issue 9 asks for.</p>"}],"changes_unread":false,"pending":null,"progress":{"stages":[{"key":"idea","name":"Idea","mark":"done","fact":{"text":""}},{"key":"line","name":"In line","mark":"now","fact":{"text":"1st"}},{"key":"plan","name":"Blueprint","mark":"todo","fact":{"text":""}},{"key":"prod","name":"Production","mark":"todo","fact":{"text":""}},{"key":"review","name":"Review","mark":"todo","fact":{"text":""}},{"key":"ship","name":"Shipped","mark":"todo","fact":{"text":""}}],"detail":{"at":1,"tone":"line","ask":false,"rows":[[{"kind":"what","text":"1st in line"}]],"ticks":null}}},
+  "3e89cc34072e": {"view":{"repo":"acme/acme-web","latest":"0.9.1","own_releases":false,"hand":false,"current":{"number":1,"title":"0.9 Ripeä Ilves","version":"0.9","open_issues":0,"closed_issues":1,"epics":[]},"next":{"number":2,"title":"0.10 Rohkea Karhu","version":"0.10","open_issues":0,"closed_issues":1,"epics":[]},"later":[],"backlog":null,"target":null,"epics":[],"patch_holds":[],"pending":null,"buttons":{"patch":null,"minor":null}}},
+  "49cd02337eff": [{"issue":1260,"question":"Read and merge, or restart?","options":["Read and merge","Leave it"],"link":"o/r/pull/1260","waiting":"<seconds>"},{"issue":1207,"question":"Name the findings backlog.","options":[],"link":"o/r/issues/1207","waiting":"<seconds>"}],
+  "5f9c78a34875": [{"name":"acme-web","waiting":false,"repo":"acme/acme-web","origin":"https://acme-web.example.org","tickets":"https://industry.example.org/f/acme-web/t/"}],
+  "840840ccf873": [{"seq":2,"line":{"kind":"note","text":"two","links":[],"at":"<now>"}}]
+ }
+}

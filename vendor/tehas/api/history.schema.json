@@ -23,6 +23,8 @@
           "status": {"type": "integer", "minimum": 0, "maximum": 255},
           "outcome": {"type": "string", "minLength": 1, "maxLength": 40},
           "end": {"description": "The word a program decides on, on a work line, from a closed set: tehas_core::outcome::end of the line's outcome, status, change, parked and failureKind. With the feature cycle-ids.", "enum": ["offered", "merged", "handoff", "parked", "failed", "refused", "stopped"]},
+          "faultClass": {"description": "Whose fault the end of a work line was, from a closed set: a new word is a major change. The same as faultClass of cycle.ended. Left out, with retry, where the end has no such word and on a line from before 2.4.", "enum": ["model", "provider", "limit", "platform", "unknown"]},
+          "retry": {"description": "Whether a retry may help, on a work line. Advice to a reader: it starts nothing. There when faultClass is.", "type": "boolean"},
           "turn": {"type": "integer", "minimum": 1, "maximum": 1000},
           "progress": {
             "description": "Where the step a cycle ended in was, as its driver reported it. Driver-specific and may change in a minor release: a program shows it, and does not decide on it. Left out when nothing of it is known.",

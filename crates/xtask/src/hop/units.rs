@@ -1,9 +1,9 @@
-//! What stands round this tree's workshop on a host, for the hops from 2.1 and
-//! 2.2: the sockets that systemd hands over and the Interface's program, as
+//! What stands round the workshop of this tree, and of 2.3, on a host, for the hops
+//! from 2.1, 2.2 and 2.3: the sockets that systemd hands over and the Interface's program, as
 //! [`testing::Units`] makes them for the workshop's own tests too. Here is what
 //! the made-up host of a hop has to say to that:
-//! - The annexes' port answers the bridge's address, `[gateway] listen`. In the hop
-//!   from 2.2 that is an address of this computer ([`address`]) for this tree's
+//! - The annexes' port answers the bridge's address, `[gateway] listen`. In the hops
+//!   from 2.2 and 2.3 that is an address of this computer ([`address`]) for such a
 //!   workshop, whose sandbox has the settings' file with it, and for nobody else.
 //!   The browser asks there from the same address in the place of Caddy: what a
 //!   real one takes off, adds or refuses is not in a hop. In the hop from 2.1 it
@@ -97,6 +97,11 @@ impl Units {
     /// The workshop's own process.
     pub(super) fn workshop_pid(&self) -> Result<u32, String> {
         self.units.workshop_pid()
+    }
+
+    /// The Interface's program's own process.
+    pub(super) fn program_pid(&self) -> Result<u32, String> {
+        self.units.program_pid()
     }
 
     /// Kills the workshop, whose sandbox is `child`, with SIGKILL, and sees that it

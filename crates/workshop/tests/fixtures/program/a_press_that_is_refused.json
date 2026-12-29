@@ -1,0 +1,22 @@
+{
+ "asked": {
+  "POST chat.example.org/api/acme-web/queue {\"kind\":\"pin\"}": ["8889509c5948"],
+  "POST chat.example.org/api/acme-web/say {\"text\":\" \"}": ["74e1a2e78d68"],
+  "POST chat.example.org/api/acme-web/say {\"text\":\"Take 9 first.\",\"key\":7}": ["3447d8221e74"],
+  "POST chat.example.org/api/acme-web/waits {\"issue\":0}": ["c699fa139fd5"],
+  "POST industry.example.org/api/acme-web/ticket/9/act {\"kind\":\"dance\"}": ["f72b98d9648b"],
+  "POST industry.example.org/api/acme-web/ticket/9/act {\"kind\":\"log\",\"text\":\"\"}": ["78744b9b9a0c"],
+  "POST industry.example.org/factory/acme-web/milestones {\"action\":\"merge\"}": ["eacf8150a554"],
+  "POST industry.example.org/factory/acme-web/milestones {\"action\":\"pull\",\"epic\":9,\"into\":\"next\"}": ["519acb5e74d6"]
+ },
+ "said": {
+  "3447d8221e74": {"status":400,"headers":["cache-control: private, no-store","content-type: application/problem+json","x-content-type-options: nosniff"],"body":{"type":"urn:tehas:industry:bad-request","title":"The message key is not a word.","status":400}},
+  "519acb5e74d6": {"status":409,"headers":["cache-control: private, no-store","content-type: application/problem+json","x-content-type-options: nosniff"],"body":{"type":"urn:tehas:industry:conflict","title":"#9 is not an open epic","status":409}},
+  "74e1a2e78d68": {"status":400,"headers":["cache-control: private, no-store","content-type: application/problem+json","x-content-type-options: nosniff"],"body":{"type":"urn:tehas:industry:bad-request","title":"the message has no text","status":400}},
+  "78744b9b9a0c": {"status":400,"headers":["cache-control: private, no-store","content-type: application/problem+json","x-content-type-options: nosniff"],"body":{"type":"urn:tehas:industry:bad-request","title":"There is nothing to add to the logbook.","status":400}},
+  "8889509c5948": {"status":400,"headers":["cache-control: private, no-store","content-type: application/problem+json","x-content-type-options: nosniff"],"body":{"type":"urn:tehas:industry:bad-request","title":"the body is not a queue move","status":400}},
+  "c699fa139fd5": {"status":400,"headers":["cache-control: private, no-store","content-type: application/problem+json","x-content-type-options: nosniff"],"body":{"type":"urn:tehas:industry:bad-request","title":"the wait has no issue","status":400}},
+  "eacf8150a554": {"status":400,"headers":["cache-control: private, no-store","content-type: application/problem+json","x-content-type-options: nosniff"],"body":{"type":"urn:tehas:industry:bad-request","title":"not a press of this view","status":400}},
+  "f72b98d9648b": {"status":400,"headers":["cache-control: private, no-store","content-type: application/problem+json","x-content-type-options: nosniff"],"body":{"type":"urn:tehas:industry:bad-request","title":"the body is not a press","status":400}}
+ }
+}

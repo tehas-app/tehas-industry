@@ -95,18 +95,25 @@ impl<B: Backend + Sync, P: KeyPlace + Sync> Host<'_, B, P> {
         // The record names no key, so all of this host's are left over.
         let list = self.open_store(factory).await?;
         self.clear_all(factory, &list).await?;
-        // Before the first key: from here on a cut may leave one behind.
-        Record::first_step(&held)?;
+        // The key of a try just before this one may still land.
+        let may_land = Record::may_land(&self.records, factory, self.now());
         let written = self.keys_and_record(&held, asked, at, &served).await;
+        // By the record as it is now: one that was written, and is not sure to be on the
+        // disk, names these keys.
+        let is_https = held.record(self.now()).is_ok_and(|r| is_mcp(&r).is_err());
         let is_clear = match written {
             Ok(()) => true,
+            Err(_) if is_https => false,
             // What stays behind when this fails too goes with the next try.
             Err(_) => match self.open_store(factory).await {
                 Ok(list) => self.clear_all(factory, &list).await.is_ok(),
                 Err(_) => false,
             },
         };
-        if is_clear {
+        // A key that is made without an answer may land after the clearing: the word
+        // stays, and the hourly pass looks once more.
+        let is_unheard = written.as_ref().is_err_and(Fault::is_unheard);
+        if is_clear && !may_land && !is_unheard {
             Record::first_step_ended(&held);
         }
         written
@@ -122,6 +129,8 @@ impl<B: Backend + Sync, P: KeyPlace + Sync> Host<'_, B, P> {
         let mut ends = KeyEnds::default();
         let mut keys: Vec<KeyId> = Vec::with_capacity(Reader::ALL.len());
         for reader in Reader::ALL {
+            // Before each key: from here on a cut may leave one behind.
+            Record::first_step(held)?;
             let known: Vec<&KeyId> = keys.iter().collect();
             let made = self.key_made(asked, reader, at, served, &known).await?;
             ends.set(reader, made.1);
@@ -166,7 +175,8 @@ impl<B: Backend + Sync, P: KeyPlace + Sync> Host<'_, B, P> {
         for reader in Reader::ALL {
             let files = self.placed(reader, self.place.list(reader, factory));
             for file in files.await? {
-                if Reader::of_key_file(&file).is_some_and(|(_, of, _)| of == reader) {
+                let is_own = |(f, of, _): (&str, Reader, KeyId)| f == factory && of == reader;
+                if Reader::of_key_file(&file).is_some_and(is_own) {
                     self.placed(reader, self.place.remove(reader, &file))
                         .await?;
                 }

@@ -1,0 +1,32 @@
+{
+ "asked": {
+  "Nobody GET chat.example.org/api/factories": ["49625829ba03","49625829ba03","49625829ba03","49625829ba03","49625829ba03","49625829ba03","49625829ba03","49625829ba03","49625829ba03","49625829ba03","49625829ba03"],
+  "Nobody GET industry.example.org/": ["25fa5853fa94","25fa5853fa94","25fa5853fa94","25fa5853fa94","25fa5853fa94","25fa5853fa94","25fa5853fa94","25fa5853fa94","25fa5853fa94","25fa5853fa94","25fa5853fa94"],
+  "Nobody GET industry.example.org/factory/acme-second": ["25fa5853fa94","25fa5853fa94","25fa5853fa94","25fa5853fa94","25fa5853fa94","25fa5853fa94","25fa5853fa94","25fa5853fa94","25fa5853fa94","25fa5853fa94","25fa5853fa94"],
+  "Nobody GET industry.example.org/factory/acme-web": ["25fa5853fa94","25fa5853fa94","25fa5853fa94","25fa5853fa94","25fa5853fa94","25fa5853fa94","25fa5853fa94","25fa5853fa94","25fa5853fa94","25fa5853fa94","25fa5853fa94"],
+  "Operator GET chat.example.org/api/factories": ["c96b9e80043f","c96b9e80043f","c96b9e80043f","c96b9e80043f","c96b9e80043f","c96b9e80043f","c96b9e80043f","c96b9e80043f","c96b9e80043f","c96b9e80043f","c96b9e80043f"],
+  "Operator GET industry.example.org/": ["9400ce992790","9400ce992790","9400ce992790","9400ce992790","9400ce992790","9400ce992790","9400ce992790","9400ce992790","9400ce992790","9400ce992790","9400ce992790"],
+  "Operator GET industry.example.org/factory/acme-second": ["9400ce992790","9400ce992790","9400ce992790","9400ce992790","9400ce992790","9400ce992790","9400ce992790","9400ce992790","9400ce992790","9400ce992790","9400ce992790"],
+  "Operator GET industry.example.org/factory/acme-web": ["9400ce992790","9400ce992790","9400ce992790","9400ce992790","9400ce992790","9400ce992790","9400ce992790","9400ce992790","9400ce992790","9400ce992790","9400ce992790"],
+  "Reader GET chat.example.org/api/factories": ["c96b9e80043f","c96b9e80043f","c96b9e80043f","c96b9e80043f","c96b9e80043f","c96b9e80043f","c96b9e80043f","c96b9e80043f","c96b9e80043f","c96b9e80043f","c96b9e80043f"],
+  "Reader GET industry.example.org/": ["9400ce992790","9400ce992790","9400ce992790","9400ce992790","9400ce992790","9400ce992790","9400ce992790","9400ce992790","9400ce992790","9400ce992790","9400ce992790"],
+  "Reader GET industry.example.org/factory/acme-second": ["9400ce992790","9400ce992790","9400ce992790","9400ce992790","9400ce992790","9400ce992790","9400ce992790","9400ce992790","9400ce992790","9400ce992790","9400ce992790"],
+  "Reader GET industry.example.org/factory/acme-web": ["9400ce992790","9400ce992790","9400ce992790","9400ce992790","9400ce992790","9400ce992790","9400ce992790","9400ce992790","9400ce992790","9400ce992790","9400ce992790"],
+  "Stranger GET chat.example.org/api/factories": ["860df0679833","860df0679833","860df0679833","860df0679833","860df0679833","860df0679833","860df0679833","860df0679833","860df0679833","860df0679833","860df0679833"],
+  "Stranger GET industry.example.org/": ["9400ce992790","9400ce992790","9400ce992790","9400ce992790","9400ce992790","9400ce992790","9400ce992790","9400ce992790","9400ce992790","9400ce992790","9400ce992790"],
+  "Stranger GET industry.example.org/factory/acme-second": ["c3e70fd329f1","c3e70fd329f1","c3e70fd329f1","c3e70fd329f1","c3e70fd329f1","c3e70fd329f1","c3e70fd329f1","c3e70fd329f1","c3e70fd329f1","c3e70fd329f1","c3e70fd329f1"],
+  "Stranger GET industry.example.org/factory/acme-web": ["c3e70fd329f1","c3e70fd329f1","c3e70fd329f1","c3e70fd329f1","c3e70fd329f1","c3e70fd329f1","c3e70fd329f1","c3e70fd329f1","c3e70fd329f1","c3e70fd329f1","c3e70fd329f1"],
+  "Visitor GET chat.example.org/api/factories": ["49625829ba03","49625829ba03","49625829ba03","49625829ba03","49625829ba03","49625829ba03","49625829ba03","49625829ba03","49625829ba03","49625829ba03","49625829ba03"],
+  "Visitor GET industry.example.org/": ["25fa5853fa94","25fa5853fa94","25fa5853fa94","25fa5853fa94","25fa5853fa94","25fa5853fa94","25fa5853fa94","25fa5853fa94","25fa5853fa94","25fa5853fa94","25fa5853fa94"],
+  "Visitor GET industry.example.org/factory/acme-second": ["25fa5853fa94","25fa5853fa94","25fa5853fa94","25fa5853fa94","25fa5853fa94","25fa5853fa94","25fa5853fa94","25fa5853fa94","25fa5853fa94","25fa5853fa94","25fa5853fa94"],
+  "Visitor GET industry.example.org/factory/acme-web": ["25fa5853fa94","25fa5853fa94","25fa5853fa94","25fa5853fa94","25fa5853fa94","25fa5853fa94","25fa5853fa94","25fa5853fa94","25fa5853fa94","25fa5853fa94","25fa5853fa94"]
+ },
+ "said": {
+  "25fa5853fa94": {"status":200,"headers":["cache-control: no-cache","content-type: text/html; charset=utf-8"],"body":"<drawn>"},
+  "49625829ba03": {"status":401,"headers":["cache-control: no-cache","content-type: application/problem+json","x-content-type-options: nosniff"],"body":{"type":"urn:tehas:industry:sign-in","title":"sign in first","status":401}},
+  "860df0679833": {"status":200,"headers":["cache-control: private, no-store","content-type: application/json","x-content-type-options: nosniff"],"body":[]},
+  "9400ce992790": {"status":200,"headers":["cache-control: private, no-store","content-type: text/html; charset=utf-8"],"body":"<drawn>"},
+  "c3e70fd329f1": {"status":403,"headers":["cache-control: no-cache","content-type: application/problem+json","x-content-type-options: nosniff"],"body":{"type":"urn:tehas:industry:not-a-reader","title":"This factory's pages are for those who may read its repository or, where it has none, for the people on its list.","status":403}},
+  "c96b9e80043f": {"status":200,"headers":["cache-control: private, no-store","content-type: application/json","x-content-type-options: nosniff"],"body":[{"name":"acme-web","waiting":false,"repo":"acme/acme-web","origin":"https://acme-web.example.org","tickets":"https://industry.example.org/f/acme-web/t/"}]}
+ }
+}

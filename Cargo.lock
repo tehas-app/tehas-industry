@@ -489,7 +489,7 @@ dependencies = [
 
 [[package]]
 name = "factory-api"
-version = "2.3.1"
+version = "2.4.0-alpha.1"
 dependencies = [
  "bounded",
  "chrono",
@@ -914,7 +914,7 @@ dependencies = [
 
 [[package]]
 name = "industry"
-version = "2.3.1"
+version = "2.4.0-alpha.1"
 dependencies = [
  "base64",
  "chrono",
@@ -951,6 +951,8 @@ version = "0.1.0"
 dependencies = [
  "argv-owners",
  "base64",
+ "chrono",
+ "factory-read",
  "files",
  "flate2",
  "net",
@@ -1884,7 +1886,9 @@ dependencies = [
  "port-site",
  "provision",
  "queue",
+ "redact",
  "ring",
+ "rustls",
  "serde",
  "serde_json",
  "settings",
@@ -1893,6 +1897,7 @@ dependencies = [
  "tehas-ports",
  "testing",
  "tokio",
+ "tokio-rustls",
  "wire",
 ]
 
@@ -2093,7 +2098,7 @@ dependencies = [
 [[package]]
 name = "tehas-interface-a2ui"
 version = "0.1.0"
-source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.1#0d2b1c3a7a3c35de4541e136d6e68e9581907d1b"
+source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.4.0-alpha.1#1c5e5726977d4d4d460e510fc706a312bccdd91f"
 dependencies = [
  "serde",
  "serde_json",
@@ -2101,8 +2106,8 @@ dependencies = [
 
 [[package]]
 name = "tehas-interface-auth"
-version = "2.3.1"
-source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.1#0d2b1c3a7a3c35de4541e136d6e68e9581907d1b"
+version = "2.4.0-alpha.1"
+source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.4.0-alpha.1#1c5e5726977d4d4d460e510fc706a312bccdd91f"
 dependencies = [
  "axum",
  "base64",
@@ -2119,8 +2124,8 @@ dependencies = [
 
 [[package]]
 name = "tehas-interface-inside"
-version = "2.3.1"
-source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.1#0d2b1c3a7a3c35de4541e136d6e68e9581907d1b"
+version = "2.4.0-alpha.1"
+source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.4.0-alpha.1#1c5e5726977d4d4d460e510fc706a312bccdd91f"
 dependencies = [
  "bytes",
  "http-body-util",
@@ -2135,8 +2140,8 @@ dependencies = [
 
 [[package]]
 name = "tehas-interface-model"
-version = "2.3.1"
-source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.1#0d2b1c3a7a3c35de4541e136d6e68e9581907d1b"
+version = "2.4.0-alpha.1"
+source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.4.0-alpha.1#1c5e5726977d4d4d460e510fc706a312bccdd91f"
 dependencies = [
  "chrono",
  "serde",
@@ -2145,8 +2150,8 @@ dependencies = [
 
 [[package]]
 name = "tehas-interface-pages"
-version = "2.3.1"
-source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.1#0d2b1c3a7a3c35de4541e136d6e68e9581907d1b"
+version = "2.4.0-alpha.1"
+source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.4.0-alpha.1#1c5e5726977d4d4d460e510fc706a312bccdd91f"
 dependencies = [
  "askama",
  "chrono",
@@ -2159,8 +2164,8 @@ dependencies = [
 
 [[package]]
 name = "tehas-interface-program"
-version = "2.3.1"
-source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.1#0d2b1c3a7a3c35de4541e136d6e68e9581907d1b"
+version = "2.4.0-alpha.1"
+source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.4.0-alpha.1#1c5e5726977d4d4d460e510fc706a312bccdd91f"
 dependencies = [
  "axum",
  "bytes",
@@ -2187,8 +2192,8 @@ dependencies = [
 
 [[package]]
 name = "tehas-interface-routes"
-version = "2.3.1"
-source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.1#0d2b1c3a7a3c35de4541e136d6e68e9581907d1b"
+version = "2.4.0-alpha.1"
+source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.4.0-alpha.1#1c5e5726977d4d4d460e510fc706a312bccdd91f"
 dependencies = [
  "serde",
  "serde_json",
@@ -2196,8 +2201,8 @@ dependencies = [
 
 [[package]]
 name = "tehas-interface-server"
-version = "2.3.1"
-source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.1#0d2b1c3a7a3c35de4541e136d6e68e9581907d1b"
+version = "2.4.0-alpha.1"
+source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.4.0-alpha.1#1c5e5726977d4d4d460e510fc706a312bccdd91f"
 dependencies = [
  "axum",
  "base64",
@@ -2219,16 +2224,16 @@ dependencies = [
 
 [[package]]
 name = "tehas-interface-site"
-version = "2.3.1"
-source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.1#0d2b1c3a7a3c35de4541e136d6e68e9581907d1b"
+version = "2.4.0-alpha.1"
+source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.4.0-alpha.1#1c5e5726977d4d4d460e510fc706a312bccdd91f"
 dependencies = [
  "askama",
 ]
 
 [[package]]
 name = "tehas-interface-views"
-version = "2.3.1"
-source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.3.1#0d2b1c3a7a3c35de4541e136d6e68e9581907d1b"
+version = "2.4.0-alpha.1"
+source = "git+https://github.com/tehas-app/tehas-interface?tag=v2.4.0-alpha.1#1c5e5726977d4d4d460e510fc706a312bccdd91f"
 dependencies = [
  "axum",
  "bytes",
@@ -2267,8 +2272,10 @@ dependencies = [
  "hyper-util",
  "nix",
  "regex",
+ "rustls",
  "serde_json",
  "tokio",
+ "tokio-rustls",
 ]
 
 [[package]]
@@ -2829,7 +2836,6 @@ dependencies = [
  "chrono",
  "factory-api",
  "factory-read",
- "flate2",
  "gate-client",
  "http-body-util",
  "hyper",
@@ -2906,8 +2912,10 @@ dependencies = [
 name = "workshop-sync"
 version = "0.1.0"
 dependencies = [
+ "bounded",
  "chrono",
  "factory-api",
+ "factory-read",
  "gate-client",
  "mcp",
  "net",
@@ -2936,7 +2944,9 @@ dependencies = [
  "base64",
  "bounded",
  "bytes",
+ "chrono",
  "factory-api",
+ "factory-read",
  "flate2",
  "http-body-util",
  "hyper",
@@ -2963,8 +2973,6 @@ dependencies = [
  "toml",
  "wire",
  "workshop",
- "workshop-auth",
- "workshop-sessions",
  "workshop-sync",
 ]
 

@@ -1,0 +1,15 @@
+{
+ "asked": {
+  "Reader GET acme-web-host.example.org/api/ticket/9": ["49625829ba03","49625829ba03","49625829ba03"],
+  "Reader GET acme-web-host.example.org/ticket/9": ["8bea8f31078d","8bea8f31078d","8bea8f31078d"],
+  "Reader GET chat.example.org/api/acme-web/queue": ["49625829ba03","49625829ba03","49625829ba03"],
+  "Reader GET industry.example.org/f/acme-web/t/9": ["25fa5853fa94","25fa5853fa94","25fa5853fa94"],
+  "Reader GET industry.example.org/factory/acme-web": ["25fa5853fa94","25fa5853fa94","25fa5853fa94"],
+  "Reader GET industry.example.org/factory/acme-web/milestones.json": ["49625829ba03","49625829ba03","49625829ba03"]
+ },
+ "said": {
+  "25fa5853fa94": {"status":200,"headers":["cache-control: no-cache","content-type: text/html; charset=utf-8"],"body":"<drawn>"},
+  "49625829ba03": {"status":401,"headers":["cache-control: no-cache","content-type: application/problem+json","x-content-type-options: nosniff"],"body":{"type":"urn:tehas:industry:sign-in","title":"sign in first","status":401}},
+  "8bea8f31078d": {"status":303,"headers":["cache-control: private, no-store","content-type: text/plain; charset=utf-8","location: https://industry.example.org/auth/pass?state=<made up>","set-cookie: __Host-industry_signin=<made up>.(/ticket/9); Path=/; HttpOnly; SameSite=Lax; Max-Age=600; Secure","x-content-type-options: nosniff"],"body":""}
+ }
+}

@@ -6,6 +6,11 @@
 
 pub mod caps;
 pub mod face;
+// The fuzz body of #3352, for the workspace in ../../../fuzz, and its fixed
+// corpus, which runs as a unit test. A build for shipping leaves it out.
+#[cfg(any(feature = "fuzzing", test))]
+#[doc(hidden)]
+pub mod fuzz;
 pub mod grant;
 pub mod hosts;
 pub mod manifest;

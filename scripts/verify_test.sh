@@ -36,12 +36,17 @@ case "$*" in
   "nextest run"*)
     echo "$*" >>"$T/calls"
     [ ! -e "$T/before" ] || cat "$T/before"
+    # As the tests that need a sandbox do. nextest puts spaces before the words.
+    if [ -e "$T/on.no-sandbox-tests" ]; then
+      [ "${MW_REQUIRE_SANDBOX:-}" != 1 ] || { echo "        FAIL [   0.1s] crate tests::sandboxed"; exit 100; }
+      printf '    %s\n' '*** SKIPPED: one: no sandbox ***' '*** SKIPPED two: no sandbox ***'
+    fi
     [ -e "$T/on.no-summary" ] || echo "     Summary [   1.000s] 3 tests run: 3 passed, 0 skipped"
     [ ! -e "$T/reds" ] || { cat "$T/reds"; exit 100; }
     [ ! -e "$T/on.tests" ] || { echo "        FAIL [   0.1s] crate tests::bad"; exit 100; }
     ;;
   "test --workspace"*)
-    echo "$*" >>"$T/calls"
+    echo "sandbox ${MW_REQUIRE_SANDBOX:-}: $*" >>"$T/calls"
     [ ! -e "$T/redtest" ] || { cat "$T/redtest"; exit 100; }
     ;;
   *"-- hop 2.1"*)
@@ -92,13 +97,13 @@ run
 check "the whole gate passes and runs every step" [ "$rc" = 0 ]
 check "the cheap steps run before the tests" [ "$(grep -n '^fmt' <<<"$calls" | cut -d: -f1)" -lt "$(grep -n '^nextest run' <<<"$calls" | cut -d: -f1)" ]
 check "the whole gate runs the hop from 2.0" has "$calls" "-- hop 2.0"
-check "and those from 2.1 and 2.2, in one run" has "$calls" "-- hop 2.1 2.2"
+check "and those from 2.1, 2.2 and 2.3, in one run" has "$calls" "-- hop 2.1 2.2 2.3"
 check "the whole gate runs no property step: the Interface's gate runs them" lacks "$calls" "the_property_files_run_at_their_larger_numbers"
 check "the whole gate runs the millwright cases" has "$calls" "ran skills/millwright/scripts/test.sh"
 check "the whole gate filters no test" lacks "$(grep '^nextest run' <<<"$calls")" " -E "
 check "the whole gate runs every test after a failure" has "$(grep '^nextest run' <<<"$calls")" "--no-fail-fast"
 
-hops="this tree on the settings and the state of 2.1 2.2 (cargo xtask hop)"
+hops="this tree on the settings and the state of 2.1 2.2 2.3 (cargo xtask hop)"
 check "a step that ran whole is ok" has "$out" "ok    $hops"
 
 # A hop that has no sandbox: the whole gate, which lets out a beta, a candidate and
@@ -119,6 +124,54 @@ check "it is a skip" has "$out" "skip  $hops"
 check "and never ok" lacks "$out" "ok    $hops"
 check "what it left out is told" has "$out" "      SKIPPED the hop from 2.1, nothing of it was run: no sandbox"
 check "and the rest is not" lacks "$out" "a part of 2.2"
+# On GitHub a workflow can give the hops to a job of their own. Its name counts
+# there alone, and for the whole gate alone.
+export INDUSTRY_HOPS_JOB=hops GITHUB_ACTIONS=false
+run
+check "a name of a job lets no gate off outside GitHub" [ "$rc" = 1 ]
+export GITHUB_ACTIONS=true
+run
+check "where a job has the hops, the whole gate passes without a sandbox" [ "$rc" = 0 ]
+check "it runs none" lacks "$calls" "-- hop"
+check "and says who does" has "$out" "skip  the hops from the released versions: the job hops of this workflow runs them all"
+run --changed
+check "the light check still runs its own" has "$calls" "-- hop 2.1 2.2"
+unset INDUSTRY_HOPS_JOB
+run
+check "with no job named, a run on GitHub fails without a sandbox" [ "$rc" = 1 ]
+unset GITHUB_ACTIONS
+# The tests that need a sandbox go the same ways. The hops have theirs here.
+rm "$T/on.no-sandbox"
+touch "$T/on.no-sandbox-tests"
+left="tests that need a sandbox"
+run
+check "the whole gate fails where the tests find no sandbox" [ "$rc" = 1 ]
+check "and names the test" has "$out" "crate tests::sandboxed"
+export MW_REQUIRE_SANDBOX=0
+run
+check "no caller lets the tests off" [ "$rc" = 1 ]
+unset MW_REQUIRE_SANDBOX
+touch "$T/on.no-nextest"
+run
+check "without nextest they are asked for too" has "$calls" "sandbox 1: test --workspace"
+rm "$T/on.no-nextest"
+run --changed
+check "the light check passes without them" [ "$rc" = 0 ]
+check "and says how many" has "$out" "skip  2 $left"
+export INDUSTRY_HOPS_JOB=hops GITHUB_ACTIONS=true
+run
+check "where a job has them, the whole gate passes" [ "$rc" = 0 ]
+check "and says who runs them" has "$out" "skip  the $left, where there is none: the job hops of this workflow runs them all"
+run --alpha
+check "an alpha's gate leaves them to the job too" [ "$rc" = 0 ]
+check "and the hops, which it says" has "$out" "skip  the hops from the released versions: the job hops"
+unset INDUSTRY_HOPS_JOB
+run --alpha
+check "with no job named, an alpha's gate fails without a sandbox" [ "$rc" = 1 ]
+unset GITHUB_ACTIONS
+rm "$T/on.no-sandbox-tests"
+run --changed
+check "a light check that passed over none says nothing of it" lacks "$out" "$left"
 touch "$T/on.hop"
 run --changed
 check "a failure stays one, whatever else was left out" [ "$rc" = 1 ]
@@ -167,33 +220,33 @@ printf '%s\n' millwright odd.name >"$T/deps"
 run --changed
 check "a package name with a dot is read, not passed over" has "$calls" "ran skills/millwright/scripts/test.sh"
 
-# The hops from 2.1 and 2.2 start this tree's industry and industry-interface, which
-# xtask is not built from, and the one from 2.2 its industry-millwright.
+# The hops from 2.1, 2.2 and 2.3 start this tree's industry and industry-interface,
+# which xtask is not built from, and those from 2.2 and 2.3 its industry-millwright.
 fresh
 echo "filter rdeps(=interface)" >"$T/selection"
 printf '%s\n' serde >"$T/deps"
 printf '%s\n' interface >"$T/deps.interface"
 run --changed
-check "a change of the Interface's program alone runs both" has "$calls" "-- hop 2.1 2.2"
+check "a change of the Interface's program alone runs all three" has "$calls" "-- hop 2.1 2.2 2.3"
 fresh
 echo "filter rdeps(=industry-host)" >"$T/selection"
 printf '%s\n' xtask workshop >"$T/deps"
 printf '%s\n' industry industry-host >"$T/deps.industry"
 run --changed
-check "a change of the industry program alone runs the hops from 2.1 and 2.2" has "$calls" "-- hop 2.1 2.2"
+check "a change of the industry program alone runs the hops from 2.1, 2.2 and 2.3" has "$calls" "-- hop 2.1 2.2 2.3"
 check "and not the one from 2.0, which starts no program of the tree" lacks "$calls" "-- hop 2.0"
 printf '%s\n' industry >"$T/deps.industry"
 run --changed
 check "a change that reaches neither runs no hop" lacks "$calls" "-- hop"
 printf '%s\n' millwright industry-host >"$T/deps.millwright"
 run --changed
-check "a change of the millwright program alone runs the hop from 2.2" has "$calls" "-- hop 2.2"
+check "a change of the millwright program alone runs the hops from 2.2 and 2.3" has "$calls" "-- hop 2.2 2.3"
 check "and no other" lacks "$calls" "-- hop 2.1"
 rm "$T/deps.millwright"
 printf '%s\n' xtask industry-host >"$T/deps"
 run --changed
 check "a change that reaches xtask alone runs the hop from 2.0" has "$calls" "-- hop 2.0"
-check "and those from 2.1 and 2.2" has "$calls" "-- hop 2.1 2.2"
+check "and those from 2.1, 2.2 and 2.3" has "$calls" "-- hop 2.1 2.2 2.3"
 
 fresh
 echo none >"$T/selection"
@@ -229,6 +282,10 @@ run
 check "the run's file holds the time of every test" has "$(grep '^nextest run' <<<"$calls")" "--status-level pass --final-status-level fail"
 check "a red run prints the failed test first" [ "$(grep -A1 '^FAIL  tests' <<<"$out" | tail -n 1 | awk '{print $NF}')" = obeya_routes::a_press ]
 check "and none of those that passed" lacks "$out" "ticket_page::passed_"
+sed 's/^/ /' "$T/before" >>"$T/reds"
+run --changed
+check "nor in the light check, whose run repeats them after its summary" lacks "$out" "ticket_page::passed_"
+check "which names the failed one" has "$out" "obeya_routes::a_press"
 rm -f "$T/reds"
 run
 check "a green run prints no test" lacks "$out" "ticket_page::passed_"
@@ -274,7 +331,7 @@ check "an alpha's gate passes" [ "$rc" = 0 ]
 check "and runs every test" has "$(grep '^nextest run' <<<"$calls")" "--no-fail-fast"
 check "but not the property tests at their larger numbers" lacks "$calls" "the_property_files_run_at_their_larger_numbers"
 check "nor the hop" lacks "$calls" "-- hop"
-check "and says so" has "$out" "skip  the hop (an alpha: a beta runs it)"
+check "and says so" has "$out" "skip  the hops (an alpha's gate: a job of the release runs them)"
 check "the millwright cases still run" has "$calls" "ran skills/millwright/scripts/test.sh"
 
 # The red list of the alpha stage (.tehas/riphub-red.list): while it stands,

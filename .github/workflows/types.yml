@@ -24,7 +24,7 @@ name: types
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, v2.4]
 permissions:
   contents: read
 concurrency:

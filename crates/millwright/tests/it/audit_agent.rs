@@ -794,16 +794,11 @@ fn the_script_reads_the_agent_command_from_the_factory_s_settings() {
         .unwrap();
     // The settings were read either way: without a sandbox the agent's
     // command is what stops it, after them.
-    if probe().is_ok() {
+    let test = "the_script_reads_the_agent_command_from_the_factory_s_settings";
+    if sandbox_or_skip(test, || out.clone()) {
         assert_eq!(out.status.code(), Some(0), "{out:?}");
         assert!(ran.exists(), "the agent started");
         std::fs::remove_file(&ran).unwrap();
-    } else {
-        assert_eq!(out.status.code(), Some(78), "{out:?}");
-        assert!(
-            String::from_utf8_lossy(&out.stderr).contains("bubblewrap"),
-            "{out:?}"
-        );
     }
 
     let out = Command::new(BIN)

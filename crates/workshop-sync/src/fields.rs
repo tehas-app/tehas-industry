@@ -459,7 +459,7 @@ fn refused_line(n: u64, part: Part) -> String {
             "The code host refused the link of #{n} to #{b}; tried again when #{n} or #{b} changes, or within a day"
         ),
         Part::Remove(b) => format!(
-            "The code host refused retracting the link of #{n} to #{b}; the link stays, and this is tried again when #{n} or #{b} changes, or within a day"
+            "The code host refused to take back industry's link that says #{n} waits on #{b}; a person can remove it on #{n}, and it is tried again when #{n} or #{b} changes, or within a day"
         ),
     }
 }

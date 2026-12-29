@@ -19,23 +19,19 @@ use tehas_ports::fake::{FakeSite, World};
 use tehas_ports::{AccountKind, Actor, Caller, Outcome, PersonKey, Scope, Site, Standing};
 use tokio::net::{TcpStream, UnixStream};
 use tokio::sync::watch;
-use workshop::Moment;
 use workshop::web::page_ask;
-use workshop_auth::{Auth, Person, Sites, challenge};
+use workshop_auth::{Auth, Person, Sites};
 use workshop_sync::obeya::{NOT_A_READER, ObeyaAccess};
 use workshop_sync::ticket_chat::{Fut, Setup};
 use workshop_sync::{Answering, Floor, GatePlace as Place, Known};
 
+use crate::doors::send;
 use crate::inside::{Workshop, own_uid};
-use crate::inside_public::{KEY, VERIFIER, send};
+use crate::inside_public::KEY;
 use crate::obeya_routes::SKILLS;
 use crate::ports_forward::{Hooks, PassSite};
-use crate::route_snapshots::raw;
-use crate::support::{
-    FACTORY, LANDING, OBEYA, OBEYA_KEY, REPO, code_in, frame_path, item, obeya_keys,
-};
+use crate::support::{FACTORY, LANDING, OBEYA, OBEYA_KEY, REPO, item, obeya_keys};
 
-const CHAT: &str = "chat.example.org";
 /// Both may read the repository. Each asks about one ticket: one person has
 /// not places enough at a factory for all that both are asked for.
 const READER: &str = "person-1";
@@ -140,7 +136,6 @@ impl Floor for Held {
 /// How somebody is known on each way in.
 #[derive(Clone)]
 struct SignedIn {
-    cookie: String,
     /// The session of a frame of Obeya's.
     frame: String,
     /// The handle that the Interface's program has of them.
@@ -153,10 +148,9 @@ struct Rig {
     people: BTreeMap<&'static str, SignedIn>,
 }
 
-/// One way to ask: from a page, by Obeya, or by the Interface's program.
+/// One way to ask: by Obeya, or by the Interface's program.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Way {
-    Page(&'static str),
     Obeya,
     Program,
 }
@@ -175,8 +169,7 @@ async fn rig() -> Rig {
         endpoints: Vec::new(),
     });
     let origin = format!("http://{LANDING}");
-    let auth = Arc::new(Auth::new(Sites { origin }));
-    w.app.sign_in_with(Arc::clone(&auth));
+    w.app.sign_in_with(Arc::new(Auth::new(Sites { origin })));
     w.app.obeya_with(
         ObeyaAccess::new(OBEYA.into(), OBEYA_KEY.into()).with_factories([FACTORY.to_owned()]),
     );
@@ -234,42 +227,17 @@ async fn rig() -> Rig {
     w.app.board().answer_read(FACTORY, true);
     let mut people = BTreeMap::new();
     for (login, account) in [(READER, "1"), (OTHER_READER, "2"), (STRANGER, "3")] {
-        let person = || {
-            let (login, account) = (login.to_owned(), account.to_owned());
-            let p = Person::signed_in(login.clone(), account, "made-up".into(), i64::MAX);
-            world.clone().person(p.key(), &login);
-            if login == STRANGER {
-                let key = PersonKey::new(p.key().to_owned());
-                hidden.lock().unwrap().insert(key);
-            }
-            p
-        };
-        let handle = w.app.people().open(person(), Moment::now()).unwrap();
-        let id = auth.session_for(person(), net::now()).unwrap();
-        let cookie = format!("industry_session={id}");
-        let known = SignedIn {
-            frame: frame_of(&w, &cookie).await,
-            handle: handle.expose().to_owned(),
-            cookie,
-        };
-        people.insert(login, known);
+        let p = Person::signed_in(login.into(), account.into(), "made-up".into(), i64::MAX);
+        world.clone().person(p.key(), login);
+        if login == STRANGER {
+            let key = PersonKey::new(p.key().to_owned());
+            hidden.lock().unwrap().insert(key);
+        }
+        let handle = w.doors().handle(p);
+        let frame = w.framed(&handle).await;
+        people.insert(login, SignedIn { frame, handle });
     }
     Rig { w, floor, people }
-}
-
-/// The session of a frame of Obeya's for whoever has `cookie`.
-async fn frame_of(w: &Workshop, cookie: &str) -> String {
-    let path = frame_path(OBEYA, &challenge(VERIFIER));
-    let signed = [("cookie", cookie)];
-    let (status, _, page) = raw(w.addr, "GET", LANDING, &path, &signed, None).await;
-    assert_eq!(status, 200);
-    let code = code_in(&String::from_utf8_lossy(&page));
-    let traded = json!({"code": code, "verifier": VERIFIER});
-    let take = "/annex/obeya/take";
-    let (status, _, got) = raw(w.addr, "POST", LANDING, take, &KEY, Some(traded)).await;
-    assert_eq!(status, 200);
-    let got: Value = serde_json::from_slice(&got).unwrap();
-    got["session"].as_str().unwrap().to_owned()
 }
 
 impl Rig {
@@ -281,18 +249,13 @@ impl Rig {
         path: &str,
     ) -> impl Future<Output = hyper::Response<Incoming>> + Send + use<> {
         let known = self.people[login].clone();
-        let (addr, socket) = (self.w.addr, self.w.socket.clone());
+        let (port, socket) = (self.w.annexes, self.w.socket.clone());
         let path = path.to_owned();
         async move {
             let none = Empty::new();
             match way {
-                Way::Page(host) => {
-                    let tcp = TcpStream::connect(addr).await.unwrap();
-                    let headers = [("cookie", &*known.cookie)];
-                    send(tcp, ("GET", host, &path), &headers, none).await
-                }
                 Way::Obeya => {
-                    let tcp = TcpStream::connect(addr).await.unwrap();
+                    let tcp = TcpStream::connect(port).await.unwrap();
                     let path = format!("/annex/obeya/f/{FACTORY}/{path}");
                     let headers = [KEY[0], KEY[1], ("x-industry-session", &*known.frame)];
                     send(tcp, ("GET", LANDING, &path), &headers, none).await
@@ -345,36 +308,33 @@ fn everything() -> Vec<(Way, String)> {
     let mut all = Vec::new();
     for n in [RUNS, ASKS] {
         for path in [format!("ticket/{n}"), format!("ticket/{n}/events")] {
-            for host in [CHAT, LANDING] {
-                all.push((Way::Page(host), format!("/api/{FACTORY}/{path}")));
-            }
             all.push((Way::Program, path));
         }
         for path in ["", "/debug", "/session", "/entry/1"] {
             all.push((Way::Obeya, format!("ticket/{n}{path}")));
         }
-        all.push((Way::Page(LANDING), format!("/f/{FACTORY}/t/{n}")));
     }
     for path in [
         "skills", "releases", "tickets", "queue", "activity", "events",
     ] {
         all.push((Way::Obeya, path.to_owned()));
     }
-    for path in ["events", "lines", "queue", "waits", "releases"] {
+    for path in [
+        "events",
+        "lines",
+        "queue",
+        "waits",
+        "releases",
+        "milestones",
+        "held",
+    ] {
         all.push((Way::Program, path.to_owned()));
     }
     all
 }
 
 /// What the readers ask, and a word of the factory's answer to it.
-const READS: [(&str, Way, &str, &str); 7] = [
-    (READER, Way::Page(CHAT), "/api/acme-web/ticket/9", LINE),
-    (
-        OTHER_READER,
-        Way::Page(CHAT),
-        "/api/acme-web/ticket/10",
-        "\"retry\"",
-    ),
+const READS: [(&str, Way, &str, &str); 5] = [
     (READER, Way::Obeya, "ticket/9", LINE),
     (OTHER_READER, Way::Obeya, "ticket/10", "\"retry\""),
     (READER, Way::Obeya, "skills", "\"obeya\""),
@@ -382,12 +342,9 @@ const READS: [(&str, Way, &str, &str); 7] = [
     (OTHER_READER, Way::Program, "ticket/10", "\"retry\""),
 ];
 
-/// Two streams of the same ticket: the reader's has it, and the other's never
+/// A stream of the same ticket: the readers' have it, and the other's never
 /// opens, neither while the factory is asked nor once it has answered.
-const STREAMS: [(Way, &str); 2] = [
-    (Way::Page(CHAT), "/api/acme-web/ticket/9/events"),
-    (Way::Program, "ticket/9/events"),
-];
+const STREAM: &str = "ticket/9/events";
 
 /// Collects what comes of a stream until it holds `word`.
 async fn until(mut got: hyper::Response<Incoming>, word: &str) -> hyper::Response<Incoming> {
@@ -428,9 +385,9 @@ async fn a_shared_read_is_only_for_who_may_read_the_factory() {
         });
     }
     let mut streams = Vec::new();
-    for (way, path) in STREAMS {
-        let got = r.ask(READER, way, path).await;
-        assert_eq!(got.status(), 200, "{way:?} {path}");
+    for login in [READER, OTHER_READER] {
+        let got = r.ask(login, Way::Program, STREAM).await;
+        assert_eq!(got.status(), 200, "{login}");
         streams.push(got);
     }
     r.floor.is_asked(5).await;

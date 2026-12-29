@@ -5,7 +5,7 @@ use testing::fake_http as fake;
 
 use std::time::Duration;
 
-use model_client::{Gateway, Prompt, Reply};
+use model_client::{Gateway, NoReply, Prompt, Reply};
 use serde_json::{Value, json};
 
 const PATH: &str = "/main/v1/chat/completions";
@@ -108,22 +108,24 @@ async fn a_failing_gateway_is_an_error_without_the_key_or_its_words() {
         .ask_text("Score this.")
         .await
         .unwrap_err();
-    assert_eq!(err, "the gateway answered 502 for arex-2");
+    let model = "arex-2".to_owned();
+    assert_eq!(err, NoReply::Refused { status: 502, model });
+    assert_eq!(err.to_string(), "the gateway answered 502 for arex-2");
 
     fake.set(PATH, 200, &json!({"choices": []}));
     let err = gateway(&fake, "arex-2")
         .ask_text("Score this.")
         .await
         .unwrap_err();
-    assert!(err.contains("no message"), "{err}");
-    assert!(!err.contains(KEY));
+    assert_eq!(err, NoReply::Unread("the gateway's answer has no message"));
+    assert!(!err.to_string().contains(KEY));
 
     fake.set_raw(PATH, 200, "<html>not json</html>", &[]);
     let err = gateway(&fake, "arex-2")
         .ask_text("Score this.")
         .await
         .unwrap_err();
-    assert_eq!(err, "the gateway's answer is not JSON");
+    assert_eq!(err, NoReply::Unread("the gateway's answer is not JSON"));
 }
 
 #[tokio::test]
@@ -139,7 +141,9 @@ async fn an_answer_past_its_bound_is_an_error() {
         .ask_text("Decide.")
         .await
         .unwrap_err();
-    assert_eq!(err, "the gateway's answer is too long or broke off");
+    let why = "the gateway's answer is too long or broke off";
+    assert_eq!(err, NoReply::Unread(why));
+    assert_eq!(err.to_string(), why);
 }
 
 #[tokio::test]
@@ -152,7 +156,29 @@ async fn a_server_that_says_nothing_times_out() {
         .ask_text("Decide.")
         .await
         .unwrap_err();
-    assert_eq!(err, "mw-1 gave no answer in 1 s");
+    let after = Duration::from_secs(1);
+    let model = "mw-1".to_owned();
+    assert_eq!(err, NoReply::TimedOut { model, after });
+    assert_eq!(err.to_string(), "mw-1 gave no answer in 1 s");
+}
+
+/// Neither says what the key is, or that a server answered.
+#[tokio::test]
+async fn a_question_that_did_not_get_there_says_which_end_it_was() {
+    let ask = async |url: &str, key: &str| {
+        let gateway = Gateway::new(url, "main", key.to_owned(), "mw-1");
+        gateway.ask_text("Decide.").await.unwrap_err()
+    };
+    let err = ask("http://127.0.0.1:9", "a\nkey").await;
+    assert_eq!(err, NoReply::Key);
+    assert_eq!(err.to_string(), "the gateway key is not a header value");
+    // A port nothing listens on any more.
+    let gone = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", gone.local_addr().unwrap());
+    drop(gone);
+    let err = ask(&url, KEY).await;
+    assert!(matches!(err, NoReply::Unreached(_)), "{err:?}");
+    assert!(err.to_string().starts_with("the gateway: "), "{err}");
 }
 
 /// The client prints nothing, so neither the key nor an answer reaches a log

@@ -1,0 +1,5 @@
+{
+  "type": "urn:tehas:factory:too-many",
+  "title": "This key has too many requests open.",
+  "status": 429
+}

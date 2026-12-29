@@ -1,0 +1,129 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/tehas-app/tehas-factory/api/read-key-list.schema.json",
+  "title": "tehas read-key list --json",
+  "description": "What tehas read-key list --json prints, version 1: the keys, never a key itself or its hash. Part of the feature read-interface, still being built: the name is planned and promises nothing yet. The object is closed, so a field tehas adds must be added here too; a program that reads it still accepts fields it does not know. console/tests/read_contract.rs holds the samples beside this file to it, and the tests of console/ops/src/read_key.rs to what the command prints.",
+  "type": "object",
+  "required": [
+    "api",
+    "keys"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "api": {
+      "const": 1
+    },
+    "closed": {
+      "description": "There only while no key is good, because the kept log of the keys has lost lines and may have lost that a key was taken out. A reader goes by the word and shows a sentence of its own, never the text of step as it came. The same object is checks.read.closed of the health file.",
+      "type": "object",
+      "required": [
+        "word",
+        "step"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "word": {
+          "description": "Why, from a fixed list. log-lost: the kept log is missing, damaged, cut or cannot be read. A reader who meets a word it does not know takes every key as not good.",
+          "enum": [
+            "log-lost"
+          ]
+        },
+        "step": {
+          "description": "The command that a person runs on the factory's host after looking, for the word beside it.",
+          "enum": [
+            "tehas read-key remove --all"
+          ]
+        }
+      }
+    },
+    "unlisted": {
+      "description": "There only while the kept log of the keys has a key that no line calls taken out and the list does not hold. No such key opens anything, but an older list that is put back can open it, so a person takes it out. It says nothing against the keys of the list: each is what its state says. It is left out while closed is there, whose step takes out these keys too. A reader goes by the word and shows a sentence of its own, never the text of step as it came.",
+      "type": "object",
+      "required": [
+        "word",
+        "step"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "word": {
+          "description": "Why, from a fixed list. list-lost: there is no list at all, because it was lost or a removal was cut off on a full disk. list-short: there is a list, and it does not hold every such key. A reader who meets a word it does not know has a person look.",
+          "enum": [
+            "list-lost",
+            "list-short"
+          ]
+        },
+        "step": {
+          "description": "The command that a person runs on the factory's host after looking, for the word beside it. In place of <id> goes the id of each such key: tehas read-key list names them on standard error.",
+          "enum": [
+            "tehas read-key remove --all",
+            "tehas read-key remove <id>"
+          ]
+        },
+        "ids": {
+          "description": "The ids that go in place of <id>, the same that standard error names: at most 8. When there are more, list gives the next ones once these are out. There with list-short and never empty, left out with list-lost.",
+          "type": "array",
+          "maxItems": 8,
+          "items": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}$"
+          }
+        }
+      }
+    },
+    "keys": {
+      "description": "The keys, in the order they were made.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "state"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "state": {
+            "description": "good; ended, past its end date; unknown, a key with a field or a right that this release does not know, which is refused; removed, taken out before and found in the list again, which is refused and goes with this run; or closed, refused while the object closed is there. What cannot be read of an unknown one is left out. Only good is good: a reader who meets a state word it does not know takes the key as not good.",
+            "enum": [
+              "good",
+              "ended",
+              "unknown",
+              "removed",
+              "closed"
+            ]
+          },
+          "id": {
+            "description": "The key's id. It is no secret.",
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}$"
+          },
+          "name": {
+            "description": "The name of the reader it is for.",
+            "type": "string",
+            "pattern": "^[a-z0-9._-]{1,64}$"
+          },
+          "rights": {
+            "description": "What it may read.",
+            "type": "array",
+            "items": {
+              "enum": [
+                "status",
+                "events",
+                "runs",
+                "logs"
+              ]
+            }
+          },
+          "made": {
+            "description": "When it was made. UTC, in whole seconds.",
+            "type": "string",
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"
+          },
+          "ends": {
+            "description": "When it stops working. UTC, in whole seconds.",
+            "type": "string",
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"
+          }
+        }
+      }
+    }
+  }
+}

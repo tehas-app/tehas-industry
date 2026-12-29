@@ -1,0 +1,5 @@
+{
+  "type": "urn:tehas:factory:log-too-large",
+  "title": "This log is too large to serve.",
+  "status": 413
+}

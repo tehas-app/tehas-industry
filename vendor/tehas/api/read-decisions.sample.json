@@ -1,0 +1,306 @@
+{
+  "api": 1,
+  "decisions": [
+    {
+      "decision": "drop",
+      "issue": 110,
+      "reason": "pull request #9 moved since the request",
+      "time": "2026-10-20T10:10:00Z"
+    },
+    {
+      "decision": "start",
+      "issue": 111,
+      "reason": "retry ticked by alice",
+      "time": "2026-10-20T10:11:00Z"
+    },
+    {
+      "decision": "start",
+      "issue": 112,
+      "reason": "labelled by alice",
+      "time": "2026-10-20T10:12:00Z"
+    },
+    {
+      "decision": "skip",
+      "issue": 113,
+      "reason": "its question is not among the last 100 comments; tehas:question is set and no comment carries the question, so the issue waits until its open points are answered or the label is taken off",
+      "time": "2026-10-20T10:13:00Z"
+    },
+    {
+      "decision": "wait",
+      "issue": 114,
+      "reason": "tehas:blocked holds it: #113 is open",
+      "time": "2026-10-20T10:14:00Z"
+    },
+    {
+      "decision": "skip",
+      "issue": 115,
+      "reason": "tehas:ready was applied by 'mallory', not an allowed account",
+      "time": "2026-10-20T10:15:00Z"
+    },
+    {
+      "decision": "drop",
+      "issue": 116,
+      "reason": "pull request #9 moved since the request",
+      "time": "2026-10-20T10:16:00Z"
+    },
+    {
+      "decision": "start",
+      "issue": 117,
+      "reason": "retry ticked by alice",
+      "time": "2026-10-20T10:17:00Z"
+    },
+    {
+      "decision": "start",
+      "issue": 118,
+      "reason": "labelled by alice",
+      "time": "2026-10-20T10:18:00Z"
+    },
+    {
+      "decision": "skip",
+      "issue": 119,
+      "reason": "its question is not among the last 100 comments; tehas:question is set and no comment carries the question, so the issue waits until its open points are answered or the label is taken off",
+      "time": "2026-10-20T10:19:00Z"
+    },
+    {
+      "decision": "wait",
+      "issue": 120,
+      "reason": "tehas:blocked holds it: #119 is open",
+      "time": "2026-10-20T10:20:00Z"
+    },
+    {
+      "decision": "skip",
+      "issue": 121,
+      "reason": "tehas:ready was applied by 'mallory', not an allowed account",
+      "time": "2026-10-20T10:21:00Z"
+    },
+    {
+      "decision": "drop",
+      "issue": 122,
+      "reason": "pull request #9 moved since the request",
+      "time": "2026-10-20T10:22:00Z"
+    },
+    {
+      "decision": "start",
+      "issue": 123,
+      "reason": "retry ticked by alice",
+      "time": "2026-10-20T10:23:00Z"
+    },
+    {
+      "decision": "start",
+      "issue": 124,
+      "reason": "labelled by alice",
+      "time": "2026-10-20T10:24:00Z"
+    },
+    {
+      "decision": "skip",
+      "issue": 125,
+      "reason": "its question is not among the last 100 comments; tehas:question is set and no comment carries the question, so the issue waits until its open points are answered or the label is taken off",
+      "time": "2026-10-20T10:25:00Z"
+    },
+    {
+      "decision": "wait",
+      "issue": 126,
+      "reason": "tehas:blocked holds it: #125 is open",
+      "time": "2026-10-20T10:26:00Z"
+    },
+    {
+      "decision": "skip",
+      "issue": 127,
+      "reason": "tehas:ready was applied by 'mallory', not an allowed account",
+      "time": "2026-10-20T10:27:00Z"
+    },
+    {
+      "decision": "drop",
+      "issue": 128,
+      "reason": "pull request #9 moved since the request",
+      "time": "2026-10-20T10:28:00Z"
+    },
+    {
+      "decision": "start",
+      "issue": 129,
+      "reason": "retry ticked by alice",
+      "time": "2026-10-20T10:29:00Z"
+    },
+    {
+      "decision": "start",
+      "issue": 130,
+      "reason": "labelled by alice",
+      "time": "2026-10-20T10:30:00Z"
+    },
+    {
+      "decision": "skip",
+      "issue": 131,
+      "reason": "its question is not among the last 100 comments; tehas:question is set and no comment carries the question, so the issue waits until its open points are answered or the label is taken off",
+      "time": "2026-10-20T10:31:00Z"
+    },
+    {
+      "decision": "wait",
+      "issue": 132,
+      "reason": "tehas:blocked holds it: #131 is open",
+      "time": "2026-10-20T10:32:00Z"
+    },
+    {
+      "decision": "skip",
+      "issue": 133,
+      "reason": "tehas:ready was applied by 'mallory', not an allowed account",
+      "time": "2026-10-20T10:33:00Z"
+    },
+    {
+      "decision": "drop",
+      "issue": 134,
+      "reason": "pull request #9 moved since the request",
+      "time": "2026-10-20T10:34:00Z"
+    },
+    {
+      "decision": "start",
+      "issue": 135,
+      "reason": "retry ticked by alice",
+      "time": "2026-10-20T10:35:00Z"
+    },
+    {
+      "decision": "start",
+      "issue": 136,
+      "reason": "labelled by alice",
+      "time": "2026-10-20T10:36:00Z"
+    },
+    {
+      "decision": "skip",
+      "issue": 137,
+      "reason": "its question is not among the last 100 comments; tehas:question is set and no comment carries the question, so the issue waits until its open points are answered or the label is taken off",
+      "time": "2026-10-20T10:37:00Z"
+    },
+    {
+      "decision": "wait",
+      "issue": 138,
+      "reason": "tehas:blocked holds it: #137 is open",
+      "time": "2026-10-20T10:38:00Z"
+    },
+    {
+      "decision": "skip",
+      "issue": 139,
+      "reason": "tehas:ready was applied by 'mallory', not an allowed account",
+      "time": "2026-10-20T10:39:00Z"
+    },
+    {
+      "decision": "drop",
+      "issue": 140,
+      "reason": "pull request #9 moved since the request",
+      "time": "2026-10-20T10:40:00Z"
+    },
+    {
+      "decision": "start",
+      "issue": 141,
+      "reason": "retry ticked by alice",
+      "time": "2026-10-20T10:41:00Z"
+    },
+    {
+      "decision": "start",
+      "issue": 142,
+      "reason": "labelled by alice",
+      "time": "2026-10-20T10:42:00Z"
+    },
+    {
+      "decision": "skip",
+      "issue": 143,
+      "reason": "its question is not among the last 100 comments; tehas:question is set and no comment carries the question, so the issue waits until its open points are answered or the label is taken off",
+      "time": "2026-10-20T10:43:00Z"
+    },
+    {
+      "decision": "wait",
+      "issue": 144,
+      "reason": "tehas:blocked holds it: #143 is open",
+      "time": "2026-10-20T10:44:00Z"
+    },
+    {
+      "decision": "skip",
+      "issue": 145,
+      "reason": "tehas:ready was applied by 'mallory', not an allowed account",
+      "time": "2026-10-20T10:45:00Z"
+    },
+    {
+      "decision": "drop",
+      "issue": 146,
+      "reason": "pull request #9 moved since the request",
+      "time": "2026-10-20T10:46:00Z"
+    },
+    {
+      "decision": "start",
+      "issue": 147,
+      "reason": "retry ticked by alice",
+      "time": "2026-10-20T10:47:00Z"
+    },
+    {
+      "decision": "start",
+      "issue": 148,
+      "reason": "labelled by alice",
+      "time": "2026-10-20T10:48:00Z"
+    },
+    {
+      "decision": "skip",
+      "issue": 149,
+      "reason": "its question is not among the last 100 comments; tehas:question is set and no comment carries the question, so the issue waits until its open points are answered or the label is taken off",
+      "time": "2026-10-20T10:49:00Z"
+    },
+    {
+      "decision": "wait",
+      "issue": 150,
+      "reason": "tehas:blocked holds it: #149 is open",
+      "time": "2026-10-20T10:50:00Z"
+    },
+    {
+      "decision": "skip",
+      "issue": 151,
+      "reason": "tehas:ready was applied by 'mallory', not an allowed account",
+      "time": "2026-10-20T10:51:00Z"
+    },
+    {
+      "decision": "drop",
+      "issue": 152,
+      "reason": "pull request #9 moved since the request",
+      "time": "2026-10-20T10:52:00Z"
+    },
+    {
+      "decision": "start",
+      "issue": 153,
+      "reason": "retry ticked by alice",
+      "time": "2026-10-20T10:53:00Z"
+    },
+    {
+      "decision": "start",
+      "issue": 154,
+      "reason": "labelled by alice",
+      "time": "2026-10-20T10:54:00Z"
+    },
+    {
+      "decision": "skip",
+      "issue": 155,
+      "reason": "its question is not among the last 100 comments; tehas:question is set and no comment carries the question, so the issue waits until its open points are answered or the label is taken off",
+      "time": "2026-10-20T10:55:00Z"
+    },
+    {
+      "decision": "wait",
+      "issue": 156,
+      "reason": "tehas:blocked holds it: #155 is open",
+      "time": "2026-10-20T10:56:00Z"
+    },
+    {
+      "decision": "skip",
+      "issue": 157,
+      "reason": "tehas:ready was applied by 'mallory', not an allowed account",
+      "time": "2026-10-20T10:57:00Z"
+    },
+    {
+      "decision": "drop",
+      "issue": 158,
+      "reason": "pull request #9 moved since the request",
+      "time": "2026-10-20T10:58:00Z"
+    },
+    {
+      "decision": "start",
+      "issue": 159,
+      "reason": "retry ticked by alice",
+      "time": "2026-10-20T10:59:00Z"
+    }
+  ],
+  "whole": true
+}

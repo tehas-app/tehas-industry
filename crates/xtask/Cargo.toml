@@ -10,6 +10,9 @@ publish.workspace = true
 [dependencies]
 # Git's words, from their owner (#1978).
 argv-owners = { path = "../argv-owners" }
+# The record of how each factory is read, which the hops give this tree's workshop.
+chrono.workspace = true
+factory-read = { path = "../factory-read" }
 # The time limit of each git command of `pins`.
 bounded = { path = "../bounded" }
 # The hop runs the signed release's `tehas status`; its arguments are
@@ -29,9 +32,7 @@ toml.workspace = true
 # upgrade hold a factory's tag to, so config-check holds it to the same.
 provision = { path = "../provision" }
 settings = { path = "../settings" }
-# The oracle's built-pages fixture (`oracle-fixture`, #2095): the workshop's
-# own router, served in process and seeded with a sample world. Dev-only:
-# xtask ships nothing, and no route here is reachable outside the fixture.
+# The hops ask the programs they start over HTTP, and answer them as GitHub.
 bytes.workspace = true
 http-body-util.workspace = true
 hyper.workspace = true
@@ -52,8 +53,6 @@ testing = { path = "../testing", features = ["fakes"] }
 tokio.workspace = true
 wire = { path = "../wire" }
 workshop = { path = "../workshop" }
-workshop-auth = { path = "../workshop-auth" }
-workshop-sessions = { path = "../workshop-sessions" }
 workshop-sync = { path = "../workshop-sync" }
 
 [dev-dependencies]

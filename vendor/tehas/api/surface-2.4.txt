@@ -1,0 +1,460 @@
+# The public names tehas 2.4 adds to the surface of 2.x, one name per line,
+# of the kinds api/surface-2.0.txt lists and read from the same files. The
+# lists of 2.0 to 2.3 are those lines' own: a name the 2.4 line brings goes at
+# the end of this file. A feature still being built is not here, nor is
+# what console/tests/surface.rs lists as open of a shipped feature, nor are
+# the flags api/commands.txt marks internal or the fields under those
+# host/docs/contract.md says may change.
+#
+# A line that begins with `# building=<feature> ` holds a planned name of a
+# feature still being built (std5, C15). It is a comment, on no surface, and
+# promises nothing: it may change or go. When the feature ships its names
+# become lines of this list. console/tests/surface.rs holds these lines to
+# what the feature has.
+#
+# Lines are only added, at the end, in the release that brings the name.
+# From v2.4.0-beta.1 none is taken out or changed within 2.x.
+
+# The names of the lean driver, the only driver: its switch and its flag,
+# which were a building feature's and open until it shipped.
+setting TEHAS_LEAN
+field api.flags.lean
+setting TEHAS_CYCLE_MERGE
+
+# A host setting of a feature still being built carries the mark that an
+# instance setting has.
+field settings-rules.host[].building
+
+# The planned names of the read interface, still being built
+# (docs/specs/2026-12-24-read-interface.md): plain JSON over HTTPS for the
+# programs that read a factory. api/openapi.yaml has its routes and refusals.
+# building=read-interface command read
+# building=read-interface command read confirm
+# building=read-interface command read-cert
+# building=read-interface command read-cert make
+# building=read-interface flag read-cert make --days
+# building=read-interface flag read-cert make --json
+# building=read-interface flag read-cert make --replace
+# building=read-interface command read-cert show
+# building=read-interface flag read-cert show --json
+# building=read-interface command read-cert switch
+# building=read-interface flag read-cert switch --json
+# building=read-interface flag read-cert switch --to
+# building=read-interface command read-key
+# building=read-interface command read-key list
+# building=read-interface flag read-key list --json
+# building=read-interface command read-key make
+# building=read-interface flag read-key make --days
+# building=read-interface flag read-key make --json
+# building=read-interface flag read-key make --name
+# building=read-interface flag read-key make --rights
+# building=read-interface command read-key remove
+# building=read-interface flag read-key remove --all
+# building=read-interface flag read-key remove --json
+# building=read-interface setting TEHAS_READ_SERVER
+# building=read-interface field api.flags.read-interface
+# building=read-interface route GET /v1/status
+# building=read-interface route GET /v1/status right status
+# building=read-interface route GET /v1/status answer read-status
+# building=read-interface route GET /v1/issues
+# building=read-interface route GET /v1/issues right status
+# building=read-interface route GET /v1/issues parameter stage
+# building=read-interface route GET /v1/issues answer read-issues
+# building=read-interface route GET /v1/endings
+# building=read-interface route GET /v1/endings right status
+# building=read-interface route GET /v1/endings answer read-endings
+# building=read-interface route GET /v1/events
+# building=read-interface route GET /v1/events right events
+# building=read-interface route GET /v1/events parameter after
+# building=read-interface route GET /v1/events parameter limit
+# building=read-interface route GET /v1/events answer read-events
+# building=read-interface route GET /v1/decisions
+# building=read-interface route GET /v1/decisions right events
+# building=read-interface route GET /v1/decisions parameter limit
+# building=read-interface route GET /v1/decisions answer read-decisions
+# building=read-interface route GET /v1/runs
+# building=read-interface route GET /v1/runs right runs
+# building=read-interface route GET /v1/runs parameter issue
+# building=read-interface route GET /v1/runs parameter kind
+# building=read-interface route GET /v1/runs parameter outcome
+# building=read-interface route GET /v1/runs parameter failureKind
+# building=read-interface route GET /v1/runs parameter how
+# building=read-interface route GET /v1/runs parameter image
+# building=read-interface route GET /v1/runs parameter tehasVersion
+# building=read-interface route GET /v1/runs parameter rukasVersion
+# building=read-interface route GET /v1/runs parameter limit
+# building=read-interface route GET /v1/runs parameter before
+# building=read-interface route GET /v1/runs answer read-runs
+# building=read-interface route GET /v1/runs/{id}
+# building=read-interface route GET /v1/runs/{id} right runs
+# building=read-interface route GET /v1/runs/{id} parameter id
+# building=read-interface route GET /v1/runs/{id} answer read-run
+# building=read-interface route GET /v1/issues/{n}/stop
+# building=read-interface route GET /v1/issues/{n}/stop right runs
+# building=read-interface route GET /v1/issues/{n}/stop parameter n
+# building=read-interface route GET /v1/issues/{n}/stop answer read-stop
+# building=read-interface route GET /v1/runs/{id}/logs/{file}
+# building=read-interface route GET /v1/runs/{id}/logs/{file} right logs
+# building=read-interface route GET /v1/runs/{id}/logs/{file} parameter id
+# building=read-interface route GET /v1/runs/{id}/logs/{file} parameter file
+# building=read-interface route GET /v1/runs/{id}/logs/{file} parameter offset
+# building=read-interface route GET /v1/runs/{id}/logs/{file} parameter bytes
+# building=read-interface route GET /v1/runs/{id}/logs/{file} answer read-log
+# building=read-interface refusal 400 bad-request
+# building=read-interface refusal 400 bad-parameter
+# building=read-interface refusal 400 old-marker
+# building=read-interface refusal 400 past-end
+# building=read-interface refusal 401 no-key
+# building=read-interface refusal 401 key-ended
+# building=read-interface refusal 403 no-right
+# building=read-interface refusal 403 browser
+# building=read-interface refusal 404 no-route
+# building=read-interface refusal 404 no-run
+# building=read-interface refusal 404 no-log
+# building=read-interface refusal 404 no-stop
+# building=read-interface refusal 405 method
+# building=read-interface refusal 408 slow
+# building=read-interface refusal 413 log-too-large
+# building=read-interface refusal 429 too-many
+# building=read-interface refusal 431 head-too-large
+# building=read-interface refusal 503 no-source
+# building=read-interface refusal 503 busy
+# building=read-interface field read-cert-make.api
+# building=read-interface field read-cert-make.as
+# building=read-interface field read-cert-make.new
+# building=read-interface field read-cert-make.pin
+# building=read-interface field read-cert-make.made
+# building=read-interface field read-cert-make.ends
+# building=read-interface field read-cert-make.certificate
+# building=read-interface field read-cert-show.api
+# building=read-interface field read-cert-show.now
+# building=read-interface field read-cert-show.state
+# building=read-interface field read-cert-show.state.word
+# building=read-interface field read-cert-show.state.written
+# building=read-interface field read-cert-show.current
+# building=read-interface field read-cert-show.current.pin
+# building=read-interface field read-cert-show.current.made
+# building=read-interface field read-cert-show.current.ends
+# building=read-interface field read-cert-show.current.certificate
+# building=read-interface field read-cert-show.next
+# building=read-interface field read-cert-show.next.pin
+# building=read-interface field read-cert-show.next.made
+# building=read-interface field read-cert-show.next.ends
+# building=read-interface field read-cert-show.next.certificate
+# building=read-interface field read-cert-switch.api
+# building=read-interface field read-cert-switch.switched
+# building=read-interface field read-cert-switch.pin
+# building=read-interface field read-decisions.api
+# building=read-interface field read-decisions.decisions
+# building=read-interface field read-decisions.decisions[].decision
+# building=read-interface field read-decisions.decisions[].issue
+# building=read-interface field read-decisions.decisions[].reason
+# building=read-interface field read-decisions.decisions[].time
+# building=read-interface field read-decisions.whole
+# building=read-interface field read-endings.api
+# building=read-interface field read-endings.endings
+# building=read-interface field read-endings.endings[].issue
+# building=read-interface field read-endings.endings[].startedAt
+# building=read-interface field read-endings.endings[].status
+# building=read-interface field read-endings.endings[].step
+# building=read-interface field read-endings.endings[].updatedAt
+# building=read-interface field read-endings.failed
+# building=read-interface field read-endings.failed[].issue
+# building=read-interface field read-endings.failed[].startedAt
+# building=read-interface field read-endings.failed[].status
+# building=read-interface field read-endings.failed[].step
+# building=read-interface field read-endings.failed[].time
+# building=read-interface field read-events.api
+# building=read-interface field read-events.events
+# building=read-interface field read-events.events[].issue
+# building=read-interface field read-events.events[].kind
+# building=read-interface field read-events.events[].log
+# building=read-interface field read-events.events[].text
+# building=read-interface field read-events.events[].time
+# building=read-interface field read-events.gaps
+# building=read-interface field read-events.more
+# building=read-interface field read-events.next
+# building=read-interface field read-issues.api
+# building=read-interface field read-issues.awaiting
+# building=read-interface field read-issues.awaiting[].closedAt
+# building=read-interface field read-issues.awaiting[].number
+# building=read-interface field read-issues.awaiting[].title
+# building=read-interface field read-issues.awaiting[].updatedAt
+# building=read-interface field read-issues.awaiting[].url
+# building=read-interface field read-issues.completed
+# building=read-interface field read-issues.completed[].closedAt
+# building=read-interface field read-issues.completed[].number
+# building=read-interface field read-issues.completed[].title
+# building=read-interface field read-issues.completed[].updatedAt
+# building=read-interface field read-issues.completed[].url
+# building=read-interface field read-issues.generatedAt
+# building=read-interface field read-issues.planning
+# building=read-interface field read-issues.planning.count
+# building=read-interface field read-issues.planning.issues
+# building=read-interface field read-issues.queued
+# building=read-interface field read-issues.queued[].closedAt
+# building=read-interface field read-issues.queued[].number
+# building=read-interface field read-issues.queued[].title
+# building=read-interface field read-issues.queued[].updatedAt
+# building=read-interface field read-issues.queued[].url
+# building=read-interface field read-issues.running
+# building=read-interface field read-issues.running[].closedAt
+# building=read-interface field read-issues.running[].number
+# building=read-interface field read-issues.running[].title
+# building=read-interface field read-issues.running[].updatedAt
+# building=read-interface field read-issues.running[].url
+# building=read-interface field read-issues.stopped
+# building=read-interface field read-issues.stopped[].closedAt
+# building=read-interface field read-issues.stopped[].number
+# building=read-interface field read-issues.stopped[].title
+# building=read-interface field read-issues.stopped[].updatedAt
+# building=read-interface field read-issues.stopped[].url
+# building=read-interface field read-key-list.api
+# building=read-interface field read-key-list.closed
+# building=read-interface field read-key-list.closed.word
+# building=read-interface field read-key-list.closed.step
+# building=read-interface field read-key-list.unlisted
+# building=read-interface field read-key-list.unlisted.word
+# building=read-interface field read-key-list.unlisted.step
+# building=read-interface field read-key-list.unlisted.ids
+# building=read-interface field read-key-list.keys
+# building=read-interface field read-key-list.keys[].state
+# building=read-interface field read-key-list.keys[].id
+# building=read-interface field read-key-list.keys[].name
+# building=read-interface field read-key-list.keys[].rights
+# building=read-interface field read-key-list.keys[].made
+# building=read-interface field read-key-list.keys[].ends
+# building=read-interface field read-key-make.api
+# building=read-interface field read-key-make.id
+# building=read-interface field read-key-make.name
+# building=read-interface field read-key-make.rights
+# building=read-interface field read-key-make.made
+# building=read-interface field read-key-make.ends
+# building=read-interface field read-key-make.key
+# building=read-interface field read-key-make.sameName
+# building=read-interface field read-key-remove.api
+# building=read-interface field read-key-remove.removed
+# building=read-interface field read-key-remove.removed[].id
+# building=read-interface field read-key-remove.removed[].name
+# building=read-interface field read-key-remove.unreadable
+# building=read-interface field read-log.api
+# building=read-interface field read-log.file
+# building=read-interface field read-log.id
+# building=read-interface field read-log.next
+# building=read-interface field read-log.offset
+# building=read-interface field read-log.size
+# building=read-interface field read-log.text
+# building=read-interface field read-problem.type
+# building=read-interface field read-problem.title
+# building=read-interface field read-problem.status
+# building=read-interface field read-problem.parameter
+# building=read-interface field read-problem.days
+# building=read-interface field read-problem.size
+# building=read-interface field read-problem.ended
+# building=read-interface field read-problem.right
+# building=read-interface field read-problem.logs
+# building=read-interface field read-problem.source
+# building=read-interface field read-run.api
+# building=read-interface field read-run.stale
+# building=read-interface field read-run.run
+# building=read-interface field read-run.run.attempt
+# building=read-interface field read-run.run.cacheRead
+# building=read-interface field read-run.run.cacheWrite
+# building=read-interface field read-run.run.cap
+# building=read-interface field read-run.run.change
+# building=read-interface field read-run.run.concurrent
+# building=read-interface field read-run.run.dispatches
+# building=read-interface field read-run.run.ended
+# building=read-interface field read-run.run.endpoint
+# building=read-interface field read-run.run.exitCode
+# building=read-interface field read-run.run.failedStep
+# building=read-interface field read-run.run.failureCause
+# building=read-interface field read-run.run.failureKind
+# building=read-interface field read-run.run.faultClass
+# building=read-interface field read-run.run.filed
+# building=read-interface field read-run.run.filed[].issue
+# building=read-interface field read-run.run.filed[].url
+# building=read-interface field read-run.run.forksRefused
+# building=read-interface field read-run.run.how
+# building=read-interface field read-run.run.id
+# building=read-interface field read-run.run.image
+# building=read-interface field read-run.run.imageBuilt
+# building=read-interface field read-run.run.input
+# building=read-interface field read-run.run.issue
+# building=read-interface field read-run.run.issueUrl
+# building=read-interface field read-run.run.kind
+# building=read-interface field read-run.run.lastStep
+# building=read-interface field read-run.run.logs
+# building=read-interface field read-run.run.logs[].bytes
+# building=read-interface field read-run.run.logs[].file
+# building=read-interface field read-run.run.oomKills
+# building=read-interface field read-run.run.outcome
+# building=read-interface field read-run.run.output
+# building=read-interface field read-run.run.parkReason
+# building=read-interface field read-run.run.prUrl
+# building=read-interface field read-run.run.providerOutage
+# building=read-interface field read-run.run.queueWait
+# building=read-interface field read-run.run.resultSchema
+# building=read-interface field read-run.run.retry
+# building=read-interface field read-run.run.reviewHeld
+# building=read-interface field read-run.run.roles
+# building=read-interface field read-run.run.roles[].cacheRead
+# building=read-interface field read-run.run.roles[].cacheWrite
+# building=read-interface field read-run.run.roles[].dispatches
+# building=read-interface field read-run.run.roles[].input
+# building=read-interface field read-run.run.roles[].model
+# building=read-interface field read-run.run.roles[].ms
+# building=read-interface field read-run.run.roles[].output
+# building=read-interface field read-run.run.roles[].provider
+# building=read-interface field read-run.run.roles[].role
+# building=read-interface field read-run.run.roles[].turns
+# building=read-interface field read-run.run.rukasCommit
+# building=read-interface field read-run.run.rukasVersion
+# building=read-interface field read-run.run.runnerMs
+# building=read-interface field read-run.run.seconds
+# building=read-interface field read-run.run.started
+# building=read-interface field read-run.run.status
+# building=read-interface field read-run.run.steps
+# building=read-interface field read-run.run.steps[].ended
+# building=read-interface field read-run.run.steps[].round
+# building=read-interface field read-run.run.steps[].seconds
+# building=read-interface field read-run.run.steps[].started
+# building=read-interface field read-run.run.steps[].step
+# building=read-interface field read-run.run.tehasCommit
+# building=read-interface field read-run.run.tehasVersion
+# building=read-interface field read-run.run.turns
+# building=read-interface field read-runs.api
+# building=read-interface field read-runs.days
+# building=read-interface field read-runs.leftOut
+# building=read-interface field read-runs.next
+# building=read-interface field read-runs.stale
+# building=read-interface field read-runs.runs
+# building=read-interface field read-runs.runs[].attempt
+# building=read-interface field read-runs.runs[].ended
+# building=read-interface field read-runs.runs[].failedStep
+# building=read-interface field read-runs.runs[].failureCause
+# building=read-interface field read-runs.runs[].failureKind
+# building=read-interface field read-runs.runs[].faultClass
+# building=read-interface field read-runs.runs[].how
+# building=read-interface field read-runs.runs[].id
+# building=read-interface field read-runs.runs[].image
+# building=read-interface field read-runs.runs[].imageBuilt
+# building=read-interface field read-runs.runs[].issue
+# building=read-interface field read-runs.runs[].issueUrl
+# building=read-interface field read-runs.runs[].kind
+# building=read-interface field read-runs.runs[].outcome
+# building=read-interface field read-runs.runs[].parkReason
+# building=read-interface field read-runs.runs[].prUrl
+# building=read-interface field read-runs.runs[].retry
+# building=read-interface field read-runs.runs[].rukasVersion
+# building=read-interface field read-runs.runs[].seconds
+# building=read-interface field read-runs.runs[].started
+# building=read-interface field read-runs.runs[].tehasVersion
+# building=read-interface field read-status.api
+# building=read-interface field read-status.cycles
+# building=read-interface field read-status.cycles[].issue
+# building=read-interface field read-status.cycles[].running
+# building=read-interface field read-status.cycles[].startedAt
+# building=read-interface field read-status.cycles[].status
+# building=read-interface field read-status.cycles[].step
+# building=read-interface field read-status.cycles[].time
+# building=read-interface field read-status.demand
+# building=read-interface field read-status.demand.oldest
+# building=read-interface field read-status.demand.time
+# building=read-interface field read-status.demand.waiting
+# building=read-interface field read-status.generatedAt
+# building=read-interface field read-status.harness
+# building=read-interface field read-status.harness.behind
+# building=read-interface field read-status.harness.commit
+# building=read-interface field read-status.harness.image
+# building=read-interface field read-status.harness.latest
+# building=read-interface field read-status.harness.name
+# building=read-interface field read-status.harness.version
+# building=read-interface field read-status.held
+# building=read-interface field read-status.held[].clear
+# building=read-interface field read-status.held[].issue
+# building=read-interface field read-status.held[].text
+# building=read-interface field read-status.held[].why
+# building=read-interface field read-status.hold
+# building=read-interface field read-status.hold.text
+# building=read-interface field read-status.hold.why
+# building=read-interface field read-status.hostMessages
+# building=read-interface field read-status.hostMessages.list
+# building=read-interface field read-status.hostMessages.list[].at
+# building=read-interface field read-status.hostMessages.list[].id
+# building=read-interface field read-status.hostMessages.list[].level
+# building=read-interface field read-status.hostMessages.list[].link
+# building=read-interface field read-status.hostMessages.list[].text
+# building=read-interface field read-status.hostMessages.unreadable
+# building=read-interface field read-status.limit
+# building=read-interface field read-status.limit.state
+# building=read-interface field read-status.manager
+# building=read-interface field read-status.manager.name
+# building=read-interface field read-status.manager.version
+# building=read-interface field read-status.output
+# building=read-interface field read-status.paused
+# building=read-interface field read-status.planning
+# building=read-interface field read-status.platform
+# building=read-interface field read-status.platform.behind
+# building=read-interface field read-status.platform.commit
+# building=read-interface field read-status.platform.fetchedAt
+# building=read-interface field read-status.platform.newest
+# building=read-interface field read-status.platform.release
+# building=read-interface field read-status.platform.upstream
+# building=read-interface field read-status.queue
+# building=read-interface field read-status.queue.building
+# building=read-interface field read-status.queue.inLine
+# building=read-interface field read-status.queue.review
+# building=read-interface field read-status.queue.stopped
+# building=read-interface field read-status.queue.time
+# building=read-interface field read-status.repo
+# building=read-interface field read-status.stale
+# building=read-interface field read-status.status
+# building=read-interface field read-status.time
+# building=read-interface field read-stop.api
+# building=read-interface field read-stop.cap
+# building=read-interface field read-stop.cause
+# building=read-interface field read-stop.causeClass
+# building=read-interface field read-stop.causeReason
+# building=read-interface field read-stop.checks
+# building=read-interface field read-stop.checksCut
+# building=read-interface field read-stop.days
+# building=read-interface field read-stop.ended
+# building=read-interface field read-stop.error
+# building=read-interface field read-stop.errorCode
+# building=read-interface field read-stop.exitCode
+# building=read-interface field read-stop.failedStep
+# building=read-interface field read-stop.forksRefused
+# building=read-interface field read-stop.id
+# building=read-interface field read-stop.issue
+# building=read-interface field read-stop.kind
+# building=read-interface field read-stop.latest
+# building=read-interface field read-stop.latestOutcome
+# building=read-interface field read-stop.message
+# building=read-interface field read-stop.oomKills
+# building=read-interface field read-stop.outcome
+# building=read-interface field read-stop.provider
+# building=read-interface field read-stop.reason
+# building=read-interface field read-stop.result
+# building=read-interface field read-stop.sig
+# building=read-interface field read-stop.stale
+# building=read-interface field read-stop.started
+# building=read-interface field read-stop.status
+# building=read-interface field read-stop.step
+# building=read-interface field read-stop.userAction
+
+# Whose fault a cycle's end was, and whether a retry may help
+# (docs/specs/2026-12-27-fault-class.md).
+field event-cycle-ended.faultClass
+field event-cycle-ended.retry
+field history.runs[].faultClass
+field history.runs[].retry
+
+# The same two on a run, in the answers of the MCP server.
+tool factory_session answer session.faultClass
+tool factory_session answer session.retry
+tool factory_sessions answer sessions[].faultClass
+tool factory_sessions answer sessions[].retry
+
+# Whether the running cycles of tehas status --json are all of them.
+field status.runningKnown
