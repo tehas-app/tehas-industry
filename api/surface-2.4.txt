@@ -225,6 +225,7 @@ factory-api field Status::previews
 factory-api field Status::reasons
 factory-api field Status::room
 factory-api field Status::running
+factory-api field Status::running_known
 factory-api field Status::stale
 factory-api field Status::state
 factory-api field Status::versions
@@ -358,6 +359,7 @@ factory-api method StartAsk::from_exit
 factory-api method StartAsk::recorded
 factory-api method Status::is_paused
 factory-api method Status::last_start
+factory-api method Status::lists_every_cycle
 factory-api method Status::parse
 factory-api method Status::read
 factory-api method Status::time

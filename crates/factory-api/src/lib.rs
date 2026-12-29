@@ -399,6 +399,11 @@ pub struct Status {
     pub paused: Paused,
     pub limit: Limit,
     pub running: Vec<Running>,
+    /// Whether `running` holds every cycle that ran, from tehas 2.4. False
+    /// where it holds at least those and more may run. None from an older
+    /// tehas, and where the factory cannot tell.
+    #[serde(default)]
+    pub running_known: Option<bool>,
     /// None when the last poll could not read the queue.
     #[serde(default)]
     pub demand: Option<Demand>,
@@ -452,6 +457,13 @@ pub struct Status {
 }
 
 impl Status {
+    /// Whether [`running`](Status::running) is all that runs: not where the
+    /// factory says that more may run, and not in a stale status, which says
+    /// nothing of now and leaves `running_known` out.
+    pub fn lists_every_cycle(&self) -> bool {
+        !self.stale && self.running_known != Some(false)
+    }
+
     pub fn parse(json: &str) -> Result<Self, Error> {
         Ok(serde_json::from_str(json)?)
     }

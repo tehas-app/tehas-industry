@@ -3117,6 +3117,7 @@ impl App {
             run,
             turn,
             turns_unread,
+            runs_unread: fresh.is_some_and(|s| !s.lists_every_cycle()),
             not_asked,
             history: history.map(Vec::as_slice),
             pr,

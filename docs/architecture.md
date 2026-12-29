@@ -61,7 +61,7 @@ or the wrong one.
 | Comment id from `#issuecomment-` | none | workshop ticket_chat.rs:413,554 |
 | Issue number bound 999_999_999 | factory-api/src/lib.rs:1072 (`ISSUE_MAX`) | `issue-max` 0 since slice C9 (8 at the fork, 6 when the concierge went): the ticket API, the ticket pages and Obeya's notes read `ISSUE_MAX`, and their refusals build the bound's words from it. ticket_chat.rs's `issue_number` still takes at most nine digits, which the bound implies |
 | Release tag shape and order | queue::milestone::Tag | `tag-order` 0 since #1982: each caller takes `Tag`'s parse and order, through `release_tag`, `newest_final` and `version_in` beside it |
-| Cycle branch `lean/issue-<n>`, before tehas 2.4 `feature/issue-<n>` | queue/src/pull.rs | millwright/src/factory/mod.rs (a shell glob of the older name) |
+| Cycle branch `lean/issue-<n>`, before tehas 2.4 `feature/issue-<n>`, and a finish's `finish/issue-<n>` | queue/src/pull.rs | millwright/src/factory/mod.rs (a shell glob of the older name) |
 | Milestone titles, the three slots, roll and refill | queue/src/milestone.rs, release.rs | settings/src/lib.rs:2545 checks `{version}` again |
 
 ### The factory (tehas)

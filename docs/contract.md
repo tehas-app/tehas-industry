@@ -5498,6 +5498,17 @@ alone, and went by the factory's answers elsewhere.
 | Where the machine has no user of the name in `[backend] user`, `factory stop`, `factory drain` and `factory destroy` refuse with 1 as before, whatever the machine shows, and now name the setting and what to do: put the name right, or, where a create was cut before it made the user and the machine is to go, stop it by hand and then destroy it | log line | Operators |
 | Where a factory is not drained and names no cycle, `factory drain`, `factory stop` and that `factory create` say `the factory cannot say yet which cycles run: a poll of it may hold the lock, a cycle may have ended without its record, or the folder of its cycles or its state store cannot be read (tehas drain on the factory names the next step)`, where `stop` and `create` said that a poll of the factory runs. The times they wait are as before | log line | Operators |
 
+### A list of cycles that is not whole
+
+A factory of 2.4 says `runningKnown: false` where it lists some of its running cycles only. A stale
+status is no whole list either.
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| `Status::running_known` and `Status::lists_every_cycle` are added | `factory-api` field and method, added | Callers that build a `Status` by hand have the field to name; it is read from JSON as before |
+| Until a list is whole again, the count of a factory's running cycles in the snapshot does not go down | behaviour | The people of a pool; readers of the snapshot |
+| A pull request from `finish/issue-<n>` counts against the factory's `wip` and gets its state label | behaviour | The host's owner; the people of a factory |
+
 ## Contract changes by date
 
 Every pull request since v2.0.0-alpha.1 that changed this contract, the
