@@ -109,13 +109,30 @@ impl Doors {
     /// The code that the program gets for the page of an annex at `origin`, for
     /// the sign-in of `handle`. The annex trades it at `/annex/<annex>/take`.
     pub(crate) async fn frame(&self, handle: &str, origin: &str, challenge: &str) -> String {
-        let stream = UnixStream::connect(&self.socket).await.unwrap();
-        let ask = ("POST", "ui.sock", "/v1/people/frame");
-        let body = json!({"origin": origin, "challenge": challenge}).to_string();
-        let body = Full::new(Bytes::from(body));
-        let got = whole(send(stream, ask, &[(PERSON, handle)], body).await).await;
+        let got = self.frame_asked(handle, origin, challenge).await;
         assert_eq!(got.status, 200, "{got:?}");
         got.json()["code"].as_str().unwrap().to_owned()
+    }
+
+    /// What the program is answered when it asks for the code of [`Doors::frame`].
+    pub(crate) async fn frame_asked(&self, handle: &str, origin: &str, challenge: &str) -> Answer {
+        let body = json!({"origin": origin, "challenge": challenge}).to_string();
+        self.of_person(("POST", "/v1/people/frame"), handle, body)
+            .await
+    }
+
+    /// Ends the sign-in of `handle`, as the program does when its person signs
+    /// out.
+    pub(crate) async fn sign_out(&self, handle: &str) -> Answer {
+        self.of_person(("DELETE", "/v1/people"), handle, String::new())
+            .await
+    }
+
+    async fn of_person(&self, call: (&str, &str), handle: &str, body: String) -> Answer {
+        let stream = UnixStream::connect(&self.socket).await.unwrap();
+        let ask = (call.0, "ui.sock", call.1);
+        let body = Full::new(Bytes::from(body));
+        whole(send(stream, ask, &[(PERSON, handle)], body).await).await
     }
 
     /// The answer to `ask`, an address of the old web server, for the sign-in of
@@ -138,6 +155,19 @@ impl Doors {
         let path = format!("/v1/public{path}");
         let none = Full::new(Bytes::new());
         whole(send(stream, (method, host, &path), &[], none).await).await
+    }
+
+    /// The answer to `ask` at the port for the annexes and the senders, whatever
+    /// its address: for what the port itself refuses.
+    pub(crate) async fn at_the_port(
+        &self,
+        ask: Ask<'_>,
+        headers: &[(&str, &str)],
+        body: &str,
+    ) -> Answer {
+        let stream = TcpStream::connect(self.port).await.unwrap();
+        let body = Full::new(Bytes::from(body.to_owned()));
+        whole(send(stream, ask, headers, body).await).await
     }
 
     /// [`Doors::ask`] as far as the answer's head, for a stream.
