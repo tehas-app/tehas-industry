@@ -493,6 +493,7 @@ pub async fn queue_pass(app: &dyn Hub, store: &Store, f: &Watched) -> Result<Pas
     let managed = (f.tickets == settings::Tickets::Managed).then_some(&*f.login);
     let rules = open_work::Rules {
         lanes: f.lanes,
+        known_running: app.board().running(&f.name),
         reserved: &f.reserved,
         markers: &markers,
         managed,

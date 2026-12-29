@@ -215,6 +215,13 @@ impl Board {
         }
     }
 
+    /// The cycles of `factory` that ran by its last sync, none before one.
+    pub fn running(&self, factory: &str) -> u32 {
+        self.tabs
+            .get(factory)
+            .map_or(0, |tab| lock(&tab.synced).running)
+    }
+
     /// What the last sync of `factory` read beside its view, for the line's
     /// record.
     pub fn line_read(&self, factory: &str, created: BTreeMap<u64, i64>, running: u32) {

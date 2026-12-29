@@ -191,6 +191,7 @@ async fn sync(factory: &factory_read::Factory, stalls: &Stalls) -> (SyncReport, 
     };
     let rules = open_work::Rules {
         lanes: 9,
+        known_running: 0,
         reserved: &BTreeSet::new(),
         markers: &["acme-owner".to_owned()].into(),
         managed: None,
@@ -429,6 +430,41 @@ async fn a_record_that_changes_counts_at_the_next_read_and_the_marker_goes_on() 
     pass().await.unwrap();
     assert_eq!(read.connections(), over_https);
     watch.abort();
+}
+
+/// The cycles that a pass saw count at the next one, where the factory's status is stale: it says
+/// nothing of what runs now.
+#[tokio::test]
+async fn a_stale_status_leaves_the_cycles_of_the_last_pass() {
+    let w = Workshop::new(&[FACTORY]);
+    let host = Host::over_mcp(FACTORY);
+    let f = w.watched(FACTORY, &host);
+    let runs = |cycles: &[u64], stale: bool| {
+        let mut status = status().1;
+        status["stale"] = json!(stale);
+        status["queue"]["building"] = json!(0);
+        status["cycles"] = cycles
+            .iter()
+            .map(|n| json!({"issue": n, "running": true}))
+            .collect();
+        server().tool(FactoryTool::Status.name(), status)
+    };
+    for (cycles, stale, counted) in [
+        (&[1, 2][..], false, 2),
+        (&[], true, 2),
+        (&[], true, 2),
+        (&[3], false, 1),
+    ] {
+        w.mcp.set(runs(cycles, stale));
+        workshop_sync::queue_pass(&*w.app, &w.store, &f)
+            .await
+            .unwrap();
+        assert_eq!(
+            workshop_sync::Hub::board(&*w.app).running(FACTORY),
+            counted,
+            "{cycles:?}"
+        );
+    }
 }
 
 /// Without its own key the watch asks nothing, whichever others are there.

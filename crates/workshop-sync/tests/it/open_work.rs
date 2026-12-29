@@ -1116,6 +1116,7 @@ async fn unreadable_status_sends_no_order() {
         &order_two_first(),
         &open_work::Rules {
             lanes: 2,
+            known_running: 0,
             reserved: &none(),
             markers: &markers(),
             managed: None,
@@ -1149,6 +1150,7 @@ async fn status_of_another_repo_sends_no_order() {
         &order_two_first(),
         &open_work::Rules {
             lanes: 2,
+            known_running: 0,
             reserved: &none(),
             markers: &markers(),
             managed: None,
@@ -1195,6 +1197,7 @@ async fn sync_reads_the_links_and_starts_no_linked_issue() {
         &order_two_first(),
         &open_work::Rules {
             lanes: 2,
+            known_running: 0,
             reserved: &none(),
             markers: &markers(),
             managed: None,
@@ -1235,6 +1238,7 @@ async fn sync_with(
         &order_two_first(),
         &open_work::Rules {
             lanes: 2,
+            known_running: 0,
             reserved: &none(),
             markers: &markers(),
             managed: None,
@@ -1320,6 +1324,7 @@ async fn sync_holds_an_issue_whose_paths_meet_running_work() {
         &order,
         &open_work::Rules {
             lanes: 2,
+            known_running: 0,
             reserved: &none(),
             markers: &markers(),
             managed: None,
@@ -1456,6 +1461,7 @@ async fn sync_holds_an_issue_that_meets_an_asked_refreshs_files() {
             &order,
             &open_work::Rules {
                 lanes: 2,
+                known_running: 0,
                 reserved: &none(),
                 markers: &markers(),
                 managed: None,
@@ -1594,6 +1600,7 @@ async fn sync_labels_a_marked_epic_and_starts_its_parts() {
         },
         &open_work::Rules {
             lanes: 3,
+            known_running: 0,
             reserved: &none(),
             markers: &markers(),
             managed: None,
@@ -1724,6 +1731,7 @@ async fn order_reserved(
         &order_two_first(),
         &open_work::Rules {
             lanes: 2,
+            known_running: 0,
             reserved,
             markers: &markers(),
             managed,
@@ -1746,10 +1754,21 @@ async fn stall_sync(
     decisions: Option<Value>,
     stalls: &queue::Stalls,
 ) -> open_work::SyncReport {
+    stall_sync_of(pages, decisions, stalls, (false, 0)).await
+}
+
+/// [`stall_sync`] with a status that says `stale`, after a sync that saw
+/// `known` cycles.
+async fn stall_sync_of(
+    pages: Vec<Value>,
+    decisions: Option<Value>,
+    stalls: &queue::Stalls,
+    (stale, known): (bool, u32),
+) -> open_work::SyncReport {
     let orders = FakeOrders::default();
     let (q, _world) = support::queue_of(&support::issues_of_pages(&pages));
     let status = json!({
-        "status": "pass", "stale": false, "repo": REPO, "paused": false,
+        "status": "pass", "stale": stale, "repo": REPO, "paused": false,
         "queue": {"inLine": 1, "building": 0}, "cycles": [],
         "time": "2026-11-19T12:00:00Z",
     });
@@ -1767,6 +1786,7 @@ async fn stall_sync(
         &order_two_first(),
         &open_work::Rules {
             lanes: 2,
+            known_running: known,
             reserved: &none(),
             markers: &markers(),
             managed: None,
@@ -1818,6 +1838,35 @@ async fn an_issue_the_factory_keeps_skipping_leaves_the_order() {
     started["decisions"][0]["decision"] = json!("start");
     let third = stall_sync(pages_one_ready(5), Some(started), &second.stalls).await;
     assert_eq!(third.ranked, vec![5]);
+}
+
+/// A stale status does not say all that runs: over MCP a factory that could not read its cycles
+/// says it so. The last count known stands, no start is shown as next, and no issue is taken for
+/// one that is refused while a slot is free.
+#[tokio::test]
+async fn a_stale_status_shows_no_free_slot() {
+    for (stale, known, runs, next) in [
+        (true, 2, 2, vec![]),
+        (true, 0, 0, vec![]),
+        (false, 2, 0, vec![5]),
+    ] {
+        let pages = pages_one_ready(5);
+        let r = stall_sync_of(pages, None, &Default::default(), (stale, known)).await;
+        assert_eq!((r.running, r.next), (runs, next), "{stale} {known}");
+        // The order goes to the factory all the same.
+        assert_eq!(r.ranked, vec![5]);
+    }
+    let skipped = |at: &str| Some(skip_of(5, at));
+    let mut stalls = Default::default();
+    for at in [
+        "2026-11-19T10:00:00Z",
+        "2026-11-19T10:01:00Z",
+        "2026-11-19T10:02:00Z",
+    ] {
+        let r = stall_sync_of(pages_one_ready(5), skipped(at), &stalls, (true, 0)).await;
+        assert_eq!(r.ranked, vec![5], "{at}: {:?}", r.skipped);
+        stalls = r.stalls;
+    }
 }
 
 /// A factory whose decisions cannot be read stalls nothing (rule 2).
@@ -1984,6 +2033,7 @@ async fn with_issues_held_the_order_is_empty_and_never_cleared() {
     let factory = host.factory(&mcp_fake.url);
     let rules = open_work::Rules {
         lanes: 1,
+        known_running: 0,
         reserved: &none(),
         markers: &markers(),
         managed: None,
