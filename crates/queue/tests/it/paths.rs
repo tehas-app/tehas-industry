@@ -68,6 +68,13 @@ fn a_pattern_in_a_scope_is_its_folder() {
     assert_eq!(paths(&body), v(&["crates/queue/src/", "docs/", "src/"]));
 }
 
+/// What a writer adds in a `[paths: ...]` list is taken off here too.
+#[test]
+fn a_scope_is_cleaned_as_a_list_is() {
+    let body = block(r#"{"paths": ["src/a.rs (new)", "`src/b.rs`", "`docs/**` (new)"]}"#);
+    assert_eq!(paths(&body), v(&["docs/", "src/a.rs", "src/b.rs"]));
+}
+
 #[test]
 fn a_block_that_names_no_path_leaves_the_text_to_be_read() {
     for scope in [
@@ -92,11 +99,12 @@ fn a_quoted_or_a_renamed_block_is_not_read() {
         format!("````markdown\n{own}````\n"),
         own.replace("pi-spec v1", "pi-spec-example v1"),
         own.replace("pi-spec v1", "json"),
-        own.replace("```", "~~~"),
         own.replace("```pi", "    ```pi"),
     ] {
         assert!(paths(&body).is_empty(), "{body}");
     }
+    // Fences of tildes hold a brief as well: the factory looks at the name alone.
+    assert_eq!(paths(&own.replace("```", "~~~")), v(&["src/a.rs"]));
     // The brief behind an example is still read.
     let both = format!(
         "````markdown\n{}````\n{own}",
@@ -114,6 +122,10 @@ fn a_body_has_a_spec_when_it_has_one_block_of_json() {
         format!("Text.\n\n   {one}More."),
         one.replace("v1\n", "v1\n---\n"),
         one.replace("```", "`````"),
+        one.replace("```", "~~~"),
+        // A line of a no-break space alone is an empty one.
+        one.replace("v1\n", "v1\n---\n\u{a0}\n")
+            .replace("}\n", "}\n\u{a0}\n"),
         one.replace("{\"a\": 1}", "[1]"),
         one.replace('\n', "\r\n"),
         // A shorter run closes no block, and is no part of its text.
@@ -130,7 +142,10 @@ fn a_body_has_a_spec_when_it_has_one_block_of_json() {
         one.replace("{\"a\": 1}", "not json"),
         one.replace("v1\n", "v1\n---\n***\n"),
         one.replace("v1", "v2"),
-        one.replace("```", "~~~"),
+        format!("{one}{}", one.replace("```", "~~~")),
+        // JSON that the factory's reader refuses, though its form is right.
+        one.replace("1}", "1e999}"),
+        one.replace("1}", "\"\\ud800\"}"),
         format!("    {one}"),
         format!("````markdown\n{one}````\n"),
         "```pi-spec v1\n{}\n".to_owned(),

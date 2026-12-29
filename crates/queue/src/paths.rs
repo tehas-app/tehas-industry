@@ -75,17 +75,18 @@ struct Scope {
 /// not JSON, or has no list of paths, names none.
 fn scope(body: &str) -> Vec<String> {
     spec_blocks(body)
-        .iter()
-        .filter_map(|text| serde_json::from_str::<Spec>(text).ok())
+        .into_iter()
+        .filter_map(|block| serde_json::from_value::<Spec>(block?).ok())
         .flat_map(|spec| spec.scope.paths)
         .filter_map(|path| scoped(&path))
         .collect()
 }
 
 /// A path of a scope, or the folder that a pattern is in; `None` for a pattern
-/// at the root, which is in none.
+/// at the root, which is in none. What a writer puts around a path in a
+/// `[paths: ...]` list is taken off here too.
 fn scoped(text: &str) -> Option<String> {
-    let text = text.trim();
+    let text = bare(text);
     let named = match text.find(['*', '?', '[', '{']) {
         Some(at) => &text[..=text[..at].rfind('/')?],
         None => text,
@@ -97,19 +98,16 @@ fn scoped(text: &str) -> Option<String> {
 /// `pi-spec v1` block and no more, of valid JSON. What it holds is the driver's
 /// to judge.
 pub fn has_spec(body: &str) -> bool {
-    match spec_blocks(body).as_slice() {
-        [one] => serde_json::from_str::<serde::de::IgnoredAny>(one).is_ok(),
-        _ => false,
-    }
+    matches!(spec_blocks(body).as_slice(), [Some(_)])
 }
 
-/// The text of each fenced block of `body` named [`SPEC`], by the factory's own
-/// walk of the fences (`spec_block` of its console/core/src/plan.rs), so both
-/// read the same of a body: one inside a longer fence is an example, a fence of
-/// tildes is none, a fence with no name opens nothing, and a line of a fence
-/// inside a block is no part of it. A line of dashes or stars at its start is a
-/// rule that pi-rukas writes there.
-fn spec_blocks(body: &str) -> Vec<String> {
+/// The JSON of each fenced block of `body` named [`SPEC`], `None` for one that
+/// does not read, by what the factory's `spec_block` does (its
+/// console/core/src/plan.rs; its comment says that tildes make no block, its
+/// code takes them). One inside a longer fence is an example, a fence with no
+/// name opens nothing, and a line of a fence inside a block is no part of it.
+/// A line of dashes or stars at its start is a rule that pi-rukas writes there.
+fn spec_blocks(body: &str) -> Vec<Option<serde_json::Value>> {
     let mut out = Vec::new();
     let mut open: Option<(char, usize, bool, Vec<&str>)> = None;
     for line in body.lines() {
@@ -118,11 +116,23 @@ fn spec_blocks(body: &str) -> Vec<String> {
             (Some((ch, run, "")), Some((of, len, _, _))) if ch == *of && run >= *len => {
                 if let Some((_, _, true, lines)) = open.take() {
                     let from = usize::from(lines.first().is_some_and(|l| rule(l)));
-                    out.push(lines[from..].join("\n"));
+                    let mut text = &lines[from..];
+                    // An empty line may hold what JSON takes for no space.
+                    while let [first, rest @ ..] = text
+                        && first.trim().is_empty()
+                    {
+                        text = rest;
+                    }
+                    while let [rest @ .., last] = text
+                        && last.trim().is_empty()
+                    {
+                        text = rest;
+                    }
+                    out.push(serde_json::from_str(&text.join("\n")).ok());
                 }
             }
             (Some((ch, run, info)), None) if !info.is_empty() => {
-                open = Some((ch, run, ch == '`' && info == SPEC, Vec::new()));
+                open = Some((ch, run, info == SPEC, Vec::new()));
             }
             _ => {}
         }
@@ -270,6 +280,11 @@ fn listed(body: &str) -> impl Iterator<Item = &str> {
 
 /// A list item as the path it names, or `None` when it names none.
 fn item(raw: &str) -> Option<String> {
+    repo_path(bare(raw)).map(str::to_owned)
+}
+
+/// `raw` without the space, the backticks and the ` (new)` around a path.
+fn bare(raw: &str) -> &str {
     let mut s = raw.trim();
     loop {
         let before = s;
@@ -281,10 +296,9 @@ fn item(raw: &str) -> Option<String> {
             s = t;
         }
         if s == before {
-            break;
+            return s;
         }
     }
-    repo_path(s).map(str::to_owned)
 }
 
 /// The prefixes of a git ref written as a span: `origin/main` names a

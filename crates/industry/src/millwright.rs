@@ -115,10 +115,11 @@ pub fn can_start(answer: io::Result<Output>) -> Result<bool, String> {
         .map_err(|e| e.to_string())
 }
 
-/// Ask factory `project` whether millwright may start work there, by its
-/// `tehas api --json`.
-pub async fn ask_can_start<B: Backend>(backend: &B, project: &str) -> Result<bool, String> {
-    can_start(provision::Factory::new(backend, project).api().await)
+/// Ask factory `f` whether millwright may start work there, by its `tehas api
+/// --json`, and keep whether it needs a spec block ([`Factory::needs_spec`]).
+pub async fn ask_can_start<B: Backend>(backend: &B, f: &mut Factory) -> Result<(), String> {
+    f.needs_spec = can_start(provision::Factory::new(backend, &f.project).api().await)?;
+    Ok(())
 }
 
 /// Whether what `tehas start <n> --json` gave records the host's approval
@@ -197,16 +198,13 @@ pub async fn once(
             say(&line);
             continue;
         }
-        match ask_can_start(&backend, &f.project).await {
-            Ok(needs_spec) => f.needs_spec = needs_spec,
-            Err(e) => {
-                say(&format!(
-                    "{}: skipped: {e}, so nothing starts there this run",
-                    f.project
-                ));
-                all = false;
-                continue;
-            }
+        if let Err(e) = ask_can_start(&backend, f).await {
+            say(&format!(
+                "{}: skipped: {e}, so nothing starts there this run",
+                f.project
+            ));
+            all = false;
+            continue;
         }
         let site = sites.site(&f.repo).map_err(Stop::Settings)?;
         let said = Said::default();
