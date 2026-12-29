@@ -50,7 +50,7 @@ const NO_CALL: &str = "There is no such call.";
 /// why. A new public route is on neither list: it fails
 /// [`every_public_route_is_passed_on_or_says_why_not`] until it is either
 /// opened to the socket or named here.
-const KEPT: [(&str, &str); 5] = [
+pub(crate) const KEPT: [(&str, &str); 5] = [
     (
         "GET /auth/frame",
         "a person's page, which the program draws",

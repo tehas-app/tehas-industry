@@ -2677,7 +2677,6 @@ dependencies = [
  "chrono",
  "factory-api",
  "factory-read",
- "flate2",
  "gate-client",
  "http-body-util",
  "hyper",

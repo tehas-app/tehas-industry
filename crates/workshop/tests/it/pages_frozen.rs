@@ -41,7 +41,8 @@
 //! - the link to Obeya's room in a factory's row, for the same reason: its
 //!   own test is with the vouched copies (`src/web/view_lists.rs`);
 //! - the pop-up that hands a frame its code, which is `web.rs`'s own and
-//!   holds a random code (`route_snapshots.rs` pins its answer).
+//!   holds a random code (the Interface's own tests of the sign-in pin its
+//!   answer).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
