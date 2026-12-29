@@ -96,6 +96,17 @@ pub fn secret_samples() -> Vec<Sample> {
         format!("AKIA{}", "MADEUP0EXAMPLE00"),
     ));
 
+    // Whole, cut short, and right behind the letter of a written escape.
+    let read_key = format!("tehasr_0a1b2c3d_{}", "Made-Up_4ReadKey".repeat(3));
+    let read_key = &read_key[..59];
+    out.push(alone(Shape::ReadKey, read_key.to_owned()));
+    out.push(alone(Shape::ReadKey, read_key[..24].to_owned()));
+    out.push(sample(
+        Shape::ReadKey,
+        format!(r#"{{"said":"made\n{read_key}\nand more"}}"#),
+        read_key,
+    ));
+
     let body = "TWFkZVVwS2V5Qm9keU5vdEFSZWFsS2V5QXRBbGwwMDAw";
     for label in ["RSA PRIVATE KEY", "PRIVATE KEY", "OPENSSH PRIVATE KEY"] {
         out.push(sample(
@@ -214,6 +225,8 @@ pub fn plain_lines() -> Vec<String> {
         "test result: ok. 12 passed",
         "a basic test",
         "AKIAshort xoxb-short glpat-short",
+        "tehasr_0a1b2c3d, tehasr_0a1b2c3d_ and the prefix tehasr_ alone",
+        "tehasr_status_of_the_factory",
         "-----BEGIN PUBLIC KEY-----",
         "-----BEGIN CERTIFICATE-----",
         "-----END PRIVATE KEY-----",

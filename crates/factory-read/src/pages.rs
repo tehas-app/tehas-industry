@@ -240,14 +240,13 @@ struct EventShape {
 /// time.
 #[derive(Deserialize)]
 pub(crate) struct DecisionsShape {
-    #[serde(rename = "decisions")]
-    _decisions: Vec<Object<DecisionShape>>,
+    pub(crate) decisions: Vec<Object<DecisionShape>>,
     #[serde(rename = "whole")]
     _whole: bool,
 }
 
 #[derive(Deserialize)]
-struct DecisionShape {
+pub(crate) struct DecisionShape {
     #[serde(rename = "time", deserialize_with = "time::needed")]
     _time: DateTime<Utc>,
     #[serde(rename = "decision")]

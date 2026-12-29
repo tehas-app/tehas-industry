@@ -39,9 +39,15 @@ pub(crate) const NOTES: &str = "notes.json";
 /// Says that a way back of industry led the reads from HTTPS to MCP. It goes
 /// once they go over HTTPS again.
 const LED_BACK: &str = "led-back";
-/// Says that a first step to HTTPS began to make keys and has not ended. The
-/// record says MCP all that time.
+/// Says that a step began to make keys and has not ended, or that one of its keys
+/// may still land. It is a first step to HTTPS, whose record says MCP all that time,
+/// or a renewal.
 const FIRST_STEP: &str = "first-step";
+/// How long after the make of a key began the key may still land, though nobody waits
+/// for it any more: a minute for the make, and time for a machine that is slow.
+const LANDS_WITHIN: TimeDelta = TimeDelta::minutes(10);
+/// The longest that a key is good, and a day for clocks that differ.
+const KEY_LIFE: TimeDelta = TimeDelta::days(91);
 /// The lock under which all of it is written.
 pub(crate) const LOCK: &str = "lock";
 /// What follows the factory's name in the name its host has on the bridge.
@@ -354,6 +360,11 @@ impl Record {
         records.join(factory)
     }
 
+    /// The record's own file, for a person who is told to move it away.
+    pub fn file(records: &Path, factory: &str) -> PathBuf {
+        Record::folder(records, factory).join(RECORD)
+    }
+
     /// The factories that have a record in `records`, sound or not.
     pub fn all(records: &Path) -> std::io::Result<Vec<String>> {
         let entries = match std::fs::read_dir(records) {
@@ -421,19 +432,42 @@ impl Record {
             && Record::read(records, factory, now).is_ok_and(is_mcp)
     }
 
-    /// Writes the word that a first step to HTTPS is about to make keys, on the
-    /// disk before it returns. So whoever takes the interface out knows of keys
+    /// Writes the word that a first step to HTTPS or a renewal is about to make a key,
+    /// on the disk before it returns, with the time of now. So whoever takes the interface out knows of keys
     /// that a cut step left at the factory, which nothing else names.
-    pub(crate) fn first_step(held: &Writing) -> Result<(), RecordError> {
+    pub fn first_step(held: &Writing) -> Result<(), RecordError> {
         files::write_atomic(&held.own().join(FIRST_STEP), b"", MODE)
             .map_err(|_| RecordError::NotWritten)?;
         sync(held.own())
     }
 
     /// The word away again: the step ended with a record, or cleared all that it
-    /// had made. One that stays costs a question at the factory later.
-    pub(crate) fn first_step_ended(held: &Writing) {
+    /// had made, and no key can land after that. One that stays costs a question at
+    /// the factory later.
+    pub fn first_step_ended(held: &Writing) {
         let _ = std::fs::remove_file(held.own().join(FIRST_STEP));
+    }
+
+    /// Whether a first step to HTTPS or a renewal was cut off, or is at work now, by
+    /// that word.
+    pub fn has_first_step(records: &Path, factory: &str) -> bool {
+        Record::folder(records, factory).join(FIRST_STEP).exists()
+    }
+
+    /// Whether a key of such a step may still land at the factory, whatever was removed
+    /// there: the word is that young. One of a time that lies ahead is young too.
+    pub fn may_land(records: &Path, factory: &str, now: DateTime<Utc>) -> bool {
+        let word = Record::folder(records, factory).join(FIRST_STEP);
+        let written = std::fs::metadata(word).and_then(|about| about.modified());
+        written.is_ok_and(|at| now - DateTime::<Utc>::from(at) < LANDS_WITHIN)
+    }
+
+    /// Whether every key of such a step has ended by itself: the word is older than the
+    /// longest life of a key.
+    pub fn has_outlived_keys(records: &Path, factory: &str, now: DateTime<Utc>) -> bool {
+        let word = Record::folder(records, factory).join(FIRST_STEP);
+        let written = std::fs::metadata(word).and_then(|about| about.modified());
+        written.is_ok_and(|at| now - DateTime::<Utc>::from(at) > KEY_LIFE)
     }
 
     /// Whether `factory` may have a key of this host's by what the host kept of

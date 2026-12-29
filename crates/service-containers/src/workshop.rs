@@ -2865,6 +2865,8 @@ pub fn workshop_units(
             .replace("@SHARED@", &format!("{HOME}/.pi/agent"))
             .replace("@PI_RUKAS@", PI_RUKAS)
             .replace("@AGENT_MEMORY@", mills::MEMORY)
+            .replace("@READ_RECORDS@", crate::read::SHOWN)
+            .replace("@READ_KEYS@", &crate::read::keys_folder())
             .replace("@RELAY_HOME@", RELAY_HOME)
             .replace("@BRIDGE@", &bridge.to_string())
             .replace("@USER@", USER)

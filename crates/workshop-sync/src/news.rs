@@ -20,6 +20,11 @@ pub const REPEAT_WINDOW: i64 = 30 * 60;
 /// `error` is the signal itself.
 const ROUTINE: [&str; 6] = ["skip", "wait", "drop", "tidy", "refresh", "warn"];
 
+/// How many lines are known at once, far more than a factory repeats, and the
+/// bytes of the longest. One past either is news each time it comes.
+const SEEN_MOST: usize = 2000;
+const TEXT_MOST: usize = 8 << 10;
+
 #[derive(Debug, Default)]
 pub struct News {
     /// When each routine line was last seen, by kind and text.
@@ -41,9 +46,16 @@ impl News {
         if !ROUTINE.contains(&kind) || text.contains("failed") {
             return true;
         }
-        self.seen.retain(|_, at| now - *at < REPEAT_WINDOW);
-        self.seen
-            .insert((kind.to_owned(), text.to_owned()), now)
-            .is_none()
+        let line = (kind.to_owned(), text.to_owned());
+        if let Some(at) = self.seen.get_mut(&line) {
+            return now - std::mem::replace(at, now) >= REPEAT_WINDOW;
+        }
+        if self.seen.len() >= SEEN_MOST {
+            self.seen.retain(|_, at| now - *at < REPEAT_WINDOW);
+        }
+        if self.seen.len() < SEEN_MOST && text.len() <= TEXT_MOST {
+            self.seen.insert(line, now);
+        }
+        true
     }
 }

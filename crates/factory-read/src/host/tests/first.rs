@@ -2,7 +2,7 @@
 //! keys is closed.
 
 use super::*;
-use crate::commands::ClosedWord;
+use crate::commands::{ClosedWord, KeyId};
 use crate::host::First;
 use crate::record::{Reader, Record, RecordError};
 use crate::writing::Writing;
@@ -42,11 +42,6 @@ fn as_before(bench: &Bench, record: &[u8], when: &str) {
     assert_eq!(bench.written(NAME), record, "{when}");
     assert!(bench.world().state().keys.is_empty(), "{when}");
     assert_eq!(names_in(&bench.keys()), Vec::<String>::new(), "{when}");
-}
-
-/// The word that a first step is at work, or was cut off.
-fn step_word(bench: &Bench) -> std::path::PathBuf {
-    bench.records().join(NAME).join("first-step")
 }
 
 #[tokio::test]
@@ -139,6 +134,15 @@ async fn a_failed_try_leaves_no_key_behind() {
     assert_eq!(begun(&bench, &yes).await, only(&[], &[failed]));
     assert_eq!(bench.world().count("read-key make"), 2);
     as_before(&bench, &record, "a second key that is not made");
+    // How the make ended says nothing of the key.
+    assert!(step_word(&bench).exists());
+
+    // Each make was heard, and all of it is cleared.
+    let bench = before(&[(NAME, REPO)]).await;
+    let (record, yes) = (bench.written(NAME), offered(&bench).await);
+    bench.world().state().says = Some(("503 Service Unavailable", "{}".into()));
+    assert_eq!(begun(&bench, &yes).await.faults.len(), 1);
+    as_before(&bench, &record, "a port that serves nobody");
     assert!(!step_word(&bench).exists());
 
     // Nor is the first one removed: the word stays with it.
@@ -151,6 +155,59 @@ async fn a_failed_try_leaves_no_key_behind() {
     ];
     assert_eq!(begun(&bench, &yes).await.faults.len(), 1);
     assert!(!bench.world().state().keys.is_empty() && step_word(&bench).exists());
+}
+
+/// The make of a key gives no answer, and the key lands once the try has cleared all
+/// that it saw. The word stays, by which others know of it, and the next try removes it.
+#[tokio::test]
+async fn a_key_that_lands_after_a_failed_try_is_known_of_and_goes_with_the_next() {
+    for (lie, why) in [
+        (Lie::NotRun, Unasked::NotRun),
+        (Lie::Never, Unasked::Slow),
+        (Lie::Killed, Unasked::Ended(None)),
+        (Lie::Exits(255), Unasked::Ended(Some(255))),
+        (Lie::Prints("junk".to_owned()), Unasked::NotUnderstood),
+    ] {
+        let bench = before(&[(NAME, REPO)]).await;
+        let (record, yes) = (bench.written(NAME), offered(&bench).await);
+        bench.world().state().lies = vec![("read-key make", lie)];
+        // No connection is made before the first key, so no time is lost to one.
+        tokio::time::pause();
+        let failed = begun(&bench, &yes).await;
+        tokio::time::resume();
+        assert_eq!(failed, only(&[], &[Fault::Unasked(why)]));
+        as_before(&bench, &record, "a make without an answer");
+        // Another try at once is heard and fails: that says nothing of the first one's
+        // key.
+        bench.world().state().lies.clear();
+        bench.world().state().says = Some(("503 Service Unavailable", "{}".into()));
+        let port = begun(&bench, &yes).await.faults;
+        assert!(matches!(port[..], [Fault::Probe(_)]), "{port:?}");
+        bench.world().state().says = None;
+        bench.world().lands_late(Reader::Watch);
+        assert!(step_word(&bench).exists(), "{why:?}: nothing tells of it");
+        assert!(Record::may_have_keys(&bench.records(), NAME, real_now()));
+
+        assert_eq!(begun(&bench, &yes).await.faults, [], "{why:?}");
+        bench.is_settled("the next try").await;
+        // One more of the first try may land even now. The pass of an hour later ends it.
+        assert!(step_word(&bench).exists(), "{why:?}: ended too soon");
+        an_hour_later(&bench);
+        assert_eq!(bench.host().pass(&bench.asked()).await.faults, []);
+        assert!(!step_word(&bench).exists(), "{why:?}");
+    }
+}
+
+/// The list of one factory's files names a file of another's: it stays.
+#[tokio::test]
+async fn a_list_that_names_anothers_file_removes_none_of_it() {
+    let bench = before(&[(NAME, REPO), ("beta", "example/beta")]).await;
+    let theirs = Reader::Session.key_file("beta", &KeyId::new("0a1b2c3d").unwrap());
+    std::fs::write(bench.keys().join(&theirs), "").unwrap();
+    *bench.strays.lock().unwrap() = vec![theirs.clone()];
+    let yes = offered(&bench).await;
+    assert_eq!(begun(&bench, &yes).await.faults, []);
+    assert!(names_in(&bench.keys()).contains(&theirs), "it is gone");
 }
 
 #[tokio::test]

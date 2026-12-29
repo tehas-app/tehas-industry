@@ -37,7 +37,8 @@ mod read_keys;
 use tokio::task::JoinSet;
 
 const USAGE: &str =
-    "usage: industry-workshop serve --repo DIR --state DIR --secrets DIR [--pi PROGRAM] [--gate HOST]
+    "usage: industry-workshop serve --repo DIR --state DIR --secrets DIR --read-records DIR --read-keys DIR
+                              [--pi PROGRAM] [--gate HOST]
                               [--relay URL] [--github-api URL] [--github-web URL]
                               [--keys DIR --user NAME] [--agent SOCKET] [--memory FILE]
        industry-workshop agent --factory NAME --pi PROGRAM --home DIR --scratch DIR --keys DIR
@@ -62,6 +63,10 @@ const USAGE: &str =
                      INDUSTRY_WORKSHOP_SENDER_<NAME>, and
                      INDUSTRY_ANNEX_OBEYA_KEY when [annex.obeya] is set. The gateway key must not be
                      here: pi could read it
+          --read-records  the host's records of how each factory is read. One
+                     that is not there or is damaged stops the reads of its
+                     factory, and nothing else
+          --read-keys     the workshop's keys to the factories' read interface
           --keys     the sign-in as root's files of mode 600, in a folder of
                      mode 700: with it serve must start as root, reads the
                      adapter's app's key there, and becomes --user before
@@ -133,6 +138,10 @@ struct Serve {
     repo: PathBuf,
     state: PathBuf,
     secrets: PathBuf,
+    /// The host's records of how each factory is read, one folder a factory.
+    read_records: PathBuf,
+    /// This program's own keys to the factories' read interface.
+    read_keys: PathBuf,
     /// The root's folder of the sign-in files, for the root start of
     /// [`start_as_root`]; with it the process reads the App's key from
     /// there as root, becomes `user`, and runs everything else as that
@@ -187,9 +196,9 @@ fn parse(args: &[String], rows: Option<PathBuf>) -> Result<Command, String> {
             let mut it = rest.iter();
             while let Some(flag) = it.next() {
                 let name = match flag.as_str() {
-                    f @ ("--repo" | "--state" | "--secrets" | "--keys" | "--user" | "--pi"
-                    | "--agent" | "--memory" | "--gate" | "--relay" | "--github-api"
-                    | "--github-web" | "--tmp") => f,
+                    f @ ("--repo" | "--state" | "--secrets" | "--read-records" | "--read-keys"
+                    | "--keys" | "--user" | "--pi" | "--agent" | "--memory" | "--gate"
+                    | "--relay" | "--github-api" | "--github-web" | "--tmp") => f,
                     _ => return Err(USAGE.into()),
                 };
                 let value = it
@@ -236,6 +245,8 @@ fn parse(args: &[String], rows: Option<PathBuf>) -> Result<Command, String> {
                 repo: need("--repo")?,
                 state: need("--state")?,
                 secrets: need("--secrets")?,
+                read_records: need("--read-records")?,
+                read_keys: need("--read-keys")?,
                 keys: flags.get("--keys").map(|k| PathBuf::from(*k)),
                 user: flags.get("--user").map(|u| (*u).to_owned()),
                 pi: flags.get("--pi").map_or_else(|| "pi".into(), PathBuf::from),
@@ -1043,6 +1054,7 @@ async fn serve(s: Serve, handed: Option<SignIn>, sockets: workshop::HandedSocket
     let (notify, _) = broadcast::channel(1024);
     let mut tabs: Vec<(String, Arc<dyn Sink>)> = Vec::new();
     let mut watched = Vec::new();
+    let mut consoles = BTreeMap::new();
     let mut sessions = Vec::new();
     let mut machines = BTreeMap::new();
     // What pi gets of this process's environment, read once, here.
@@ -1091,13 +1103,23 @@ async fn serve(s: Serve, handed: Option<SignIn>, sockets: workshop::HandedSocket
         ));
         sessions.push(Arc::clone(&started));
         let session: Arc<dyn Sink> = started;
-        let mcp = match mcp::Client::new(&c.mcp_url, mcp_key.expose().to_owned()) {
-            Ok(m) => Arc::new(m),
-            Err(e) => {
-                eprintln!("industry-workshop: {}: {e}", c.name);
-                return ExitCode::from(78);
-            }
-        };
+        // The tickets' consoles are read over MCP, whatever the record says.
+        let console: Arc<dyn workshop::Consoles> =
+            match mcp::Client::new(&c.mcp_url, mcp_key.expose().to_owned()) {
+                Ok(m) => Arc::new(m),
+                Err(e) => {
+                    eprintln!("industry-workshop: {}: {e}", c.name);
+                    return ExitCode::from(78);
+                }
+            };
+        consoles.insert(c.name.clone(), console);
+        let factory = factory_read::Factory::new(
+            s.read_records.clone(),
+            &c.name,
+            factory_read::Reader::Watch,
+            s.read_keys.clone(),
+            Some((c.mcp_url, mcp_key)),
+        );
         tabs.push((c.name.clone(), Arc::clone(&session)));
         // The start order goes through the gate, by the project name it
         // takes for this factory.
@@ -1118,7 +1140,7 @@ async fn serve(s: Serve, handed: Option<SignIn>, sockets: workshop::HandedSocket
                 tickets,
                 milestones,
                 login: login.clone(),
-                mcp,
+                factory,
                 queue,
                 ordering,
             }),
@@ -1241,15 +1263,7 @@ async fn serve(s: Serve, handed: Option<SignIn>, sockets: workshop::HandedSocket
             .collect(),
     };
     app.keep_floor(Arc::new(floor), Arc::clone(gate.places()));
-    app.keep_consoles(
-        watched
-            .iter()
-            .map(|(w, _)| {
-                let c: Arc<dyn workshop::Consoles> = Arc::clone(&w.mcp) as _;
-                (w.name.clone(), c)
-            })
-            .collect(),
-    );
+    app.keep_consoles(consoles);
     app.set_known(r.known);
     app.read_labellers(&r.chatless);
     tokio::spawn(Arc::clone(&app).keep_labellers(r.chatless));

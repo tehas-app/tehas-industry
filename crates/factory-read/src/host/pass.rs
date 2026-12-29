@@ -27,7 +27,7 @@ use crate::writing::Writing;
 
 /// How long all of a pass over one factory may take. It is cut off then, as
 /// it may be anywhere.
-pub(super) const TIME: Duration = Duration::from_secs(15 * 60);
+pub const TIME: Duration = Duration::from_secs(15 * 60);
 /// How long one step at the place of the keys may take.
 const PLACE_TIME: Duration = Duration::from_secs(60);
 /// The most keys and files of one reader that one pass clears.
@@ -91,6 +91,8 @@ impl<B: Backend + Sync, P: KeyPlace + Sync> Host<'_, B, P> {
                 return passed;
             }
         };
+        // The key of a visit just before this one may still land.
+        let may_land = Record::may_land(&self.records, asked.name, self.now());
         let mut visit = Visit {
             host: self,
             held: &held,
@@ -98,16 +100,26 @@ impl<B: Backend + Sync, P: KeyPlace + Sync> Host<'_, B, P> {
             road,
             passed: &mut passed,
             ends: KeyEnds::default(),
+            is_making: false,
+            cleared: 0,
         };
         let end = match timeout(TIME, visit.whole(renew)).await {
             Ok(end) => end,
             Err(_) => Err(Fault::TooLong),
         };
         let (ends, keys) = (visit.ends, visit.road.keys.clone());
+        let is_clear = visit.cleared == Reader::ALL.len();
+        let may_land = may_land || visit.is_making;
         // One cause can stop two steps.
         let last = end.err().filter(|fault| !passed.faults.contains(fault));
         passed.faults.extend(last);
         notes::write(&held, self.now(), &passed.faults, &keys, ends);
+        // A key that is made without an answer may land after this, and the next pass
+        // removes it. A way back of industry that comes first tells of it by the word. A
+        // visit that was refused before it cleared anything settles no key either.
+        if is_clear && !may_land {
+            Record::first_step_ended(&held);
+        }
         passed
     }
 
@@ -214,6 +226,10 @@ struct Visit<'v, 'a, B, P> {
     road: HttpsRoad,
     passed: &'v mut Passed,
     ends: KeyEnds,
+    /// Whether a key was ordered and nobody heard how that ended.
+    is_making: bool,
+    /// Of how many readers all is cleared that the record does not name.
+    cleared: usize,
 }
 
 impl<B: Backend + Sync, P: KeyPlace + Sync> Visit<'_, '_, B, P> {
@@ -402,7 +418,7 @@ impl<B: Backend + Sync, P: KeyPlace + Sync> Visit<'_, '_, B, P> {
     ) -> Result<bool, Fault> {
         let factory = self.asked.name;
         let old = self.road.keys.of(reader).clone();
-        let row = list.keys.iter().find(|k| k.id.as_ref() == Some(&old));
+        let row = list.standing().find(|k| k.id.as_ref() == Some(&old));
         let due = match row {
             _ if renew == Renew::All => true,
             // Whoever removes a key at the factory may do so because somebody
@@ -425,21 +441,27 @@ impl<B: Backend + Sync, P: KeyPlace + Sync> Visit<'_, '_, B, P> {
         };
         self.clear(reader, list, renew == Renew::Due && !due)
             .await?;
+        self.cleared += 1;
         if !due {
             return Ok(false);
         }
+        Record::first_step(self.held)?;
         let known = self.road.keys.ids();
         let made = self
             .host
             .key_made(self.asked, reader, self.road.at, served, &known);
-        let (new, ends) = made.await?;
+        let was_making = std::mem::replace(&mut self.is_making, true);
+        let made = made.await;
+        self.is_making = was_making || made.as_ref().is_err_and(Fault::is_unheard);
+        let (new, ends) = made?;
         let mut road = self.road.clone();
         road.keys.set(reader, new.clone());
         self.write(road)?;
         self.ends.set(reader, ends);
         self.passed.did.push(Did::KeyRenewed(reader, new));
         if row.is_some() {
-            self.remove(reader, &old).await?;
+            let channel = self.host.channel(factory);
+            channel.take_out(&[(reader, &old)]).await?;
         }
         let file = reader.key_file(factory, &old);
         let place = self.host.place;
@@ -456,11 +478,12 @@ impl<B: Backend + Sync, P: KeyPlace + Sync> Visit<'_, '_, B, P> {
         let factory = self.asked.name;
         let own = self.road.keys.ids();
         let name = KeyName::new(&key_name(&self.host.mark, reader));
-        let left = list.keys.iter().filter(|k| k.name == name);
+        let left = list.standing().filter(|k| k.name == name);
         let left = left.filter_map(|k| k.id.as_ref());
-        for id in left.filter(|id| !own.contains(id)).take(CLEARED_MOST) {
-            self.remove(reader, id).await?;
-        }
+        let left = left.filter(|id| !own.contains(id)).take(CLEARED_MOST);
+        let left: Vec<_> = left.map(|id| (reader, id)).collect();
+        let channel = self.host.channel(factory);
+        channel.take_out(&left).await?;
         let place = self.host.place;
         let files = self.host.placed(reader, place.list(reader, factory));
         let files = files.await?;
@@ -479,15 +502,6 @@ impl<B: Backend + Sync, P: KeyPlace + Sync> Visit<'_, '_, B, P> {
                 .await?;
         }
         Ok(())
-    }
-
-    /// Removes the key `id` of `reader` at the factory, which listed it.
-    async fn remove(&self, reader: Reader, id: &KeyId) -> Result<(), Fault> {
-        let gone = self.host.channel(self.asked.name).remove_key(id).await?;
-        match gone.removed.iter().any(|k| k.id.as_ref() == Some(id)) {
-            true => Ok(()),
-            false => Err(Fault::KeyNotRemoved(reader)),
-        }
     }
 
     /// Renews the certificate when it is due, or goes on with a renewal that

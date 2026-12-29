@@ -8,8 +8,10 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+bounded = { path = "../bounded" }
 chrono.workspace = true
 factory-api = { path = "../factory-api" }
+factory-read = { path = "../factory-read" }
 gate-client = { path = "../gate-client" }
 mcp = { path = "../mcp" }
 net = { path = "../net" }
@@ -29,7 +31,7 @@ workshop-auth = { path = "../workshop-auth" }
 workshop-sessions = { path = "../workshop-sessions" }
 
 [dev-dependencies]
-testing = { path = "../testing", features = ["fakes"] }
+testing = { path = "../testing", features = ["read"] }
 tokio = { workspace = true, features = ["test-util"] }
 
 [lints]

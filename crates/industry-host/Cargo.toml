@@ -44,6 +44,9 @@ toml.workspace = true
 wire = { path = "../wire" }
 
 [dev-dependencies]
+# A record that says that a factory is read over HTTPS, and its times.
+chrono.workspace = true
+factory-read = { path = "../factory-read" }
 # A paused clock for the waits for a lock.
 files = { path = "../files", features = ["fakes"] }
 # The machine port's fake world.

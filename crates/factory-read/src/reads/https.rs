@@ -17,7 +17,7 @@ use crate::client::{ANSWER_MOST, Ask, Client, Failure, REFUSAL_MOST};
 use crate::commands::{Key, KeyId};
 use crate::pages::{EventsPage, FactoryStatus, LogPart, RunFound, RunsPage};
 use crate::record::{self, HttpsRoad, Reader};
-use crate::refusal::Refusal;
+use crate::refusal::{Kind, Refusal};
 use crate::writing::{is_private, own_user};
 
 /// The most of a log that the factory gives in one answer.
@@ -78,13 +78,25 @@ impl Https {
     }
 
     pub(super) async fn events(&self, after: Option<&str>) -> Result<EventsPage, ReadError> {
-        let path = with("/v1/events", &[("after", after.map(str::to_owned))]);
-        self.read(&path, Ask::Facts, |b| b.events()).await
+        let parameters = [
+            ("after", after.map(str::to_owned)),
+            ("limit", Some(super::EVENTS.to_string())),
+        ];
+        let path = with("/v1/events", &parameters);
+        let read = self.read(&path, Ask::Facts, |b| b.events()).await;
+        read.map_err(|e| match e {
+            ReadError::Refused(Refusal {
+                kind: Kind::BadParameter,
+                parameter: Some("after"),
+                ..
+            }) => ReadError::Marker,
+            e => e,
+        })
     }
 
     pub(super) async fn decisions(&self, limit: u32) -> Result<Decisions, ReadError> {
-        self.read(&decisions(limit), Ask::Facts, |b| b.decisions())
-            .await
+        let within = |b: Body<'_>| b.decisions_within(limit);
+        self.read(&decisions(limit), Ask::Facts, within).await
     }
 
     pub(super) async fn decisions_line(&self, limit: u32) -> Result<String, ReadError> {

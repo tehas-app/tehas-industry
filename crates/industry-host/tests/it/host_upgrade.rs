@@ -175,6 +175,11 @@ pub(crate) fn signed(_: &Path, _: &str, _: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// A good upgrade of the host.
+pub(crate) fn upgraded(h: &Host, l: &Layout) -> Result<(), String> {
+    run(h, l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet())
+}
+
 fn quiet() -> impl FnMut(&str) {
     |_: &str| {}
 }

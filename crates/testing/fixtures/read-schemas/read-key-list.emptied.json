@@ -1,0 +1,8 @@
+{
+  "api": 1,
+  "closed": {
+    "word": "log-lost",
+    "step": "tehas read-key remove --all"
+  },
+  "keys": []
+}

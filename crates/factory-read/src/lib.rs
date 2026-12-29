@@ -35,7 +35,8 @@ pub use commands::{
 };
 pub use host::{
     Answer, Asked, Did, Facts, Fault, First, Host, KeyFacts, KeyPlace, LastPass, Mark, Offer,
-    Passed, PlaceFault, Port, ProbeFault, REMOVALS, STAGED, Stood, Unasked, remove_keys,
+    PASS_TIME, Passed, PlaceFault, Port, ProbeFault, REMOVALS, STAGED, Stood, Unasked, facts,
+    remove_keys,
 };
 pub use pages::{EventsPage, FactoryStatus, Hold, LogPart, RunFound, RunsPage};
 pub use pin::{NotTaken, Pinned};
@@ -44,7 +45,7 @@ pub use record::{HttpsRoad, Keys, Reader, Record, RecordError, Road};
 pub use refusal::{Kind, Refusal};
 pub use road::{Choice, Features, LastRead, NoRoad, Recorded, choose};
 pub use time::running_id;
-pub use writing::Writing;
+pub use writing::{Writing, are_folders_sound};
 
 /// The feature word of a release that has the interface. It does not say
 /// that the factory has it switched on. It stands here while the interface is

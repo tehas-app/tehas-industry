@@ -35,6 +35,8 @@ pub const USAGE: &str = "       industry init [--preseed FILE] | --dump | --unit
        industry settings check --repo DIR [--secrets DIR]
        industry settings finish-pull --checkout DIR
        industry workshop lock
+       industry read on NAME [--yes PIN] | first NAME | learn NAME [--yes PIN] | keys NAME | confirm
+       industry read pass
        industry read leave
        industry version
 
@@ -109,6 +111,24 @@ pub const USAGE: &str = "       industry init [--preseed FILE] | --dump | --unit
   workshop lock   the file that a workshop create of this release locks while it
                   has the workshop's container. industry upgrade asks it of
                   the release it puts in place
+  read on         read a factory of [workshop] over HTTPS and never again by
+                  MCP, when a read fails either: shows the pin of its
+                  certificate, asks, starts its read server, gives each
+                  reader a key and reads once with it. Stopped before its
+                  end, the factory is read by MCP as before, and the same
+                  command goes on. --yes gives the pin you say yes to, where
+                  there is no terminal
+  read learn      take another certificate of a factory for its own, after a
+                  yes to its pin. read keys comes after it
+  read keys       a new key for each reader of a factory
+  read first      a new record for a factory whose own was lost: it is read by
+                  MCP then. Asks, on a terminal alone
+  read confirm    a factory's read port stays shut once its machine stood for
+                  an hour. Names each such factory and since when it stood,
+                  asks for each whether it was only off, and starts its read
+                  server. Asks, on a terminal alone
+  read pass       what industry-read-pass.timer runs every hour: compares and
+                  renews what the factories are read by
   version         the release this program is, as vX.Y.Z
   On a host init set up, run as root without --repo, the factory commands
   run as industry with that factory's secrets, workshop create and annex
@@ -183,6 +203,21 @@ fn root() -> Result<(), ExitCode> {
         say("run it with sudo");
         Err(ExitCode::from(EX_REFUSED))
     }
+}
+
+/// `industry read` and its order, but for `leave`.
+fn read(rest: &[String]) -> Option<ExitCode> {
+    let order = reads::Order::parse(rest)?;
+    if let Err(refused) = root() {
+        return Some(refused);
+    }
+    let (why, status) = match reads::run(&host(), &order) {
+        Ok(()) => return code(0),
+        Err(reads::Stop::Settings(why)) => (why, EX_CONFIG),
+        Err(reads::Stop::Failed(why)) => (why, EX_FAILED),
+    };
+    why.lines().for_each(say);
+    code(status)
 }
 
 /// `industry read leave`, on a host init set up.
@@ -1618,6 +1653,7 @@ pub fn main(args: &[String]) -> Option<ExitCode> {
         "factory" => return factory(rest),
         "workshop" => return workshop(rest),
         "read" if rest == ["leave"] => Some(read_leave()),
+        "read" => read(rest),
         "wizard" if rest.first().map(String::as_str) == Some("create") => {
             return Some(wizard_removed());
         }
@@ -1645,7 +1681,7 @@ pub fn main(args: &[String]) -> Option<ExitCode> {
 /// the checkout itself would find no industry.toml there and say so
 /// instead.
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::annex_example::annex_settings;
     use std::cell::RefCell;
@@ -1661,6 +1697,13 @@ mod tests {
 
     pub(super) fn said(line: &str) {
         SAID.with(|s| s.borrow_mut().push(line.to_owned()));
+    }
+
+    /// What `work` says, for `look`.
+    pub(in crate::host) fn said_by(work: impl FnOnce(), look: impl FnOnce(&[String])) {
+        SAID.with(|s| s.borrow_mut().clear());
+        work();
+        look(&SAID.with(|s| std::mem::take(&mut *s.borrow_mut())));
     }
 
     const LINK: &str = "factories is a symbolic link";
@@ -1750,6 +1793,29 @@ mod tests {
             "{said:#?}"
         );
         assert!(said.iter().any(|l| l.contains(LINK)), "{said:#?}");
+    }
+
+    /// Each order on the factories' reads loads the settings as root does, and one
+    /// that is none is the usage.
+    #[test]
+    fn the_orders_on_the_reads_load_the_settings_as_root() {
+        for words in [
+            &["on", "acme-web"][..],
+            &["first", "acme-web"],
+            &["learn", "acme-web"],
+            &["keys", "acme-web"],
+            &["confirm"],
+            &["pass"],
+        ] {
+            let line = [&["read"][..], words].concat();
+            let (code, said) = on_linked_host(|_| main(&args(&line)));
+            stopped_on_the_link(code, &said);
+        }
+        for words in [&["read"][..], &["read", "on"], &["read", "confirm", "x"]] {
+            let (code, _) = on_linked_host(|_| main(&args(words)));
+            let usage = Some(ExitCode::from(EX_USAGE));
+            assert_eq!(format!("{code:?}"), format!("{usage:?}"), "{words:?}");
+        }
     }
 
     /// The example's settings on the host `l`.

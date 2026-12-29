@@ -91,6 +91,12 @@ const STOP_WINDOW: i64 = 3600;
 /// every stop in a moment.
 const RESTART_WAIT: i64 = 60;
 
+/// How many ends of runs, and how many other events and notes, wait for pi at
+/// most, and how many bytes of each. The oldest go first, and pi is told how many.
+const DONE_MOST: usize = 100;
+const WAITING_MOST: usize = 1000;
+const HELD_BYTES: usize = 1 << 20;
+
 /// How often each job falls due. The pass counts from its last start. The
 /// slower jobs fall on the clock, at each multiple of their interval since
 /// the epoch, so a restart of the chat does not put them off. Eras are not
@@ -216,7 +222,9 @@ pub struct Pacer {
     /// `done` events, each a turn of its own.
     done: VecDeque<String>,
     /// Other events and queue notes, in the order they came.
-    waiting: Vec<String>,
+    waiting: VecDeque<String>,
+    /// How many of both were left out since pi was last told.
+    left_out: usize,
     stops: VecDeque<i64>,
     /// When the last restart was asked for, and when the one that waits is
     /// due.
@@ -280,7 +288,8 @@ impl Pacer {
             senders: VecDeque::new(),
             asked: Vec::new(),
             done: VecDeque::new(),
-            waiting: Vec::new(),
+            waiting: VecDeque::new(),
+            left_out: 0,
             stops: VecDeque::new(),
             restarted: None,
             restart_at: None,
@@ -391,8 +400,13 @@ impl Pacer {
                 id,
                 format!("{}\n\n{}", sender_frame(&name), quote_sender(&text)),
             )),
-            Input::Done(m) => self.done.push_back(format!("{DONE_PROMPT}\n{m}")),
-            Input::Event(m) | Input::Moved(m) => self.waiting.push(m),
+            Input::Done(m) => {
+                let m = format!("{DONE_PROMPT}\n{m}");
+                self.left_out += held_to(&mut self.done, m, DONE_MOST);
+            }
+            Input::Event(m) | Input::Moved(m) => {
+                self.left_out += held_to(&mut self.waiting, m, WAITING_MOST);
+            }
             Input::Up => self.up(),
             Input::Resumed(summary) => {
                 self.up();
@@ -662,12 +676,39 @@ impl Pacer {
         if let Some(m) = self.done.pop_front() {
             return Some(self.prompt(m));
         }
-        if !self.waiting.is_empty() {
-            let m = std::mem::take(&mut self.waiting).join("\n");
-            return Some(self.prompt(m));
+        if !self.waiting.is_empty() || self.left_out > 0 {
+            let mut m = Vec::new();
+            if self.left_out > 0 {
+                m.push(left_out(std::mem::take(&mut self.left_out)));
+            }
+            m.extend(self.waiting.drain(..));
+            return Some(self.prompt(m.join("\n")));
         }
         None
     }
+}
+
+/// Puts `m` last in `list`, and takes out what came first while there are more
+/// than `most`, or more than [`HELD_BYTES`] of them. How many went.
+fn held_to(list: &mut VecDeque<String>, m: String, most: usize) -> usize {
+    list.push_back(m);
+    let mut bytes: usize = list.iter().map(String::len).sum();
+    let mut gone = 0;
+    while list.len() > most || bytes > HELD_BYTES {
+        let Some(first) = list.pop_front() else { break };
+        bytes -= first.len();
+        gone += 1;
+    }
+    gone
+}
+
+/// What pi is told of `n` events that were left out.
+fn left_out(n: usize) -> String {
+    format!(
+        "More came from the factory and its queue than is kept while you work: {n} earlier \
+         events are left out here, and runs that ended may be among them. Look at the factory \
+         itself for what they were."
+    )
 }
 
 /// `first`, then each message under `HELD_LABEL`.
