@@ -1844,12 +1844,23 @@ impl Rig {
         key: Option<&str>,
         body: &str,
     ) -> (u16, Value) {
+        let got = self.sender_told(method, (f, path), key, body).await;
+        (got.status, got.json())
+    }
+
+    /// The same with its headers.
+    async fn sender_told(
+        &self,
+        method: &str,
+        (f, path): (&str, &str),
+        key: Option<&str>,
+        body: &str,
+    ) -> doors::Answer {
         let path = format!("/api/{f}/messages{path}");
         let key = key.map(|k| format!("Bearer {k}"));
         let with: Vec<_> = key.iter().map(|k| ("authorization", k.as_str())).collect();
         let ask = (method, CHAT, path.as_str());
-        let got = self.doors.ask(ask, None, &with, body).await;
-        (got.status, got.json())
+        self.doors.ask(ask, None, &with, body).await
     }
 
     /// The message `text` from the sender of `key`.
@@ -1882,14 +1893,48 @@ async fn a_message_needs_its_senders_key_for_that_factory() {
     assert_eq!(s.message(Some("key-of-work-sessio"), "x").await.0, 401);
     assert_eq!(s.message(Some("key-of-work-session!"), "x").await.0, 401);
     assert_eq!(s.message(Some(ELSEWHERE_KEY), "hold #12").await.0, 403);
-    // Without a good key nobody learns which factories there are, and with one
-    // no more than that it is not for this one.
-    for key in [None, Some("not-a-key"), Some(ELSEWHERE_KEY)] {
-        let to = async |f: &str| s.sender("POST", (f, ""), key, r#"{"text":"x"}"#).await;
-        assert_eq!(to("no-such").await, to(FACTORY).await, "{key:?}");
-    }
     assert!(s.session.got().is_empty());
     assert!(s.lines().is_empty());
+    // Without a good key nobody learns which factories there are, and with one
+    // no more than that it is not for this one: neither by a message nor by
+    // asking for the answer to one that is there, and by no header.
+    let (_, kept) = s.message(Some(KEY), "hold #12").await;
+    let answer = format!("/{}", kept["id"]);
+    const REFUSED: [&str; 5] = [
+        "cache-control",
+        "content-length",
+        "content-type",
+        "x-content-type-options",
+        "x-industry-apis",
+    ];
+    for (key, status) in [
+        (None, 401),
+        (Some("not-a-key"), 401),
+        (Some(ELSEWHERE_KEY), 403),
+    ] {
+        for (method, path, body) in [
+            ("POST", "", r#"{"text":"x"}"#),
+            ("GET", answer.as_str(), ""),
+            ("GET", "/no-number", ""),
+        ] {
+            let mut told = Vec::new();
+            for f in [FACTORY, "no-such"] {
+                let mut got = s.sender_told(method, (f, path), key, body).await;
+                got.headers.remove("date");
+                assert_eq!(got.status, status, "{method} {f} {key:?}: {got:?}");
+                let mut names: Vec<_> = got.headers.keys().map(|n| n.as_str()).collect();
+                names.sort_unstable();
+                // The port closes the connection of a sender it knows.
+                let of_a_sender = names.contains(&"connection");
+                assert_eq!(of_a_sender, status == 403, "{method} {f} {key:?}");
+                names.retain(|n| *n != "connection");
+                assert_eq!(names, REFUSED, "{method} {f} {key:?}");
+                told.push((got.headers, got.body));
+            }
+            assert_eq!(told[0], told[1], "{method} {path} {key:?}");
+        }
+    }
+    assert_eq!(sent(&s).len(), 1);
 }
 
 #[tokio::test]
