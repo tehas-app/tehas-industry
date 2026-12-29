@@ -874,6 +874,7 @@ fn the_factory_updating_its_pull_request() {
     assert_eq!(part(&parts(&v), "since").unwrap()["at"], T0);
     let v = shown(&facts(&Ticket::Refreshing));
     assert!(part(&parts(&v), "since").is_none(), "no run, no time");
+    assert!(part(&parts(&v), "text").is_none(), "the list was whole");
 }
 
 /// A cycle the factory gave no start is one running with no age: the
