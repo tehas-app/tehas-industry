@@ -1773,6 +1773,10 @@ async fn a_path_that_is_not_plain_under_the_door_says_the_served_apis() {
             "{path}: {:?}",
             resp.headers()
         );
+        // The port says them with every answer, so it tells no annex by them.
+        let got = r.doors.at_the_port(("GET", LANDING, path), &key, "").await;
+        assert_eq!(got.headers["x-industry-apis"], want, "{path}");
+        assert!([400, 404].contains(&got.status), "{path}: {got:?}");
     }
 }
 
@@ -4092,7 +4096,8 @@ async fn every_route_wants_a_person_who_may_read_the_repository() {
 async fn a_sign_in_github_no_longer_takes_is_refused_and_ended() {
     let r = rig().await;
     let revoked = person("jules", "gho_revoked");
-    let session = r.framed(&r.doors.handle(revoked.clone())).await;
+    let handle = r.doors.handle(revoked.clone());
+    let session = r.framed(&handle).await;
     // GitHub no longer takes this session's token.
     r.tracker
         .world
@@ -4100,6 +4105,8 @@ async fn a_sign_in_github_no_longer_takes_is_refused_and_ended() {
     let (status, body) = r.obeya(&session, "GET", "tickets", None).await;
     assert_eq!(status, 401, "{body}");
     assert!(body["title"].is_string());
+    // The code host refuses each read, so the next 401 does not say that it ended.
+    assert!(!r.lives(&handle), "the sign-in has ended");
     let (status, _) = r.obeya(&session, "GET", "queue", None).await;
     assert_eq!(status, 401, "every Obeya session of the login ended");
 }
@@ -8226,8 +8233,7 @@ async fn a_long_output_is_filed_with_its_newest_lines() {
 
 /// The same doors give a body that stops coming its time, ten seconds for a
 /// press and thirty for a report and a sign-in, and say to send it again. The
-/// connection is closed. Those of thirty are asked at the old web server: the
-/// port gives a body that rests the same thirty seconds, and says less.
+/// connection is closed.
 #[tokio::test]
 async fn the_obeya_post_doors_give_a_body_its_time() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -8251,10 +8257,7 @@ async fn the_obeya_post_doors_give_a_body_its_time() {
     let doors = doors.map(|rest| format!("/annex/obeya/f/{FACTORY}/{rest}"));
     for path in doors.into_iter().chain(["/annex/obeya/take".to_owned()]) {
         let slow = path.ends_with("/report") || path.ends_with("/take");
-        let mut c = match slow {
-            true => TcpStream::connect(r.addr).await.unwrap(),
-            false => r.doors.port_line().await,
-        };
+        let mut c = r.doors.port_line().await;
         let head = format!(
             "POST {path} HTTP/1.1\r\nhost: {LANDING}\r\nx-industry-annex: obeya\r\n\
              x-industry-annex-key: {OBEYA_KEY}\r\nx-industry-session: {session}\r\n\

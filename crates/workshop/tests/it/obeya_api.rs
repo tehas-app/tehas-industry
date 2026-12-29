@@ -565,7 +565,7 @@ async fn the_2_0_routes_are_not_found_with_the_right_name_and_key() {
             let got = r.doors.at_the_port(ask, headers, "{}").await;
             assert_eq!(got.status, 404, "{method} {path}: {got:?}");
         }
-        let got = r.doors.passed_on(ask).await;
+        let got = r.doors.passed_on(ask, &right).await;
         assert_eq!(got.status, 404, "{method} {path}: {got:?}");
     }
     // The same routes answer under the annex's prefix: the right pair

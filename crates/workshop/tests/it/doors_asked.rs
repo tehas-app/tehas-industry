@@ -83,7 +83,7 @@ async fn any_address_is_passed_on_and_the_bridge_alone_answers() {
         (FACTORY_SITE, "/", 404),
         (LANDING, "/annex/obeya/serves", 404),
     ] {
-        let got = doors.passed_on(("GET", host, path)).await;
+        let got = doors.passed_on(("GET", host, path), &KEY).await;
         assert_eq!(got.status, want, "{host}{path}: {got:?}");
     }
 }
