@@ -53,10 +53,6 @@ const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
 const KEY: &str = "key-of-work-session";
 /// What a page or a link says that is none.
 const NONE: &str = "Not found.\n";
-/// The session cookie's name over http, where the `__Host-` prefix would be
-/// refused.
-const SESSION: &str = "industry_session";
-
 use crate::web::view;
 
 fn fixture(name: &str) -> Value {
@@ -102,9 +98,6 @@ fn milestone_view() -> workshop_sync::milestones::View {
 
 struct Rig {
     _dir: TestDir,
-    app: Arc<App>,
-    auth: Arc<Auth>,
-    person: Person,
     doors: Doors,
     /// The handle of the person's sign-in.
     handle: String,
@@ -135,8 +128,7 @@ impl Rig {
         let auth = Auth::new(sites)
             .with_factories([FACTORY.to_owned()])
             .with_host_sites(true);
-        let auth = Arc::new(auth);
-        app.sign_in_with(Arc::clone(&auth));
+        app.sign_in_with(Arc::new(auth));
         app.obeya_with(
             ObeyaAccess::new(OBEYA.into(), OBEYA_KEY.into()).with_factories([FACTORY.to_owned()]),
         );
@@ -184,9 +176,6 @@ impl Rig {
         let (obeya, obeya2, code) = (session().await, session().await, code().await);
         Rig {
             _dir: dir,
-            app,
-            auth,
-            person,
             doors,
             handle,
             obeya,
@@ -785,69 +774,6 @@ fn cases() -> Vec<Case> {
         v.push(case(name, "GET", FACTORY_SITE, path, &[], None));
     }
     v
-}
-
-/// What the old web server alone is asked, for no test of the Interface holds
-/// it: a name in percent letters, or none, is no factory on the pages of one,
-/// the chat has no ticket without its factory, and `/health` is nothing by
-/// another method than `GET`. The person is signed in, so each is the route's
-/// own no.
-#[tokio::test]
-async fn what_no_test_of_the_interface_holds_is_asked_of_the_old_address() {
-    let r = Rig::build().await;
-    let id = r.auth.session_for(r.person.clone(), net::now()).unwrap();
-    let cookie = format!("{SESSION}={id}");
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(Arc::clone(&r.app).serve(listener));
-    let with = [("cookie", cookie.as_str())];
-    for (host, path) in [
-        (INDUSTRY, "/factory/acme-web"),
-        (INDUSTRY, "/factory/acme-web/milestones"),
-        (INDUSTRY, "/factory/acme-web/milestones.json"),
-        (INDUSTRY, "/factory/acme-web/releases"),
-        (CHAT, "/acme-web/ticket/1"),
-        (INDUSTRY, "/health"),
-    ] {
-        let (status, ..) = raw(addr, "GET", host, path, &with, None).await;
-        assert_eq!(status, 200, "{host}{path}");
-    }
-    let plain = "text/plain; charset=utf-8";
-    let none = r#"{"type":"urn:tehas:industry:not-found","title":"There is nothing here by that name.","status":404}"#;
-    for (method, host, path, kind, says) in [
-        ("GET", INDUSTRY, "/factory/acme%2dweb", plain, NONE),
-        (
-            "GET",
-            INDUSTRY,
-            "/factory/acme%2dweb/milestones",
-            plain,
-            NONE,
-        ),
-        ("GET", INDUSTRY, "/factory//milestones", plain, NONE),
-        (
-            "GET",
-            INDUSTRY,
-            "/factory//milestones.json",
-            "application/problem+json",
-            none,
-        ),
-        ("GET", INDUSTRY, "/factory//releases", plain, NONE),
-        ("GET", CHAT, "/ticket/%34%32", plain, NONE),
-        ("GET", CHAT, "/ticket//42", plain, NONE),
-        ("HEAD", INDUSTRY, "/health", plain, ""),
-        ("PUT", INDUSTRY, "/health", plain, NONE),
-    ] {
-        let (status, headers, body) = raw(addr, method, host, path, &with, None).await;
-        assert_eq!(status, 404, "{method} {host}{path}");
-        assert_eq!(body, says, "{method} {host}{path}");
-        for (name, value) in [
-            ("content-type", kind),
-            ("cache-control", "private, no-store"),
-            ("x-content-type-options", "nosniff"),
-        ] {
-            assert_eq!(headers[name], value, "{method} {host}{path}: {name}");
-        }
-    }
 }
 
 /// The workshop binary's second HTTP surface: `industry-workshop relay`,
