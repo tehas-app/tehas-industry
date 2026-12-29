@@ -735,7 +735,42 @@ say move pi-rukas to the commit the factory follows
 exec workshop as millwright in /home/millwright with HOME=/home/millwright with USER=millwright: git -C /home/millwright/pi-rukas checkout -q --detach 1111111111111111111111111111111111111111 [stream, within 1800s, limit 1710s]
 exec workshop as millwright in /home/millwright with HOME=/home/millwright with USER=millwright: sh -c test "$(cat /home/millwright/pi-rukas/.industry-installed)" = "$(git -C /home/millwright/pi-rukas rev-parse HEAD)" [ask, within 25s]
 say install pi-rukas
-exec workshop as millwright in /home/millwright/pi-rukas with HOME=/home/millwright with USER=millwright: sh -c ./install.sh && git rev-parse HEAD > /home/millwright/pi-rukas/.industry-installed [stream, within 1800s, limit 1710s]
+exec workshop as millwright in /home/millwright/pi-rukas with HOME=/home/millwright with USER=millwright: bash -c # Builds pi-rukas in its clone, the folder this runs in, and links it into the user's
+# Pi. pi-rukas has no installer of its own from 3.0 on. These are the steps of
+# install_rukas in the vendored bootstrap.sh, which a factory's host takes; no sandbox
+# image, since no Docker runs in the workshop's container.
+set -euo pipefail
+dir=$PWD agent=$HOME/.pi/agent
+loads=$agent/extensions/pi-rukas
+if [ -e "$loads" ] && [ ! -L "$loads" ]; then
+  echo "$loads is no link, and Pi has to load pi-rukas from there: move it away, then run sudo industry workshop create again" >&2
+  exit 1
+fi
+# From here to the last line Pi finds no pi-rukas, so it never loads a half of one.
+rm -f -- "$loads" .industry-installed
+rm -rf -- dist/prompts
+PI_ENSEMBLE_BASE=$dir PROMPTS_DIR=$dir/dist/prompts bash build.sh standard
+for role in developer explore code-review-specialist; do
+  [ -s "dist/prompts/standard/$role.md" ] || { echo "build.sh did not write dist/prompts/standard/$role.md" >&2; exit 1; }
+done
+(cd extension && bun install --frozen-lockfile && bun run build:aot)
+[ -f extension/aot/.built ] || { echo "pi-rukas's extension was not built" >&2; exit 1; }
+mkdir -p "$agent/extensions" "$agent/skills"
+# A link for each skill of this commit, and none to a skill it no longer has. A folder
+# that is no link is industry's own skill or a person's, and stays.
+find "$agent/skills" -maxdepth 1 -xtype l -lname "$dir/skill/*" -delete
+for skill in "$dir"/skill/*/; do
+  skill=${skill%/}
+  link=$agent/skills/${skill##*/}
+  if [ -d "$link" ] && [ ! -L "$link" ]; then
+    echo "$link is a folder, so pi-rukas's skill of that name is not linked"
+    continue
+  fi
+  ln -sfnT -- "$skill" "$link"
+done
+ln -sfnT -- "$dir/extension/aot" "$loads"
+git rev-parse HEAD > .industry-installed
+ [stream, within 1800s, limit 1710s]
 exec workshop: test -s /var/lib/industry-workshop/secrets/INDUSTRY_WORKSHOP_GATE_KEY [ask, within 25s]
 say make the gate's key pair
 exec workshop as millwright in /home/millwright with HOME=/home/millwright with USER=millwright: ssh-keygen -q -t ed25519 -N  -C industry-workshop-gate -f /var/lib/industry-workshop/secrets/INDUSTRY_WORKSHOP_GATE_KEY [stream, within 1800s, limit 1710s]

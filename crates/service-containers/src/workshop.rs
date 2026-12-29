@@ -290,7 +290,7 @@ const GIT_HELPER: &str = "/usr/local/bin/tehas-git-credential";
 const GIT_HELPER_TEXT: &str =
     include_str!("../../../vendor/tehas/host/sandbox/tehas-git-credential");
 const PI_RUKAS: &str = "/home/millwright/pi-rukas";
-/// Written in the pi-rukas clone once its installer has run at a commit.
+/// Written in the pi-rukas clone once it was built and linked at a commit.
 const PI_RUKAS_INSTALLED: &str = "/home/millwright/pi-rukas/.industry-installed";
 
 /// The skills installed in the container, from the list the release packs
@@ -1020,26 +1020,25 @@ fn pull_files<R: Runner>(r: &R, name: &str, say: &mut impl FnMut(&str)) -> Built
 /// asks: an ask within the minute is refused, whatever the first one met.
 const MINT_PACE: &str = "wait a minute, since the gateway gives one such token a minute";
 
-/// pi-rukas's own install, once [`bun_engine_met`] has read the clone, and
+/// How pi-rukas is built and linked in its clone, by bash. It has no installer of its
+/// own from 3.0 on, so these are the steps that the factory's bootstrap.sh takes.
+pub const RUKAS_INSTALL: &str = include_str!("workshop/pi-rukas.sh");
+
+/// pi-rukas's install, once [`bun_engine_met`] has read the clone, and
 /// the gate's key pair.
 pub fn rukas_steps() -> Built<Vec<Step>> {
     let rukas_installed =
         format!("test \"$(cat {PI_RUKAS_INSTALLED})\" = \"$(git -C {PI_RUKAS} rev-parse HEAD)\"");
     let gate_key = format!("{SECRETS}/{GATE_KEY}");
     Ok(vec![
-        // Its installer skips the sandbox image where there is no Docker,
-        // as here. The mark says which commit was installed, so a moved
-        // clone is installed again.
+        // The mark says which commit was installed, so a moved clone is
+        // installed again, and so is one whose install was cut.
         unless(
             user_step(
                 "install pi-rukas",
                 PI_RUKAS,
                 &[],
-                &[
-                    "sh",
-                    "-c",
-                    &format!("./install.sh && git rev-parse HEAD > {PI_RUKAS_INSTALLED}"),
-                ],
+                &["bash", "-c", RUKAS_INSTALL],
             )?,
             ON,
             as_user(HOME, &[], &["sh", "-c", &rukas_installed])?,
