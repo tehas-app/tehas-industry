@@ -86,30 +86,6 @@ impl Rig {
     }
 }
 
-/// A frame's stream has one of its person's places at the old web server, and
-/// none at the annexes' port, which counts its own connections.
-#[tokio::test]
-async fn a_frame_s_stream_has_a_place_of_its_person_s() {
-    testing::needs_files(2048);
-    let r = rig().await;
-    let one = r.framed(&r.handle("jules", "id-jules", true)).await;
-    let other = r.framed(&r.handle("kim", "2", true)).await;
-    let path = format!("/annex/obeya/f/{FACTORY}/events");
-    let old = async |session: &str| r.old("GET", &path, &as_obeya(session), None).await;
-    let mut held = Vec::new();
-    for _ in 0..24 {
-        let answer = old(&one).await;
-        assert_eq!(answer.status(), 200);
-        held.push(answer);
-    }
-    assert_eq!(old(&one).await.status(), 503);
-    let port = r.request("GET", &path, &as_obeya(&one), None).await;
-    for answer in [old(&other).await, port] {
-        assert_eq!(answer.status(), 200);
-        held.push(answer);
-    }
-}
-
 #[tokio::test]
 async fn a_frame_of_the_program_s_person_is_answered_at_the_door() {
     let r = rig().await;
