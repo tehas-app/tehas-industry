@@ -39,6 +39,8 @@ in their order, by the hash of each, and under `said` the answers. They are
 written and compared by `crates/workshop/tests/it/inside_recorded.rs`, which
 says what stands there whole, what has a mark in its place and how they are
 written anew. A page is not among them, for the pages are the Interface's.
+One file is of the workshop's own socket, `each_read_of_the_socket.json`: every
+`GET` that its router has, asked by `inside_calls.rs`.
 
 # The inputs
 
