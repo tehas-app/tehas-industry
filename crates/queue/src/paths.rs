@@ -60,7 +60,16 @@ pub fn paths(body: &str) -> Vec<String> {
     out
 }
 
-/// What is read of the JSON in a `pi-spec v1` block.
+/// The JSON in a `pi-spec v1` block: one with a scope, or any other. Untagged,
+/// so every part of it is read, and what the factory's reader refuses (a number
+/// out of range, half a surrogate) is refused here too.
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum Block {
+    Scoped(Spec),
+    Other(serde::de::IgnoredAny),
+}
+
 #[derive(serde::Deserialize)]
 struct Spec {
     scope: Scope,
@@ -76,8 +85,11 @@ struct Scope {
 fn scope(body: &str) -> Vec<String> {
     spec_blocks(body)
         .into_iter()
-        .filter_map(|block| serde_json::from_value::<Spec>(block?).ok())
-        .flat_map(|spec| spec.scope.paths)
+        .filter_map(|block| match block? {
+            Block::Scoped(spec) => Some(spec.scope.paths),
+            Block::Other(_) => None,
+        })
+        .flatten()
         .filter_map(|path| scoped(&path))
         .collect()
 }
@@ -107,7 +119,7 @@ pub fn has_spec(body: &str) -> bool {
 /// code takes them). One inside a longer fence is an example, a fence with no
 /// name opens nothing, and a line of a fence inside a block is no part of it.
 /// A line of dashes or stars at its start is a rule that pi-rukas writes there.
-fn spec_blocks(body: &str) -> Vec<Option<serde_json::Value>> {
+fn spec_blocks(body: &str) -> Vec<Option<Block>> {
     let mut out = Vec::new();
     let mut open: Option<(char, usize, bool, Vec<&str>)> = None;
     for line in body.lines() {
