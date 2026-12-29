@@ -1141,11 +1141,12 @@ async fn the_program_s_streams_are_in_no_account_s_share() {
     }
 }
 
-/// A line too old to draw is none: the stream opens with no line.
+/// A line too old to draw is none, one second past its thirty: the stream opens
+/// with no line.
 #[tokio::test]
 async fn an_old_live_line_is_not_sent() {
     let r = rig(true).await;
-    r.w.app.board().set_live(line(1), net::now() - 60);
+    r.w.app.board().set_live(line(1), net::now() - 31);
     let mut s = r.inside.live(None, None, &Call::none()).await.unwrap();
     seen(&mut s).await;
     let nothing = tokio::time::timeout(Duration::from_millis(300), s.next()).await;
@@ -1177,6 +1178,29 @@ async fn the_landing_s_stream_has_the_gate_s_line() {
     program.stop().await;
 }
 
+/// A page goes out as it is to a browser that takes gzip, and the files it loads
+/// are packed.
+#[tokio::test]
+async fn a_page_is_not_packed_and_its_files_are() {
+    let (w, _) = Workshop::open(State::Read).await;
+    let program = Program::start(&w).await;
+    let cookie = program.sign_in().await;
+    let with = [("cookie", cookie.as_str()), ("accept-encoding", "gzip")];
+    let one = format!("/factory/{FACTORY}");
+    for (path, packed) in [
+        ("/", false),
+        (&one, false),
+        (interface_pages::assets::CHAT_CSS, true),
+    ] {
+        let (status, headers, body) = raw(program.addr, "GET", LANDING, path, &with, None).await;
+        assert_eq!(status, 200, "{path}");
+        let how = headers.get("content-encoding").map(|v| v.to_str().unwrap());
+        assert_eq!(how, packed.then_some("gzip"), "{path}");
+        assert!(packed || body.starts_with(b"<!doctype html>"), "{path}");
+    }
+    program.stop().await;
+}
+
 /// A token use of `rows`, each a factory, a model and its tokens in the hour.
 fn used(rows: &[(&str, &str, u64)]) -> wire::Answer {
     let rows = rows.iter().map(|(f, model, tokens)| {
@@ -1190,6 +1214,26 @@ fn used(rows: &[(&str, &str, u64)]) -> wire::Answer {
         "days": [], "unreadable": 0, "first_error": null,
     }))
     .unwrap()
+}
+
+/// The workshop keeps which model has which colour over its own restart, where
+/// another model is the biggest now.
+#[tokio::test]
+async fn the_workshop_keeps_the_colours_over_its_restart() {
+    let dir = testing::TestDir::new("inside-colours");
+    let start = |rows: &[(&str, &str, u64)]| {
+        let open = || workshop_sync::Store::open(&dir.path().join("chat.db")).unwrap();
+        let notify = tokio::sync::broadcast::channel(64).0;
+        let app = App::new(std::sync::Arc::new(open()), notify, Vec::new());
+        app.set_usage(used(rows), net::now()).unwrap();
+        drop(app);
+        let [first, second, ..] = open().colours().unwrap();
+        (first, second)
+    };
+    let (small, large) = (Some("small".to_owned()), Some("large".to_owned()));
+    assert_eq!(start(&[(FACTORY, "small", 9)]), (small.clone(), None));
+    let grown = [(FACTORY, "small", 1), (FACTORY, "large", 90)];
+    assert_eq!(start(&grown), (small, large));
 }
 
 /// A model has one colour on every page, which the workshop gives it: after each start

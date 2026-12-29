@@ -24,12 +24,12 @@ its 404, has its cases beside the code, in
 
 # The frozen pages
 
-`pages-frozen.json` holds the whole HTML of every page and panel for fixed
-inputs, and each served file's type, cache rule, sites and sha256. It is written by the dump of
-`crates/workshop/tests/it/pages_frozen.rs`, which says how and when, and it
-is the proof that moving the pages' drawing to the Interface's crates
-changes no byte (tehas-app/tehas-interface#20). The HTML is a list of
-lines, and industry's version in it is written `{version}`.
+`pages-frozen.json` holds what industry itself draws with the Interface's
+crates, for fixed inputs: the parts of a ticket's page and the Markdown, each
+a list of lines. It is written by the dump of
+`crates/workshop/tests/it/pages_frozen.rs`, which says how and when. The pages
+and the served files are frozen in the Interface
+(tehas-app/tehas-interface#20).
 
 # The program's answers
 
