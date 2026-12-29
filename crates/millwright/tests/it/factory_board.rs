@@ -437,6 +437,9 @@ async fn park_evidence_names_a_persons_label_changes_since_the_end_and_the_newes
     );
 }
 
+/// What park-evidence says of the run's branch.
+const NOT_READ: &str = "not read: take the branch out as the factory's manual says, under Troubleshooting, \"Taking work out of a kept workspace\"";
+
 impl Reads {
     /// park-evidence 12's exit code and its lines, as [`Reads::sweep`].
     fn park_evidence(&self) -> (u8, String) {
@@ -467,28 +470,15 @@ impl ParkReads for Reads {
         self.ask("failing");
         out(&format!("run /home/tehas/tehas/logs/work-{n}-2.jsonl"));
         out("      2 FAILED: test/a_test.sh: one");
-        self.end("failing", 0)
-    }
-
-    fn branch(&self, n: u64, out: &mut dyn FnMut(&str)) -> Result<u8, NotRead> {
-        self.ask("branch");
-        out(&format!("feature/issue-{n}-fix"));
-        // The branch's exit is not the verb's.
-        self.end("branch", 1)
-    }
-
-    fn uncommitted(&self, _: u64, out: &mut dyn FnMut(&str)) -> Result<u8, NotRead> {
-        self.ask("uncommitted");
-        out("none");
-        // A code no other section gives: the verb's exit is this one's.
-        self.end("uncommitted", 3)
+        // A code nothing else gives: the verb's exit is this one's.
+        self.end("failing", 3)
     }
 }
 
 /// park-evidence's lines as the verb prints them, in order, with GitHub
 /// answering: the disk, the last runs, a person's label changes since the
-/// last end (the second), the newest park comment, and the host's three
-/// sections; the exit is the last section's, 3, not the others' 0 and 1.
+/// last end (the second), the newest park comment, the failing checks, and
+/// that the branch is not read; the exit is the checks', 3.
 #[test]
 fn park_evidence_reads_the_disk_the_runs_the_labels_and_the_comment() {
     let w = parked();
@@ -510,15 +500,11 @@ fn park_evidence_reads_the_disk_the_runs_the_labels_and_the_comment() {
                  park>== failing checks (gate lines from the newest run)|\
                  failing>run /home/tehas/tehas/logs/work-12-2.jsonl|\
                  failing>      2 FAILED: test/a_test.sh: one|\
-                 failing>== the run's branch against main|branch>feature/issue-12-fix|\
-                 branch>== uncommitted work in the kept worktree|uncommitted>none"
+                 failing>== the run's branch and its uncommitted work|failing>{NOT_READ}"
             )
         )
     );
-    assert_eq!(
-        *reads.asked.borrow(),
-        ["disk", "runs", "park", "failing", "branch", "uncommitted"]
-    );
+    assert_eq!(*reads.asked.borrow(), ["disk", "runs", "park", "failing"]);
     assert!(w.wrote().is_empty(), "park-evidence writes nothing");
 }
 
@@ -534,8 +520,8 @@ fn parked_runs() -> serde_json::Value {
 }
 
 /// A park read GitHub did not give prints no label change and no comment,
-/// which would read as none, and still the host's sections; 2 whatever
-/// the last section's exit.
+/// which would read as none, and still the failing checks; 2 whatever
+/// their exit.
 #[test]
 fn park_evidence_with_the_park_not_read_prints_the_host_and_exits_2() {
     let w = parked();
@@ -545,7 +531,8 @@ fn park_evidence_with_the_park_not_read_prints_the_host_and_exits_2() {
         reads.park_evidence(),
         (
             2,
-            ">== disk now (bytes: mount, free, total, floor)|disk>disk / 1024 9216 30|\
+            format!(
+                ">== disk now (bytes: mount, free, total, floor)|disk>disk / 1024 9216 30|\
              disk>== last runs|\
              runs>2026-01-01T00:00:00Z done step=develop cap=- kind=- provider=false|\
              runs>2026-01-02T00:00:00Z parked step=review cap=verify-failed kind=test provider=true|\
@@ -554,37 +541,26 @@ fn park_evidence_with_the_park_not_read_prints_the_host_and_exits_2() {
              park>== failing checks (gate lines from the newest run)|\
              failing>run /home/tehas/tehas/logs/work-12-2.jsonl|\
              failing>      2 FAILED: test/a_test.sh: one|\
-             failing>== the run's branch against main|branch>feature/issue-12-fix|\
-             branch>== uncommitted work in the kept worktree|uncommitted>none"
-                .into()
+             failing>== the run's branch and its uncommitted work|failing>{NOT_READ}"
+            )
         )
     );
-    assert_eq!(
-        *reads.asked.borrow(),
-        ["disk", "runs", "park", "failing", "branch", "uncommitted"]
-    );
+    assert_eq!(*reads.asked.borrow(), ["disk", "runs", "park", "failing"]);
 }
 
-/// A section of the host that broke off says so after the lines it gave, in
-/// its own place, and the verb exits 2: it is never taken for a section with
-/// nothing to show. The sections after it are read all the same.
+/// Failing checks that broke off say so after the lines they gave, and the
+/// verb exits 2: they are never taken for a run with nothing to show.
 #[test]
-fn park_evidence_says_which_section_of_the_host_broke_off() {
+fn park_evidence_says_that_the_failing_checks_broke_off() {
     let w = parked();
-    for (cut, line, next) in [
-        ("failing", "      2 FAILED: test/a_test.sh: one", "branch"),
-        ("branch", "feature/issue-12-fix", "uncommitted"),
-        ("uncommitted", "none", ""),
-    ] {
-        let mut reads = Reads::new(site(&w), parked_runs());
-        reads.cut = cut;
-        let (code, said) = reads.park_evidence();
-        let broke = format!("{cut}>{line}|{cut}>NOT READ TO THE END: stopped");
-        assert!(said.contains(&broke), "{said}");
-        assert_eq!(said.matches("NOT READ").count(), 1, "{said}");
-        assert!(said.contains(&format!("{next}>")), "{said}");
-        assert_eq!(code, 2, "{cut}");
-    }
+    let mut reads = Reads::new(site(&w), parked_runs());
+    reads.cut = "failing";
+    let (code, said) = reads.park_evidence();
+    let broke = "failing>      2 FAILED: test/a_test.sh: one|failing>NOT READ TO THE END: stopped|";
+    assert!(said.contains(broke), "{said}");
+    assert_eq!(said.matches("NOT READ").count(), 1, "{said}");
+    assert!(said.ends_with(NOT_READ), "{said}");
+    assert_eq!(code, 2);
 }
 
 #[tokio::test(flavor = "current_thread")]
