@@ -31,11 +31,13 @@ const DECISIONS: &str = "/v1/decisions";
 /// A marker of an earlier read.
 const MARKER: &str = "1.7.0.0.0000000000000000.0.0.0.0000000000000000";
 
-/// The sample of a status, as the factory of [`REPO`] gives it by each road.
+/// The sample of a status, as the factory of [`REPO`] gives it by each road,
+/// of now: a stale one says nothing of a free slot.
 fn status() -> (Value, Value) {
     let (mut https, mut mcp) = sampled("status.full");
     for answer in [&mut https, &mut mcp] {
         answer["repo"] = json!(REPO);
+        answer["stale"] = json!(false);
     }
     (https, mcp)
 }
