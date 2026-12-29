@@ -129,7 +129,7 @@ fn moment() -> String {
 impl Floor for Floors {
     fn status<'a>(&'a self, _: &'a str, _: GatePlace) -> Fut<'a, factory_api::Status> {
         Box::pin(async {
-            // One moment for front, whenever each asks.
+            // One moment, whenever it is asked for.
             let since = "2026-11-04T09:00:00Z";
             let status = json!({
                 "api": 1, "time": moment(), "age": 1, "stale": false, "state": "pass",
@@ -576,7 +576,7 @@ pub(crate) fn odd(v: Value, of_factory: bool) -> Value {
 }
 
 /// `used` with as many models as there are colours: which of more go without one
-/// hangs on what each of the two has drawn before.
+/// hangs on what was drawn before.
 pub(crate) fn few_models(mut used: Value) -> Value {
     for rows in used.as_object_mut().unwrap().values_mut() {
         if let Some(rows) = rows.as_array_mut() {

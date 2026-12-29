@@ -248,7 +248,12 @@ async fn a_ticket_s_stream_says_each_change() {
             (Site::Chat, format!("/api/{FACTORY}/ticket/{TICKET}/events")),
             (Site::Host, format!("/api/ticket/{TICKET}/events")),
         ] {
-            moved(&made("first", &["tehas:ready"], vec![]));
+            let first = made("first", &["tehas:ready"], vec![]);
+            // The first site's walk ended with the ticket closed.
+            if site == Site::Host {
+                ports_fake::open_again(&r.world, &first, 9000 + TICKET);
+            }
+            moved(&first);
             let mut one = Heard::open(&front, site, &path).await;
             one.says(&mut all, "the first parts", "first").await;
             assert_eq!(one.order, workshop::PARTS);

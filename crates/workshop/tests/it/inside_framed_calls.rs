@@ -521,7 +521,8 @@ async fn an_annex_that_is_too_late_is_told_so() {
 // --- who is not let through -------------------------------------------------------
 
 /// A call that is not the page's own, one that names no annex there is, or is
-/// none the relay sends, is refused, and the annex hears nothing. A person who is not signed in, or names somebody else, too.
+/// none the relay sends, is refused, and the annex hears nothing. So is that of a
+/// person who is not signed in, or who names somebody else.
 #[tokio::test]
 async fn what_is_refused_reaches_no_annex() {
     let j = joined(Who::Reader).await;

@@ -16,7 +16,9 @@
 //!
 //! To write the recordings anew after a deliberate change, run the tests with
 //! `PROGRAM_RECORD=<an empty folder>` and put its files in the place of those that
-//! changed. Such a run is red, for it compares nothing.
+//! changed. Such a run is red, for it compares nothing. Before a new file is laid in,
+//! somebody reads each line in which it differs from the old one: no test can say
+//! which of the two is right.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -54,7 +56,7 @@ pub(crate) struct Recorded {
 impl Recorded {
     /// Keeps `answer` as the next one to `question`.
     pub(crate) fn keep(&mut self, question: String, answer: Value) {
-        let hash = sha256sum_of(answer.to_string().as_bytes())[..12].to_owned();
+        let hash = hash_of(&answer);
         let kept = self.said.entry(hash.clone()).or_insert(answer.clone());
         assert_eq!(*kept, answer, "two answers have one hash");
         self.asked.entry(question).or_default().push(hash);
@@ -145,6 +147,11 @@ impl Recorded {
             lines(&self.said)
         )
     }
+}
+
+/// The piece of its hash that `answer` stands under.
+fn hash_of(answer: &Value) -> String {
+    sha256sum_of(answer.to_string().as_bytes())[..12].to_owned()
 }
 
 /// The answer `got` as a recording has it.
@@ -271,6 +278,66 @@ fn a_mark_hides_what_varies_and_nothing_beside_it() {
     assert_ne!(one, event("seen", json!("<b class=\"a\">one</b> two")));
     let two = event("second", json!({"html": "<b>1</b>"}));
     assert_ne!(two, event("second", json!({"html": "<b>2</b>"})));
+}
+
+/// A test ends red where one answer is another than recorded, where one is missing,
+/// and where one was not asked for before.
+#[test]
+fn a_test_is_red_where_an_answer_is_not_as_recorded() {
+    let name = "each_read_of_the_socket";
+    let Some(mut same) = Recorded::read(name) else {
+        return;
+    };
+    let red = |of: &Recorded| {
+        let red = std::panic::catch_unwind(|| of.is(name)).err();
+        red.map(|why| *why.downcast::<String>().unwrap())
+    };
+    assert_eq!(red(&same), None);
+    let question = same.asked.keys().next().unwrap().clone();
+    let told = Some(format!("not as {name} has it:\n{question}, answer 1:"));
+    let begins = |of: &Recorded| {
+        let why = red(of).unwrap_or_default();
+        let lines: Vec<&str> = why.lines().take(2).collect();
+        Some(lines.join("\n"))
+    };
+    let was = same.asked.remove(&question).unwrap();
+    assert_eq!(begins(&same), told);
+    same.keep(question.clone(), json!({"status": 200}));
+    assert_eq!(begins(&same), told);
+    same.asked.insert(question, was);
+    same.keep("GET /new".to_owned(), json!({"status": 200}));
+    let new = Some(format!("not as {name} has it:\nGET /new, answer 1:"));
+    assert_eq!(begins(&same), new);
+}
+
+/// Each recording is read by a test, and each answer in it is one to a question and
+/// stands under its own hash: nothing is left of a test that went, and nothing is
+/// changed by hand.
+#[test]
+fn every_recording_is_read_and_whole() {
+    let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+    let files = |of: &str| {
+        let all = std::fs::read_dir(tests.join(of)).unwrap();
+        let mut all: Vec<_> = all.map(|f| f.unwrap().path()).collect();
+        all.retain(|f| f.is_file());
+        all
+    };
+    let mut sources = files("it");
+    sources.retain(|f| !f.ends_with("inside_recorded.rs"));
+    let sources = sources.iter().map(|f| std::fs::read_to_string(f).unwrap());
+    let sources: String = sources.collect();
+    let recordings = files("fixtures/program");
+    assert!(!recordings.is_empty());
+    for file in recordings {
+        let name = file.file_stem().unwrap().to_str().unwrap();
+        assert!(sources.contains(&format!("\"{name}\"")), "{name}: no test");
+        let all = Recorded::of(&std::fs::read_to_string(&file).unwrap());
+        let asked: BTreeSet<&String> = all.asked.values().flatten().collect();
+        assert_eq!(asked, all.said.keys().collect(), "{name}");
+        for (hash, answer) in &all.said {
+            assert_eq!(*hash, hash_of(answer), "{name}");
+        }
+    }
 }
 
 /// A question that is not answered as it was is told, and so are one that is new
