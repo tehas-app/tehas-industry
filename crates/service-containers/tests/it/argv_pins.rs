@@ -735,7 +735,8 @@ say move pi-rukas to the commit the factory follows
 exec workshop as millwright in /home/millwright with HOME=/home/millwright with USER=millwright: git -C /home/millwright/pi-rukas checkout -q --detach 1111111111111111111111111111111111111111 [stream, within 1800s, limit 1710s]
 exec workshop as millwright in /home/millwright with HOME=/home/millwright with USER=millwright: sh -c test "$(cat /home/millwright/pi-rukas/.industry-installed)" = "$(git -C /home/millwright/pi-rukas rev-parse HEAD)" [ask, within 25s]
 say install pi-rukas
-exec workshop as millwright in /home/millwright/pi-rukas with HOME=/home/millwright with USER=millwright: bash -c # Builds pi-rukas in its clone, the folder this runs in, and links it into the user's
+exec workshop as millwright in /home/millwright/pi-rukas with HOME=/home/millwright with USER=millwright: bash -c # shellcheck shell=bash
+# Builds pi-rukas in its clone, the folder this runs in, and links it into the user's
 # Pi. pi-rukas has no installer of its own from 3.0 on. These are the steps of
 # install_rukas in the vendored bootstrap.sh, which a factory's host takes; no sandbox
 # image, since no Docker runs in the workshop's container.

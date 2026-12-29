@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # Builds pi-rukas in its clone, the folder this runs in, and links it into the user's
 # Pi. pi-rukas has no installer of its own from 3.0 on. These are the steps of
 # install_rukas in the vendored bootstrap.sh, which a factory's host takes; no sandbox
