@@ -459,7 +459,10 @@ pub struct Status {
 impl Status {
     /// Whether [`running`](Status::running) is all that runs: not where the
     /// factory says that more may run, and not in a stale status, which says
-    /// nothing of now and leaves `running_known` out.
+    /// nothing of now and leaves `running_known` out. A list without the word
+    /// counts as all: every tehas before 2.4 leaves it out, and one of 2.4 does
+    /// in a status that is not stale only from its update to its next health run
+    /// and while its clock is behind that run's.
     pub fn lists_every_cycle(&self) -> bool {
         !self.stale && self.running_known != Some(false)
     }

@@ -552,6 +552,8 @@ fn drawn(f: &Facts<'_>) -> Line {
                     // (tehas-industry#2838).
                     None => row.push(text("The factory did not say when this update started.")),
                 }
+            } else if f.runs_unread {
+                row.push(text(RUNS_UNREAD));
             }
             Line {
                 stages: r.stages(REVIEW, Mark::Now, fact("updating")),

@@ -5516,6 +5516,9 @@ status is no whole list either.
 | --- | --- | --- |
 | `Status::running_known` and `Status::lists_every_cycle` are added | `factory-api` field and method, added | Callers that build a `Status` by hand have the field to name; it is read from JSON as before |
 | Until a list is whole again, the count of a factory's running cycles in the snapshot does not go down | behaviour | The people of a pool; readers of the snapshot |
+| A factory's health page that names its cycles as not read is a stale status, as `factory_status` says it | behaviour | The people of a factory; readers of the status over MCP |
+| The workshop shows no free slot and no next start from a stale status, and holds no issue as refused by it. `busy` of a factory's `slots` in the line's record does not go down until the status is not stale | behaviour | The people of a factory; readers of the line's record |
+| A ticket's page says that the factory could not read all of its running cycles, where the ticket's run or update is not among them | behaviour | The people of a factory |
 | A pull request from `finish/issue-<n>` counts against the factory's `wip` and gets its state label | behaviour | The host's owner; the people of a factory |
 
 ## Contract changes by date
