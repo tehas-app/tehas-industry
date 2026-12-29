@@ -707,6 +707,93 @@ fn park_evidence_names_the_failing_lines_of_the_newest_run() {
     assert_eq!(section[2].trim(), "2 FAILED: test/a_test.sh: one");
 }
 
+/// A workspace of issue 12 as a cycle keeps it: a commit on `branch`, one file more that is
+/// not committed in the worktree `tree`, and git links that name the container's path.
+fn kept_work(f: &F, branch: &str, tree: &str) {
+    let script = format!(
+        r#"set -e; w=$1/home/tehas/work/acme-web-12; mkdir -p "$w"; cd "$w"
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
+git init -q -b main; git config user.name a; git config user.email a@example.org
+echo a >a; git add a; git commit -qm a
+git worktree add -q -b '{branch}' '.worktrees/{tree}'
+cd '.worktrees/{tree}'; echo b >done.txt; git add done.txt; git commit -qm b; echo c >>a
+echo "gitdir: /work/.git/worktrees/{tree}" >.git"#
+    );
+    let made = std::process::Command::new("bash")
+        .args(["-c", &script, "kept"])
+        .arg(f.dir.path())
+        .output()
+        .unwrap();
+    assert!(made.status.success(), "{made:?}");
+}
+
+/// The lines of `park-evidence 12` from the failing checks on.
+fn evidence(f: &F) -> Vec<String> {
+    let o = f.run(&["park-evidence", "12"]);
+    let at = o.out.find("== failing checks").unwrap();
+    o.out[at..].lines().map(|l| l.trim().to_owned()).collect()
+}
+
+#[test]
+fn park_evidence_finds_the_work_of_the_lean_driver_and_of_the_one_before() {
+    for (branch, tree) in [
+        ("lean/issue-12", "lean-12"),
+        // `--continue-pr` works on the pull request's own branch.
+        ("feature/issue-12-a-thing", "lean-12"),
+        ("feature/issue-12-a-thing", "issue-12-default"),
+    ] {
+        let f = F::new();
+        kept_work(&f, branch, tree);
+        let said = evidence(&f);
+        let at = |title: &str| said.iter().position(|l| l.starts_with(title)).unwrap();
+        let (own, left) = (at("== the run's branch"), at("== uncommitted work"));
+        assert_eq!(said[own + 1], branch, "{said:?}");
+        assert!(said[own + 2].starts_with("done.txt | 1 +"), "{said:?}");
+        // The index is main's, so a new file is not in it and only the change shows.
+        assert_eq!(said[left + 1], "a | 1 +", "{tree}: {said:?}");
+    }
+}
+
+/// An issue's work is not that of an issue whose number begins with it, and a workspace that
+/// both drivers worked in shows the lean driver's, the later one.
+#[test]
+fn park_evidence_takes_the_newer_drivers_work_and_no_other_issues() {
+    let f = F::new();
+    kept_work(&f, "lean/issue-123", "lean-123");
+    let said = evidence(&f);
+    let own = said
+        .iter()
+        .position(|l| l.starts_with("== the run's"))
+        .unwrap();
+    assert_eq!(said[own + 1], "== uncommitted work in the kept worktree");
+    assert_eq!(said[own + 2], "none", "{said:?}");
+
+    let f = F::new();
+    kept_work(&f, "lean/issue-12", "lean-12");
+    let both = "cd \"$1/home/tehas/work/acme-web-12\" && git branch feature/issue-12-old main \
+                && mkdir .worktrees/issue-12-old";
+    let ok = std::process::Command::new("bash")
+        .args(["-c", both, "both"])
+        .arg(f.dir.path())
+        .status();
+    assert!(ok.unwrap().success());
+    let said = evidence(&f);
+    assert!(said.contains(&"lean/issue-12".to_owned()), "{said:?}");
+    // The older worktree is empty here: read against main it would say that `a` is gone.
+    assert!(said.contains(&"a | 1 +".to_owned()), "{said:?}");
+}
+
+#[test]
+fn park_evidence_names_the_failing_lines_of_the_lean_drivers_record() {
+    let f = F::new();
+    f.put("home/tehas/logs/work-12-1.jsonl", "{}\n");
+    f.put(
+        "home/tehas/work/acme-web-12/.pi/lean-state/12.json",
+        r#"{"schema":1,"issue":12,"steps":[{"state":"ci","outcome":{"kind":"red","reason":"full tier\nFAILED: test/a_test.sh: one\nmore"}}]}"#,
+    );
+    assert_eq!(evidence(&f)[2], "1 FAILED: test/a_test.sh: one");
+}
+
 #[test]
 fn eras_groups_the_runs_by_the_image_in_use_and_keeps_the_images() {
     let f = F::new();
