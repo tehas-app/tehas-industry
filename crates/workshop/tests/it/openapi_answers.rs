@@ -8,13 +8,6 @@
 
 use std::sync::Arc;
 
-use bytes::Bytes;
-use http_body_util::{BodyExt, Full};
-use hyper::Request;
-use hyper::client::conn::http1;
-use hyper_util::rt::TokioIo;
-use tokio::net::TcpListener;
-use tokio::net::TcpStream;
 use tokio::sync::broadcast;
 use workshop::web::App;
 use workshop_auth::{Auth, Sites};
@@ -22,6 +15,7 @@ use workshop_sessions::Sink;
 use workshop_sync::Store;
 use workshop_sync::obeya::ObeyaAccess;
 
+use crate::doors::Doors;
 use crate::support::{FACTORY, LANDING, OBEYA, OBEYA_KEY, Quiet};
 
 /// Every `<placeholder>` segment filled with `1`. The table spells them
@@ -58,7 +52,7 @@ fn gated_routes() -> Vec<(String, String)> {
 
 struct Rig {
     _dir: testing::TestDir,
-    addr: std::net::SocketAddr,
+    doors: Doors,
 }
 
 async fn rig() -> Rig {
@@ -74,32 +68,15 @@ async fn rig() -> Rig {
         ObeyaAccess::new(OBEYA.into(), OBEYA_KEY.into()).with_factories([FACTORY.to_string()]),
     );
     app.annex_keys_with(crate::support::obeya_keys());
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(app.serve(listener));
-    Rig { _dir: dir, addr }
+    let doors = Doors::of(&app, dir.path());
+    Rig { _dir: dir, doors }
 }
 
 impl Rig {
     /// One request with `headers` on the landing host; the answer's status.
     async fn ask(&self, method: &str, path: &str, headers: &[(&str, &str)]) -> u16 {
-        let stream = TcpStream::connect(self.addr).await.unwrap();
-        let (mut tx, conn) = http1::handshake(TokioIo::new(stream)).await.unwrap();
-        tokio::spawn(conn);
-        let mut req = Request::builder()
-            .method(method)
-            .uri(path)
-            .header("host", LANDING);
-        for (k, v) in headers {
-            req = req.header(*k, *v);
-        }
-        let resp = tx
-            .send_request(req.body(Full::new(Bytes::new())).unwrap())
-            .await
-            .unwrap();
-        let status = resp.status().as_u16();
-        resp.into_body().collect().await.unwrap();
-        status
+        let ask = (method, LANDING, path);
+        self.doors.ask(ask, None, headers, "").await.status
     }
 }
 
