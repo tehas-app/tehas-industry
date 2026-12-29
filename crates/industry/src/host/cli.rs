@@ -33,6 +33,7 @@ pub const USAGE: &str = "       industry init [--preseed FILE] | --dump | --unit
        industry github setup [--existing --app-id N --app-key-file P] [--owner O] [--name N] [--factory F]
        industry github check [--factory F]
        industry settings check --repo DIR [--secrets DIR]
+       industry settings pull --checkout DIR --repo DIR --state DIR
        industry settings finish-pull --checkout DIR
        industry workshop lock
        industry read on NAME [--yes PIN] | first NAME | learn NAME [--yes PIN] | keys NAME | confirm
@@ -102,6 +103,13 @@ pub const USAGE: &str = "       industry init [--preseed FILE] | --dump | --unit
                   file's grammar takes, in --secrets DIR, or as root on a
                   host init set up, in the host's encrypted secrets. Every
                   problem is listed, and any exits 78
+  settings pull   what industry-pull.service runs: fetch the merged
+                  commit, check the settings at --repo's place in it as
+                  settings check does, and move the checkout there only
+                  when they pass. A refused commit stays out, and the last
+                  good one stays live: the refusal and every problem are
+                  kept in --state for industry status, and it exits 78. One that
+                  cannot be fetched, checked or moved exits 1
   settings finish-pull
                   what industry-pull.service runs when its git pull fails:
                   when each change in the checkout that is in the way is the
@@ -920,6 +928,199 @@ fn finish_pull(args: &[String]) -> Option<ExitCode> {
     }
 }
 
+/// `industry settings pull --checkout DIR --repo DIR --state DIR`: what
+/// `industry-pull.service` runs (tehas-app/tehas-industry#3458). It fetches
+/// the merged commit into the upstream branch's ref, judges that commit's
+/// settings in `--repo`'s place within it as `industry settings check`
+/// does, and brings the checkout to it only when they pass. A commit
+/// refused stays out, and the last one that passed stays live: the
+/// refusal, with every problem, is kept in `--state`, where `industry
+/// status` on the host reads it; the loop says to the factories only that
+/// the pull is failing. The pull ends with 78. One that cannot be fetched, judged or brought ends with 1, as
+/// `finish-pull` does.
+///
+/// A refused commit is judged again on each run, as a plugin's repository
+/// may answer later. Its problems go to the journal on the first run that
+/// refuses it; a later run that refuses the same commit says one line.
+///
+/// It never ends with 64, not even for arguments it does not take: the unit
+/// takes 64 for an industry without this command, and pulls unchecked then.
+fn pull(args: &[String]) -> Option<ExitCode> {
+    let Some((checkout, repo, state)) = pull_args(args) else {
+        say(
+            "usage: industry settings pull --checkout DIR --repo DIR --state DIR \
+             (the checkout is left as it is)",
+        );
+        return code(EX_FAILED);
+    };
+    let Ok(within) = repo.strip_prefix(&checkout) else {
+        say(&format!(
+            "{} is not in the settings checkout {}",
+            repo.display(),
+            checkout.display()
+        ));
+        // Not 64: the unit takes 64 for an industry without this command,
+        // and pulls unchecked then.
+        return code(EX_FAILED);
+    };
+    let r = System;
+    // One pull at a time, and first the end of one that was cut.
+    let work = match industry_host::pull_open(&r, &checkout) {
+        Ok(work) => work,
+        Err(e) => {
+            say(&format!("the settings checkout is not pulled: {e}"));
+            return code(EX_FAILED);
+        }
+    };
+    if let Some(to) = &work.ended {
+        say(&format!(
+            "a settings pull that was cut is at its end: the settings checkout is at {to}, checked"
+        ));
+    }
+    let say_left = || {
+        for at in work.left() {
+            say(&format!(
+                "{} is a folder that the settings do not have any more, and it could not be \
+                 deleted: delete it. It stops no pull",
+                at.display()
+            ));
+        }
+    };
+    say_left();
+    let (live, to) = match industry_host::pull_fetch(&r, &checkout) {
+        Ok(industry_host::PullComes::Commit { live, to }) => (live, to),
+        Ok(industry_host::PullComes::Nothing) => {
+            // No commit comes in, so none is refused.
+            if let Err(e) = industry_host::pull_clear(&state) {
+                say(&e);
+                return code(EX_FAILED);
+            }
+            return code(0);
+        }
+        Err(e) => {
+            say(&format!("the settings checkout is left as it is: {e}"));
+            return code(EX_FAILED);
+        }
+    };
+    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+    // The checkout as the commit will leave it is made in a folder of this
+    // run's own, locked as the check's copy is, so a pull that was killed
+    // leaves it to the next one's clearing. What is judged there is what is
+    // brought live.
+    let tree = std::env::temp_dir().join(format!("{PULL}{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tree);
+    let mut staged = None;
+    let judged = match own_folder(&tree) {
+        Ok(_held) => {
+            let commit = tree.join("commit");
+            match industry_host::pull_stage(&r, &checkout, within, &to, &commit) {
+                Ok(s) => {
+                    staged = Some(s);
+                    judge_on(
+                        &status,
+                        &host(),
+                        &commit.join(within),
+                        None,
+                        Asker::Pull {
+                            confirms: &pull_confirms(&to, within),
+                        },
+                        &mut say,
+                    )
+                }
+                Err(e) => Judged::Failed(e),
+            }
+        }
+        Err(e) => Judged::Failed(format!("{}: {e}", tree.display())),
+    };
+    let _ = std::fs::remove_dir_all(&tree);
+    if !is_root(&status) {
+        settings::clear_left(|n| check_pid(n).or_else(|| pull_pid(n)), &mut say);
+    }
+    let staged = match judged {
+        Judged::Good => staged.expect("what was judged was staged"),
+        Judged::Failed(e) => {
+            say(&format!(
+                "the settings checkout is left as it is: the settings at {to} could not be checked: {e}"
+            ));
+            return code(EX_FAILED);
+        }
+        Judged::Refused { problems, later } => {
+            let before = industry_host::pull_refused(&state).ok().flatten();
+            if before.is_some_and(|b| b.commit == to && b.live == live) {
+                say(&format!(
+                    "the settings at {to} are still refused, with {} problems, so the checkout stays at {live}",
+                    problems.len()
+                ));
+            } else {
+                say(&format!(
+                    "the settings at {to} are refused, so the checkout stays at {live}:"
+                ));
+                problems
+                    .iter()
+                    .flat_map(|p| p.lines())
+                    .for_each(|line| say(&format!("  {line}")));
+                later.iter().for_each(|l| say(l));
+            }
+            let at = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
+            let refusal = wire::PullRefused {
+                commit: to,
+                live,
+                at,
+                problems,
+            };
+            if let Err(e) = industry_host::pull_refuse(&state, &refusal) {
+                say(&format!("the refusal is not kept for the loop: {e}"));
+            }
+            return code(EX_CONFIG);
+        }
+    };
+    if let Err(e) = industry_host::pull_clear(&state) {
+        say(&e);
+        return code(EX_FAILED);
+    }
+    let brought = industry_host::pull_bring(&r, &checkout, &work, &staged);
+    say_left();
+    match brought {
+        Ok(files) if files.is_empty() => {
+            say(&format!("the settings checkout is at {to}, checked"));
+            code(0)
+        }
+        Ok(files) => {
+            say(&format!(
+                "the settings checkout is at {to}, checked, and brought forward: what {} held is what was merged",
+                files.join(", ")
+            ));
+            code(0)
+        }
+        Err(e) => {
+            say(&e);
+            code(EX_FAILED)
+        }
+    }
+}
+
+/// The checkout, the settings' folder and the state folder of
+/// `industry settings pull`'s arguments, each given once, or None.
+fn pull_args(args: &[String]) -> Option<(PathBuf, PathBuf, PathBuf)> {
+    let (mut checkout, mut repo, mut state) = (None, None, None);
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        let slot = match a.as_str() {
+            "--checkout" => &mut checkout,
+            "--repo" => &mut repo,
+            "--state" => &mut state,
+            _ => return None,
+        };
+        if slot.is_some() {
+            return None;
+        }
+        *slot = Some(PathBuf::from(it.next()?));
+    }
+    Some((checkout?, repo?, state?))
+}
+
 /// `industry settings check --repo <dir> [--secrets <dir>]`: the settings
 /// after `industry upgrade`'s rewrite, judged on a copy. A 1.0.x release
 /// upgrading to this one asks it and runs no rewrite, and then this release
@@ -968,12 +1169,80 @@ pub fn check_settings_on(
     given: &Path,
     secrets: Option<&Path>,
 ) -> Option<ExitCode> {
+    let checked = judged_code(judge_on(status, l, given, secrets, Asker::Check, &mut say));
+    // Last: an upgrade reads the first line of a check as why it refused.
+    if !is_root(status) {
+        settings::clear_left(check_pid, &mut say);
+    }
+    checked
+}
+
+/// What the settings check made of a tree.
+enum Judged {
+    Good,
+    /// Every problem, in the check's words, and what is said after them
+    /// (the rewrite's changes, the notes, the doubts): 78. They come in
+    /// that order, as `industry upgrade` reads the first line alone of what
+    /// a check writes on stderr.
+    Refused {
+        problems: Vec<String>,
+        later: Vec<String>,
+    },
+    /// The check could not run: 1.
+    Failed(String),
+}
+
+/// Who asks for the judgement, which sets what the check reads and what a
+/// plugin's line tells a person to run.
+#[derive(Clone, Copy)]
+enum Asker<'a> {
+    /// `industry settings check`. It reads the kept vouched sets of the
+    /// annexes' pinned releases, and a plugin's line names the folder of
+    /// the settings given in the command that confirms its version.
+    Check,
+    /// The settings pull, which runs as the industry user. The kept vouched
+    /// sets are root's alone ([`service_containers::annex_releases`]): a
+    /// release's set is written by `annex apply`, which holds the same guard
+    /// against the set it vouches for, so a set the pull does not read is
+    /// one it leaves to that guard, as the check leaves a release not
+    /// applied yet. The commit it judges is in no folder on the host, and
+    /// the live checkout is still at the last good one, so a plugin's line
+    /// says `confirms` ([`pull_confirms`]).
+    Pull { confirms: &'a str },
+}
+
+/// Say what `judged` holds that is not said yet, and end with its status.
+fn judged_code(judged: Judged) -> Option<ExitCode> {
+    match judged {
+        Judged::Good => code(0),
+        Judged::Refused { problems, later } => {
+            problems.iter().flat_map(|p| p.lines()).for_each(say);
+            later.iter().for_each(|l| say(l));
+            code(EX_CONFIG)
+        }
+        Judged::Failed(e) => {
+            say(&e);
+            code(EX_FAILED)
+        }
+    }
+}
+
+/// [`check_settings_on`]'s judgement, with what is said of a tree that
+/// passes (the rewrite's changes, the notes, the good word) given to
+/// `say`, for `asker`. A run as another user than root leaves
+/// the copy of a killed run to [`settings::clear_left`], which the caller
+/// runs once it has said the judgement, so the clearing's lines come last.
+fn judge_on(
+    status: &str,
+    l: &Layout,
+    given: &Path,
+    secrets: Option<&Path>,
+    asker: Asker<'_>,
+    say: &mut dyn FnMut(&str),
+) -> Judged {
     let scratch = match check_scratch(status, l) {
         Ok(scratch) => scratch,
-        Err(e) => {
-            say(&e);
-            return code(EX_FAILED);
-        }
+        Err(e) => return Judged::Failed(e),
     };
     // Root's copy has a lock of its own, taken before the copy is made and
     // held while the check runs: a load as root leaves the copy while it is
@@ -981,31 +1250,22 @@ pub fn check_settings_on(
     if is_root(status) {
         let _held = match check_lock(&scratch) {
             Ok(held) => held,
-            Err(e) => {
-                say(&e);
-                return code(EX_FAILED);
-            }
+            Err(e) => return Judged::Failed(e),
         };
         let _ = std::fs::remove_dir_all(&scratch);
-        let checked = check_rewritten(given, &scratch, secrets);
+        let judged = judge_rewritten(given, &scratch, secrets, asker, say);
         let _ = std::fs::remove_dir_all(&scratch);
-        return checked;
+        return judged;
     }
     let _ = std::fs::remove_dir_all(&scratch);
     let _held = match own_folder(&scratch) {
         Ok(held) => held,
-        Err(e) => {
-            say(&format!("{}: {e}", scratch.display()));
-            return code(EX_FAILED);
-        }
+        Err(e) => return Judged::Failed(format!("{}: {e}", scratch.display())),
     };
-    let checked = check_rewritten(given, &scratch.join("settings"), secrets);
+    let judged = judge_rewritten(given, &scratch.join("settings"), secrets, asker, say);
     let _ = std::fs::remove_dir_all(&scratch);
-    // Last: an upgrade reads the first line of a check as why it refused.
-    settings::clear_left(check_pid, &mut say);
-    checked
+    judged
 }
-
 /// Make the temporary folder `at`, this user's alone and never one found
 /// there, with its lock ([`settings::hold_folder`]) to keep while it is used.
 fn own_folder(at: &Path) -> std::io::Result<Option<std::fs::File>> {
@@ -1022,6 +1282,35 @@ fn check_pid(name: &str) -> Option<u32> {
     let pid: u32 = name.strip_prefix(CHECK)?.parse().ok()?;
     // Written again, so that `+7` and `007` are no numbers of ours.
     (name == format!("{CHECK}{pid}")).then_some(pid)
+}
+
+/// What a plugin's line of the settings pull tells a person to run, so that
+/// this host's record follows what its repository says now: the check of
+/// the commit `to` that came in, with `within` the settings' place in the
+/// repository. The live checkout is still at the last good commit, so a
+/// check of it judges none of the commit's entries. The next pull checks
+/// that commit again by itself.
+fn pull_confirms(to: &str, within: &Path) -> String {
+    let dir = match within.as_os_str().is_empty() {
+        true => "DIR a clone of the settings repository".to_owned(),
+        false => format!(
+            "DIR the folder {} in a clone of the settings repository",
+            within.display()
+        ),
+    };
+    format!(
+        "`sudo industry settings check --repo DIR`, with {dir} at the commit {to} \
+         (the next settings pull checks that commit again by itself)"
+    )
+}
+
+/// What the name of each folder of the settings pull's commit begins with.
+const PULL: &str = "industry-settings-pull-";
+
+/// The process id in `name`, if it is the name of a pull's folder.
+fn pull_pid(name: &str) -> Option<u32> {
+    let pid: u32 = name.strip_prefix(PULL)?.parse().ok()?;
+    (name == format!("{PULL}{pid}")).then_some(pid)
 }
 
 /// What the name of each folder of bootstrap's downloads begins with.
@@ -1172,7 +1461,19 @@ fn settings_judged(l: &Layout, given: &Path) -> PathBuf {
 }
 
 /// Judge the settings in `given` on a copy under `dir`, rewritten.
+#[cfg(test)]
 fn check_rewritten(given: &Path, dir: &Path, secrets: Option<&Path>) -> Option<ExitCode> {
+    judged_code(judge_rewritten(given, dir, secrets, Asker::Check, &mut say))
+}
+
+/// [`check_rewritten`]'s judgement, as [`judge_on`] gives it.
+fn judge_rewritten(
+    given: &Path,
+    dir: &Path,
+    secrets: Option<&Path>,
+    asker: Asker<'_>,
+    say: &mut dyn FnMut(&str),
+) -> Judged {
     // Said after what is refused: `industry upgrade` reads the first line
     // alone of what this check writes on stderr.
     let mut later: Vec<String> = match settings::copy(given, dir, true) {
@@ -1182,8 +1483,10 @@ fn check_rewritten(given: &Path, dir: &Path, secrets: Option<&Path>) -> Option<E
             .map(|c| format!("industry upgrade rewrites {c}"))
             .collect(),
         Err(e) => {
-            say(&e);
-            return code(78);
+            return Judged::Refused {
+                problems: vec![e],
+                later: Vec::new(),
+            };
         }
     };
     // The copy is root's own when root runs the check, and is loaded as
@@ -1198,12 +1501,21 @@ fn check_rewritten(given: &Path, dir: &Path, secrets: Option<&Path>) -> Option<E
             refused.extend(service_containers::annex_refused(s));
             refused.extend(annexes_unreached(s));
             let mut notes = Vec::new();
-            refused.extend(provision::plugin_versions_refused(
-                &provision::create::System,
-                s,
-                &settings_judged(&host(), given),
-                &mut |l| notes.push(l.to_owned()),
-            ));
+            let mut note = |l: &str| notes.push(l.to_owned());
+            refused.extend(match asker {
+                Asker::Check => provision::plugin_versions_refused(
+                    &provision::create::System,
+                    s,
+                    &settings_judged(&host(), given),
+                    &mut note,
+                ),
+                Asker::Pull { confirms } => provision::plugin_versions_refused_as(
+                    &provision::create::System,
+                    s,
+                    confirms,
+                    &mut note,
+                ),
+            });
             // The plugin list against the kept vouched sets: an entry
             // naming a plugin an annex embeds has no entry of its own
             // (#2527 A3, the trust guard). It judges the copy, as every
@@ -1212,19 +1524,26 @@ fn check_rewritten(given: &Path, dir: &Path, secrets: Option<&Path>) -> Option<E
             // not applied yet on this host names nothing here: `annex
             // apply` holds the guard against the set it vouches for,
             // before that set is written.
-            refused.extend(industry_host::plugin_list_refused(&host(), s, dir));
+            if matches!(asker, Asker::Check) {
+                refused.extend(industry_host::plugin_list_refused(&host(), s, dir));
+            }
             let mut doubt = |l: &str| later.push(l.to_owned());
             refused.extend(match secrets {
                 Some(secrets) => secrets_refused_in(s, dir, secrets, &mut doubt),
                 None => host_secrets_refused(s, dir, &mut doubt),
             });
-            refused.iter().chain(&later).for_each(|l| say(l));
+            if refused.is_empty() {
+                later.iter().for_each(|l| say(l));
+            }
             // On stdout, which `industry upgrade` says of a check that passed.
             for n in &notes {
                 println!("industry: {n}");
             }
             if !refused.is_empty() {
-                return code(78);
+                return Judged::Refused {
+                    problems: refused,
+                    later,
+                };
             }
             // What a factory is given for the gateway's adapter listener
             // (#1773), said once its name is set; the load has checked it.
@@ -1234,13 +1553,12 @@ fn check_rewritten(given: &Path, dir: &Path, secrets: Option<&Path>) -> Option<E
                 ));
             }
             say("the settings are good");
-            code(0)
+            Judged::Good
         }
-        Err(problems) => {
-            problems.to_string().lines().for_each(say);
-            later.iter().for_each(|l| say(l));
-            code(78)
-        }
+        Err(problems) => Judged::Refused {
+            problems: problems.0,
+            later,
+        },
     }
 }
 
@@ -1650,6 +1968,7 @@ pub fn main(args: &[String]) -> Option<ExitCode> {
         "settings" if rest.first().map(String::as_str) == Some("finish-pull") => {
             finish_pull(&rest[1..])
         }
+        "settings" if rest.first().map(String::as_str) == Some("pull") => pull(&rest[1..]),
         "factory" => return factory(rest),
         "workshop" => return workshop(rest),
         "read" if rest == ["leave"] => Some(read_leave()),

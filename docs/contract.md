@@ -729,8 +729,12 @@ whatever uses it.
   The last is `annex`, port 811
   of the workshop's container, for the annexes and the senders. The routes
   they ask are public, the port is not.
-- `industry settings finish-pull`, which only `industry-pull.service` runs,
-  when its `git pull` fails. The release writes that unit too.
+- `industry settings pull` and `industry settings finish-pull`, which only
+  `industry-pull.service` runs: the pull, which checks a merged commit
+  before it moves the checkout there (#3458), and the end of a `git pull`
+  that failed. The release writes that unit too. The pull's file
+  `refused.json` in its state folder, and the liveness part `settings
+  pull` the loop raises from it, are internal as well.
 - `industry workshop lock`, which only `industry upgrade` runs, of the release
   it puts in place: the file its `workshop create` locks. That `create` is told
   to wait for its turn by `INDUSTRY_WORKSHOP_CREATE_WAITS=1`.

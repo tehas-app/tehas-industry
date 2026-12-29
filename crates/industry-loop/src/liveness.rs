@@ -315,23 +315,60 @@ pub fn parts(state: &State, verdicts: &[Verdict]) -> Vec<Part> {
         .collect()
 }
 
+/// The part the settings pull shows as (tehas-app/tehas-industry#3458):
+/// failing while the pull keeps a refused commit out of the checkout.
+pub const PULL: &str = "settings pull";
+
+/// Why the part fails, wherever the loop says it: its log, the chat of each
+/// factory, the workshop's status and `industry status --json`. A refusal's
+/// problems can name any factory and quote its settings, so they are said on
+/// the host alone, by `industry status` and the pull's journal.
+pub const PULL_WHY: &str = "a merged change is held back; `industry status` on the host says why";
+
+/// The settings pull's alert on a factory's page, as [`PULL_WHY`] says no
+/// more than that.
+pub const PULL_ALERT: &str =
+    "Industry's liveness check: settings pull is failing. `industry status` on the host says why.";
+
+/// The settings pull's verdict this turn. `refused` says whether the pull
+/// keeps a refusal, one that does not read among them, and nothing of what
+/// is in it. With none, the part works, and is checked only while `state`
+/// holds it failing, so it is said to work again once and a host whose pull
+/// refuses nothing shows no such part.
+pub fn pull_verdict(state: &State, refused: bool) -> Option<Verdict> {
+    (refused || state.failing.contains_key(PULL)).then(|| Verdict {
+        part: PULL.to_owned(),
+        factory: None,
+        failing: refused.then(|| PULL_WHY.to_owned()),
+    })
+}
+
 /// The failing parts as alerts on the pages of the factories they affect,
 /// by factory: a part of one factory on that factory's page, and one of no
 /// single factory, such as the workshop's service, on the page of each of
-/// `factories`, the factories of `[workshop]`. `page` is where a factory's
+/// `workshop`, the factories of `[workshop]`. The settings pull ([`PULL`])
+/// holds back every factory's settings, so it goes on the page of each of
+/// `all`, the factories of the settings, as [`PULL_ALERT`] alone. `page` is where a factory's
 /// alert points; a factory without one is left out. They reach each factory
 /// as host messages (`alerts::write_all`), so a failure shows there while
 /// the workshop, which shows it in the chat, is down.
 pub fn factory_alerts(
     state: &State,
-    factories: &[String],
+    workshop: &[String],
+    all: &[String],
     page: impl Fn(&str) -> Option<String>,
 ) -> BTreeMap<String, Vec<alerts::Alert>> {
     let mut out: BTreeMap<String, Vec<alerts::Alert>> = BTreeMap::new();
     for (part, f) in &state.failing {
         let on: Vec<&String> = match &f.factory {
             Some(name) => vec![name],
-            None => factories.iter().collect(),
+            None if part == PULL => all.iter().collect(),
+            None => workshop.iter().collect(),
+        };
+        let text = if part == PULL {
+            PULL_ALERT.to_owned()
+        } else {
+            format!("Industry's liveness check: {part} is failing: {}.", f.why)
         };
         for name in on {
             let Some(link) = page(name) else {
@@ -340,7 +377,7 @@ pub fn factory_alerts(
             out.entry(name.clone()).or_default().push(alerts::Alert {
                 kind: alerts::Kind::Liveness,
                 since: f.since,
-                text: format!("Industry's liveness check: {part} is failing: {}.", f.why),
+                text: text.clone(),
                 link,
             });
         }
