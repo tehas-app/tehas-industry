@@ -4,6 +4,75 @@ Industry's changes, one section per release, newest first. Industry 1.x kept no 
 
 ## Unreleased
 
+## v2.4.0-alpha.2 (2026-12-29)
+
+The second alpha of industry 2.4, for those who build it with us. Do not run it on a host you need: 2.3 is the version for that. No real run was made with it: no new installation, no upgrade of a host or a factory, no way back.
+
+**Take a host of v2.4.0-alpha.1 to it.** That one has two faults that are cured here. It shows the run's branch and its uncommitted work in `park-evidence`, which v2.3.3 ended as a security fix. And the tehas v2.4.0-alpha.1 that it puts on factories opens a cycle's pull request into the default branch, also where `TEHAS_BRANCH` names another one.
+
+These versions belong together: industry v2.4.0-alpha.2, tehas v2.4.0-alpha.2, the GitHub plugin that comes with tehas, and the Interface v2.4.0-alpha.1, which comes with industry.
+
+**Not met yet:** industry reads its factories by MCP, as in 2.3. The commands under `sudo industry read` are in the program, but tehas v2.4.0-alpha.2 does not offer that interface yet.
+
+### Changes
+
+- Industry carries the kit, the adapter host and the front of tehas v2.4.0-alpha.2. The Interface's program and its pages are those of v2.4.0-alpha.1, as before.
+- A ticket's page says that the factory could not read all of its running cycles, where the ticket's own run is missing from the list. It looked as if none ran (tehas-app/tehas-industry#3552).
+- An upgrade, a stop, a drain, an adopt and a create that restarts the systemd manager of the factory's user look on the machine too whether a cycle runs, as root and of every user, and do not go by the factory alone. While the machine shows one, `industry factory drain` and the drain of an upgrade go on waiting, for half an hour at most as before. The others stop, name the issue and say what to do. No answer stops them too, with the reason. A machine that is off is not asked.
+- An upgrade looks once more after its archive, before it moves the factory.
+- So do `industry factory stop`, `drain`, `destroy` and that `create` where a factory says that it never came up: one at work that lost its health file says the same, and so does one that works as another user than `[backend] user` names. A machine whose create was cut half way is stopped and destroyed as before.
+- Where the machine has no user of the name in `[backend] user`, `industry factory stop`, `drain` and `destroy` refuse as before, and now say why and what to do: put the name right, or, where a create was cut before it made the user and the machine is to go, stop it by hand and then destroy it.
+- Where a factory is not drained and names no cycle, `industry factory drain`, `stop` and `create` say that it cannot say yet which cycles run, and why that may be: a poll that holds the lock, a cycle that ended without its record, or a folder of its cycles or a state store that cannot be read. `tehas drain` on the factory names the next step. They said before that a poll runs. How long they wait is as before.
+- The line that stops a machine by hand names the project of `[backend] project`.
+- A planning turn is not waited for, by a drain or by anything else here: a stop or an upgrade can end one that is under way, as before.
+- What the machine shows are the units `tehas-cycle@` alone. A cycle that a person typed in a shell has none: only `tehas drain` on the factory sees it.
+- `industry-millwright factory park-evidence <issue>` does not show the run's branch or its uncommitted work any more. It says so in their place, and the millwright's skill no longer reads them on the factory's host. To see them, take the branch out of the kept workspace as the factory's manual says, under Troubleshooting, "Taking work out of a kept workspace".
+- Industry reads the files that an issue names in its `pi-spec v1` block, `scope.paths`, beside those in a `[paths: ...]` list. Two issues of a factory of tehas 2.4 that change the same file are held apart again, and `industry-millwright overlap` names them. A pattern there, such as `src/**`, stands for its folder; one at the root, such as `*.md`, is in no folder and holds nothing.
+- The millwright's skill for writing issues shows the `pi-spec v1` block, without which a factory of tehas 2.4 starts nothing.
+- The hourly millwright leaves a stopped issue without a `pi-spec v1` block to a person, with the reason, where the factory needs one. It said that it approved the start, and the factory started nothing.
+- Industry asks a factory of tehas 2.4 for no refresh of a pull request whose issue has no `pi-spec v1` block. The factory took each ask and dropped it, and industry held back every issue that names a file in common for as long as the conflict was there. `industry status` says why it is not asked, and a person resolves the conflict.
+- A factory of tehas 2.4 that could not read all of its running cycles is no longer taken for an idle one. Until it reads them all, industry counts the last number it knows, or those listed when they are more, lets the factory run no more than that, and gives that room to no other factory. No cycle is told as ended by such a list. The same holds for a status that is stale, from any factory: it took cycles out of the count before.
+- The draft that `tehas finish` opens from `finish/issue-<n>` counts as the factory's own pull request: against its `wip`, for its state label, and among the stuck and the stale. An issue number that begins with a zero is not read from a branch.
+- Under a limit that a person set at a factory, the pool keeps room for what the limit leaves beside all of its running cycles, also where the factory lists only some of them. It kept too much, and another factory got less.
+- `industry-mcp status` and `industry-mcp status-sweep` call the factory stale where they read its health page in place of its MCP server and the page could not read the running cycles, as the server does.
+
+### Adopter action
+
+**This is an alpha that nobody has run as a whole. Use a host that you can lose, with factories that you can lose. The steps were checked by reading the code, and none was run.** Industry goes first, then its factories, one after the other.
+
+**From v2.4.0-alpha.1**
+
+1. **Industry:** `sudo industry upgrade --version v2.4.0-alpha.2`; without a version the command passes over an alpha. People are refused for a while, until the workshop runs again. When it is cut, run the same command again. It worked when `industry version` prints `v2.4.0-alpha.2`, `sudo industry doctor` ends with 0, and the workshop's page opens in a browser. Where a person works with the millwright's skill and `industry-millwright` on another computer, take both from this release there too.
+
+2. **Each factory:** `sudo industry factory upgrade <project> --tag v2.4.0-alpha.2`. It waits up to 30 minutes for the cycles that run, moves the factory and lets it go on. When it ends with an error, it says whether the factory stays drained: put right what it names and run the same command again. It worked when `sudo industry status --state /var/lib/industry/state/loop` has a line `tehas v2.4.0-alpha.2` below the factory's name. Then make the same change of `tag` in the settings repository. Where `TEHAS_MCP_CHECKOUT` is set in the factory's `instance.env`, read first what [the changelog of tehas](https://github.com/tehas-app/tehas-factory/blob/v2.4.0-alpha.2/CHANGELOG.md) says of it under "Adopter action": some folders are refused now.
+
+3. **Only where `TEHAS_BRANCH` names another branch than the default one:** look at each open pull request that a cycle of v2.4.0-alpha.1 opened. It still goes into the default branch. Change its base on its page and read the whole difference anew before you merge it. It worked when the page names the branch of `TEHAS_BRANCH` as the base.
+
+4. **Issues that you left without a `pi-spec v1` block:** a factory of 2.4 starts none of them, and industry says so now where it asked in vain before. `sudo industry status --state /var/lib/industry/state/loop` shows `declined` with the reason for a pull request that is not refreshed for want of the block: resolve its conflict by hand.
+
+No way back to v2.4.0-alpha.1 is described, for it has the two faults above. The way back to 2.3 is the one below.
+
+**From v2.3.3**
+
+The steps are the thirteen under v2.4.0-alpha.1 below, with "Only if you have it" and the way back. They are for a host on industry v2.3.3 whose factories run tehas v2.3.2; a host on industry v2.3.2 goes to v2.3.3 first. These names are other ones now:
+
+- **Step 1:** `industry version` prints `v2.3.3`.
+- **"The factory's steps"** are those under "Unreleased", "Adopter action", in [the changelog of tehas v2.4.0-alpha.2](https://github.com/tehas-app/tehas-factory/blob/v2.4.0-alpha.2/CHANGELOG.md). Their numbers are the same.
+- **Step 5:** `sudo industry upgrade --version v2.4.0-alpha.2`. It worked when `industry version` prints `v2.4.0-alpha.2`, and the rest as it stands there.
+- **Step 6:** `sudo industry factory upgrade <project> --tag v2.4.0-alpha.2`. It worked when the line says `tehas v2.4.0-alpha.2`.
+- **Steps 10 to 12** stand as they are: the factories go back to tehas v2.3.2.
+- **Step 13:** `sudo industry upgrade --version v2.3.3 --force`. It worked when `industry version` prints `v2.3.3` and `sudo industry doctor` ends with 0. v2.3.3 posts none of the copies either.
+
+**From either**
+
+- A factory near its `wip` can start fewer cycles than before, since the drafts of `tehas finish` count against it now. Merge or close such drafts, or raise `wip` in the settings. It worked when `sudo industry status --state /var/lib/industry/state/loop` shows the factory starting cycles again.
+
+### Known issues
+
+- The millwright can still take unrelated stops of 2.4 cycles for the same one. Read the park comment before you act on its word.
+- Where `TEHAS_BRANCH` names another branch than the default one, the factory does not refresh a pull request that conflicts, and its merge does not close the issue. Do both by hand (tehas-app/tehas-factory#6100).
+- The workshop's queue can show a free slot, and what starts next, for a factory that could not read all of its running cycles. The factory's limit does not go by that (tehas-app/tehas-industry#3558).
+
 ## v2.4.0-alpha.1 (2026-12-29)
 
 The first alpha of industry 2.4, for those who build it with us. Do not run it on a host you need: 2.3 is the version for that. No real run was made with it: no new installation, no upgrade of a host or a factory, no way back.
