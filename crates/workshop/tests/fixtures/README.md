@@ -1,14 +1,16 @@
 # The workshop's route snapshots
 
-`route-snapshots.json` holds what every route of the workshop server
-answers today: one record per case, `{name, status, headers, body}`,
-written by the dump of `crates/workshop/tests/it/route_snapshots.rs`
+`route-snapshots.json` holds what the workshop answers a program at its
+doors: one record per case, `{name, status, headers, body}`, written by the
+dump of `crates/workshop/tests/it/route_snapshots.rs`
 (`SNAP_DUMP=1 cargo test -p workshop --test it route_snapshots --
---ignored --nocapture`, keeping the `{`-lines as a JSON array). It is the
-oracle for the move of that server to another HTTP framework
-(tehas-industry#2090): a route that changes its status, its
-meaning-carrying headers or its body fails the test until the change is
-meant and the fixture is written again.
+--ignored --nocapture`, keeping the `{`-lines as a JSON array). It has every
+public route of the port for the annexes and the senders and of
+`/v1/public`, and a person's data and presses on the program's socket. A
+route that changes its status, a header or its body fails the test until the
+change is meant and the fixture is written again, and so does a public route
+that comes or goes with no case. The pages, the files and the sign-in are
+recorded in the Interface's repository.
 
 The relay (`industry-workshop relay`, the key-holder in front of the
 model gateway) passes a gateway's answer on as it came; its GET and POST

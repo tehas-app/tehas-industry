@@ -78,19 +78,6 @@ pub fn page_file(name: &str) -> String {
     std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
 }
 
-/// The code in the frame page's script.
-pub fn code_in(page: &str) -> String {
-    let at = page.find("{code:\"").expect("a code in the page") + "{code:\"".len();
-    page[at..at + 64].to_owned()
-}
-
-pub fn frame_path(origin: &str, challenge: &str) -> String {
-    format!(
-        "/auth/frame?origin={}&challenge={challenge}",
-        workshop_auth::form(origin)
-    )
-}
-
 /// The made-up GitHub app's key, the one fixture the served programs'
 /// app-key secret reads.
 pub fn app_key_pem() -> String {
