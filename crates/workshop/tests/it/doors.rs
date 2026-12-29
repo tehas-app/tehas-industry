@@ -128,8 +128,19 @@ impl Doors {
             .await
     }
 
+    /// A new connection to the port for the annexes and the senders, for a
+    /// request that a test writes by hand.
+    pub(crate) async fn port_line(&self) -> TcpStream {
+        TcpStream::connect(self.port).await.unwrap()
+    }
+
+    /// The same to the program's socket.
+    pub(crate) async fn socket_line(&self) -> UnixStream {
+        UnixStream::connect(&self.socket).await.unwrap()
+    }
+
     async fn of_person(&self, call: (&str, &str), handle: &str, body: String) -> Answer {
-        let stream = UnixStream::connect(&self.socket).await.unwrap();
+        let stream = self.socket_line().await;
         let ask = (call.0, "ui.sock", call.1);
         let body = Full::new(Bytes::from(body));
         whole(send(stream, ask, &[(PERSON, handle)], body).await).await
@@ -151,7 +162,7 @@ impl Doors {
     /// The answer to `ask` as a call that the program passes on, whatever its
     /// address: for what the socket itself refuses there.
     pub(crate) async fn passed_on(&self, (method, host, path): Ask<'_>) -> Answer {
-        let stream = UnixStream::connect(&self.socket).await.unwrap();
+        let stream = self.socket_line().await;
         let path = format!("/v1/public{path}");
         let none = Full::new(Bytes::new());
         whole(send(stream, (method, host, &path), &[], none).await).await
@@ -165,7 +176,7 @@ impl Doors {
         headers: &[(&str, &str)],
         body: &str,
     ) -> Answer {
-        let stream = TcpStream::connect(self.port).await.unwrap();
+        let stream = self.port_line().await;
         let body = Full::new(Bytes::from(body.to_owned()));
         whole(send(stream, ask, headers, body).await).await
     }
@@ -201,11 +212,11 @@ impl Doors {
         let ask = (method, host, path.as_str());
         match door {
             Door::Port => {
-                let stream = TcpStream::connect(self.port).await.unwrap();
+                let stream = self.port_line().await;
                 send(stream, ask, &with, body).await
             }
             Door::Person | Door::Public => {
-                let stream = UnixStream::connect(&self.socket).await.unwrap();
+                let stream = self.socket_line().await;
                 send(stream, ask, &with, body).await
             }
         }
@@ -213,7 +224,7 @@ impl Doors {
 }
 
 /// The person's handle, and the id of a window, on the program's socket.
-const PERSON: &str = "x-industry-person";
+pub(crate) const PERSON: &str = "x-industry-person";
 const VIEWER: &str = "x-industry-viewer";
 
 /// Who answers an address of the old web server.

@@ -3,12 +3,31 @@
 //! nothing.
 
 use super::*;
+use hyper::Request;
+use hyper_util::rt::TokioIo;
 use settings::view::annex::LOGIN_HEADER;
+use workshop_auth::form;
 
 const CHAT: &str = "chat.example.org";
 const ACCOUNT_HEADER: &str = "x-industry-account";
 
 impl Rig {
+    /// The whole answer of the old web server on the landing site.
+    async fn said(
+        &self,
+        method: &str,
+        path: &str,
+        headers: &[(&str, &str)],
+        body: Option<Value>,
+    ) -> (u16, Value) {
+        let got = self.old(method, path, headers, body).await;
+        let status = got.status().as_u16();
+        let bytes = got.into_body().collect().await.unwrap().to_bytes();
+        let text = String::from_utf8_lossy(&bytes).into_owned();
+        let body = serde_json::from_str(&text).unwrap_or(Value::String(text));
+        (status, body)
+    }
+
     /// A `POST` of jules's browser to `host`, from a window of that site,
     /// naming `name` when given.
     async fn press_naming(
@@ -272,19 +291,19 @@ async fn an_annexs_call_is_not_compared() {
             form(OBEYA),
             challenge(VERIFIER)
         );
-        let (_, page) = r.send("GET", &frame, &[("cookie", &r.cookie)], None).await;
+        let (_, page) = r.said("GET", &frame, &[("cookie", &r.cookie)], None).await;
         let page = page.as_str().unwrap().to_owned();
         let at = page.find("{code:\"").expect("a code in the page") + "{code:\"".len();
         let taken = json!({"code": &page[at..at + 64], "verifier": VERIFIER});
         let (status, body) = r
-            .send("POST", "/annex/obeya/take", &riding, Some(taken))
+            .said("POST", "/annex/obeya/take", &riding, Some(taken))
             .await;
         assert_eq!(status, 200, "{body}");
 
         riding.push(("x-industry-session", &session));
         let path = format!("/annex/obeya/f/{FACTORY}/ticket/432/act");
         let hold = json!({"kind": "hold", "reason": "Wait for the key."});
-        let (status, body) = r.send("POST", &path, &riding, Some(hold)).await;
+        let (status, body) = r.said("POST", &path, &riding, Some(hold)).await;
         assert_eq!(status, 200, "{body}");
         assert_eq!(r.store.presses(FACTORY, 432).unwrap()[0].login, "jules");
         said.push(body["chat"][0]["text"].clone());
@@ -377,7 +396,7 @@ async fn the_named_person_is_no_sign_in() {
         (vec![("origin", origin.as_str()), named], 401),
         (vec![("cookie", r.cookie.as_str()), named], 403),
     ] {
-        let (status, body) = r.send("POST", &path, &headers, Some(log.clone())).await;
+        let (status, body) = r.said("POST", &path, &headers, Some(log.clone())).await;
         assert_eq!(status, want, "{body}");
     }
     r.tracker.person.hide(true);

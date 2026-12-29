@@ -48,7 +48,7 @@ async fn a_cut_press_that_is_not_known_to_be_theirs_is_not_finished() {
         cut.undone.mark.push(theirs.clone());
         r.lay_cut(row, &cut, now() - 60);
         let who = r.signs_in("jules", number).await;
-        whole(&r.act(&who.cookie, 432, hold("Wait.")).await);
+        whole(&r.act(&who.handle, 432, hold("Wait.")).await);
         let holds = r.holds("Wait.");
         assert_eq!(holds.len(), 1, "{what}: {holds:?}");
         assert!(
@@ -81,7 +81,7 @@ async fn a_row_of_the_login_alone_is_found_by_whoever_has_it() {
             // Another key or draft is not found by it.
             let other = json!({"text": WORDS, "answers_ask": true, "key": "another"});
             let (status, body) = match road {
-                Road::Page => r.act(&who.cookie, 432, boxed(WORDS, "another")).await,
+                Road::Page => r.act(&who.handle, 432, boxed(WORDS, "another")).await,
                 Road::Comment => {
                     r.obeya(&who.session, "POST", "ticket/432/comment", Some(other))
                         .await
@@ -111,7 +111,7 @@ async fn a_cut_press_of_the_login_alone_is_finished_by_the_same_words_alone() {
         cut.undone.mark.push(theirs.clone());
         r.lay_cut("jules", &cut, now() - 60);
         let who = r.signs_in("jules", LATER).await;
-        let answer = r.act(&who.cookie, 432, press.clone()).await;
+        let answer = r.act(&who.handle, 432, press.clone()).await;
         whole(&answer);
         let writes = r.tracker.writes();
         assert_eq!(writes.len(), 1, "{writes:?}");
@@ -129,14 +129,14 @@ async fn a_note_of_another_number_is_not_theirs_by_its_id() {
         let r = ready().await;
         let first = r.signs_in("jules", "id-jules").await;
         r.lose(Loss::Posted);
-        assert_eq!(r.act(&first.cookie, 432, hold("Wait.")).await.0, 502);
+        assert_eq!(r.act(&first.handle, 432, hold("Wait.")).await.0, 502);
         let mut cut = r.store.cut(FACTORY, 432, JULES).unwrap().unwrap();
         let ids = r.tracker.comment_ids(432);
         cut.posted = id_kept.then(|| ids.last().unwrap().to_string());
         r.store.clear_cut(FACTORY, 432, JULES).unwrap();
         r.lay_cut("jules", &cut, cut.at);
         let next = r.signs_in("jules", LATER).await;
-        whole(&r.act(&next.cookie, 432, hold("Wait.")).await);
+        whole(&r.act(&next.handle, 432, hold("Wait.")).await);
         let holds = r.holds("Wait.");
         assert_eq!(holds.len(), 2, "id kept {id_kept}: {holds:?}");
         assert_eq!(r.rows(), [""; 0]);
@@ -159,18 +159,18 @@ async fn an_equal_note_of_another_account_is_told_apart_by_both_numbers() {
         let r = ready().await;
         let who = r.signs_in("jules", number).await;
         r.lose(Loss::Unread);
-        assert_eq!(r.act(&who.cookie, 432, hold("Wait.")).await.0, 502);
+        assert_eq!(r.act(&who.handle, 432, hold("Wait.")).await.0, 502);
         assert_eq!(r.holds("Wait.").len(), 0, "{what}");
         let cut = r.rows();
         assert_eq!(cut.len(), 1, "{what}: {cut:?}");
         // The other account's own equal press, whole or not, has its note.
         let other = r.signs_in("jules", "id-jules").await;
         r.lose(Loss::Posted);
-        assert_eq!(r.act(&other.cookie, 432, hold("Wait.")).await.0, 502);
+        assert_eq!(r.act(&other.handle, 432, hold("Wait.")).await.0, 502);
         assert_eq!(r.holds("Wait.").len(), 1, "{what}");
         let state = &r.tracker.shaped.state;
         state.no_numbers.store(!numbered, Ordering::SeqCst);
-        let answer = r.act(&who.cookie, 432, hold("Wait.")).await;
+        let answer = r.act(&who.handle, 432, hold("Wait.")).await;
         whole(&answer);
         let holds = r.holds("Wait.");
         assert_eq!(holds.len(), if taken { 1 } else { 2 }, "{what}: {holds:?}");
