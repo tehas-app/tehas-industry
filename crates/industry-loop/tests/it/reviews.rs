@@ -57,6 +57,18 @@ fn open(n: u64, branch: &str, ours: bool, own: Vec<Mark>, issue: Option<(u64, Ve
     }
 }
 
+/// A lean cycle's pull request takes a place of the factory's `wip` like any other's.
+#[test]
+fn a_lean_cycle_s_pull_request_is_counted() {
+    let of = |own, issue| [open(1, "lean/issue-1", true, own, Some((1, issue)))];
+    assert_eq!(count(&of(awaiting(), vec![])), Ok(1));
+    assert_eq!(
+        count(&of(vec![], vec![Mark::State(State::NeedsPerson)])),
+        Ok(1)
+    );
+    assert_eq!(count(&of(vec![], vec![Mark::State(State::Running)])), Ok(0));
+}
+
 #[test]
 fn the_factory_s_pull_requests_waiting_on_a_person_are_counted() {
     let pulls = vec![

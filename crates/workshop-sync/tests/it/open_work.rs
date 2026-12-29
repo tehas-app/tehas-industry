@@ -235,13 +235,16 @@ fn an_asked_refresh_holds_an_issue_whose_paths_meet_it() {
 #[test]
 fn a_stopped_cycle_with_a_pull_request_is_stuck() {
     let needs = "needs-human-attention";
-    let i = in_review(5, &[needs], "feature/issue-5-a-word", &[]);
-    assert_eq!(state(&i, &none(), &none(), &markers()), State::Stuck(105));
-    // Held or not, the pull request is stuck and is shown so.
-    assert_eq!(
-        state(&i, &set(&[5]), &none(), &markers()),
-        State::Stuck(105)
-    );
+    // A lean cycle's branch, and one of before tehas 2.4.
+    for head in ["lean/issue-5", "feature/issue-5-a-word"] {
+        let i = in_review(5, &[needs], head, &[]);
+        assert_eq!(state(&i, &none(), &none(), &markers()), State::Stuck(105));
+        // Held or not, the pull request is stuck and is shown so.
+        assert_eq!(
+            state(&i, &set(&[5]), &none(), &markers()),
+            State::Stuck(105)
+        );
+    }
 }
 
 #[test]
@@ -269,6 +272,8 @@ fn only_the_pull_request_of_the_issues_own_cycle_is_stuck() {
     for head in [
         "a-persons-branch",
         "feature/issue-6-another",
+        "lean/issue-6",
+        "lean/issue-5-another",
         "takeover/issue-5",
     ] {
         let i = in_review(5, &[needs], head, &[]);

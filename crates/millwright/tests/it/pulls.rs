@@ -93,6 +93,19 @@ fn writes(w: &World) -> Vec<String> {
         .collect()
 }
 
+/// A cycle of tehas 2.4 works on `lean/issue-<n>`. A person's branch that only looks like it,
+/// and one of words after the number, are no cycle's.
+#[tokio::test(flavor = "current_thread")]
+async fn a_lean_cycle_s_pull_request_gets_its_issues_state_mark() {
+    let w = world()
+        .ticket(11, |t| t.mark(NEEDS))
+        .ticket(12, |t| t.mark(NEEDS))
+        .change(1, "lean/issue-11", |c| c.title("a").closes(11))
+        .change(2, "lean/issue-12-b", |c| c.title("b").closes(12));
+    titles(&site(&w)).await;
+    assert_eq!(writes(&w), ["mark #1 needs-human-attention"]);
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn each_pull_request_gets_its_issues_state_mark() {
     let w = world();

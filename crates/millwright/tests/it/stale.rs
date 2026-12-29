@@ -387,6 +387,17 @@ fn cycle_pull(w: World, merge: Mergeable) -> World {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn a_lean_cycle_s_pull_request_is_read_as_the_factorys() {
+    let w = world()
+        .ticket(34, |t| t.title("thirty-four").mark(STOPPED))
+        .change(10, "lean/issue-34", |c| c.title("t").closes(34))
+        .ticket(35, |t| t.title("thirty-five").mark(STOPPED))
+        .change(11, "lean/issue-35-y", |c| c.title("u").closes(35));
+    let (items, _) = read(&site(&w), &[]).await.unwrap();
+    assert_eq!(numbers(&items, StaleKind::Pull), [10]);
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn read_takes_stopped_and_questioned_issues_and_not_one_in_review() {
     let w = world()
         .ticket(5, |t| t.title("parked").author("alice").mark(STOPPED))
