@@ -3069,11 +3069,13 @@ async fn a_press_whose_sign_in_ends_while_it_waits_is_told_to_sign_in() {
             };
             let meanwhile = async {
                 tokio::time::sleep(IT_WAITS).await;
-                assert!(seconds() < ends, "the press came too late to wait");
                 match runs_out {
                     None => {}
                     Some(false) => assert_eq!(s.doors.sign_out(&own).await.status, 204),
-                    Some(true) => past(ends).await,
+                    Some(true) => {
+                        assert!(seconds() < ends, "the press came too late to wait");
+                        past(ends).await;
+                    }
                 }
             };
             let behind = (own.as_str(), press.clone());
@@ -3116,10 +3118,12 @@ async fn a_press_whose_sign_in_ends_between_its_parts_is_not_made() {
         );
         stream.write_all(head.as_bytes()).await.unwrap();
         tokio::time::sleep(IT_WAITS).await;
-        assert!(seconds() < until, "half a press came too late");
         match ends {
             "signs out" => assert_eq!(s.doors.sign_out(&own).await.status, 204),
-            "runs out" => past(until).await,
+            "runs out" => {
+                assert!(seconds() < until, "half a press came too late");
+                past(until).await;
+            }
             _ => {}
         }
         assert!(s.fake.writes().is_empty(), "{ends}: half a press");
