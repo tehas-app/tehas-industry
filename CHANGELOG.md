@@ -88,7 +88,7 @@ The steps are for a host on industry v2.3.2 whose factories run tehas v2.3.2. A 
 
 **The way back to v2.3.2.** What the factories recorded on 2.4 is lost, for v2.3.2 does not read the newer store. Do steps 10 to 12 for one factory after the other.
 
-10. In the settings repository take out of `instance.env` what you added in step 7, leave out what step 2 took out, and merge. When that is on the host, run `sudo industry factory upgrade <project> --tag v2.3.2`. It drains the factory and then ends with an error, since the factory refuses the move, and it names the copy to go back on, `tehas-38-<time>.db`. The factory stays drained: do not undrain it, whatever the error offers.
+10. In the settings repository take out of `instance.env` what you added in step 7 and every `PI_RUKAS_FOLLOW`, leave out what step 2 took out, and merge. When that is on the host, run `sudo industry factory upgrade <project> --tag v2.3.2`. It drains the factory and then ends with an error, since the factory refuses the move, and it names the copy to go back on, `tehas-38-<time>.db`. The factory stays drained: do not undrain it, whatever the error offers.
 
 11. Go into the factory's machine as its user, the `user` of `[backend]`: `sudo incus exec <project> -- runuser -l <user>`, and there first `export XDG_RUNTIME_DIR=/run/user/$(id -u)`. Do the factory's steps 14 and 15: restore that very copy, see that `tehas-read.service` is off, which step 10 did, and run `tehas update --to v2.3.2`. Start no units and do not end the drain. It worked when `tehas version` begins with `tehas v2.3.2`.
 
@@ -96,7 +96,7 @@ The steps are for a host on industry v2.3.2 whose factories run tehas v2.3.2. A 
 
     Then run `sudo industry factory upgrade <project> --tag v2.3.2` again. It says that the install did not finish, sets the factory up and lets it go on. It worked when the line of step 6 says `tehas v2.3.2`. Set `tag` back in the settings repository. Put `tehas:ready` on again where it was given on 2.4. A factory that is not in `[workshop] factories` and uses the MCP server needs `systemctl --user start tehas-mcp.service` in its machine, as in step 11.
 
-13. When all factories are back: `sudo industry upgrade --version v2.3.2 --force`. People are refused until the workshop runs again. It worked when `industry version` prints `v2.3.2` and `sudo industry doctor` ends with 0. The copies in `analytics/copies` stay there, and v2.3.2 posts none of them. Now you can put back what step 2 took out, by a merge and the three commands of step 7.
+13. When all factories are back: `sudo industry upgrade --version v2.3.2 --force`. People are refused until the workshop runs again. It worked when `industry version` prints `v2.3.2` and `sudo industry doctor` ends with 0. The copies in `analytics/copies` stay there, and v2.3.2 posts none of them. Now you can put back what steps 2 and 10 took out, by a merge and the three commands of step 7.
 
 ### Fixes
 
