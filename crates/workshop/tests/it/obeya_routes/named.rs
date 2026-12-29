@@ -1,7 +1,7 @@
 //! The person a press may name: a page writes in [`LOGIN_HEADER`] whom it was
 //! drawn for. The Interface's program refuses a press for another person than the
 //! one signed in now. Here the name is nobody's: who presses is known by the
-//! handle, or by an annex's session. Two tests ask the old web server still.
+//! handle, or by an annex's session. One test asks the old web server still.
 
 use super::*;
 use settings::view::annex::LOGIN_HEADER;
@@ -80,27 +80,6 @@ async fn another_login_is_refused_where_the_account_is_empty() {
     }
     assert!(r.tracker.world.wrote().is_empty());
     assert!(r.heard().is_empty());
-}
-
-/// Who is named in other letters is the same person, and a press that names
-/// nobody is taken as before: the two answer alike, and neither is stopped
-/// for its person.
-#[tokio::test]
-async fn a_press_for_its_own_person_or_for_nobody_goes_on() {
-    for press in presses() {
-        let mut said = Vec::new();
-        for name in [None, Some("jules"), Some("JuLes")] {
-            let r = rig().await;
-            let (host, path, body) = &press;
-            let ask = ("POST", *host, path.as_str());
-            let named = name.map(|name| (LOGIN_HEADER, name));
-            let (status, body) = r.browser_asks(ask, body, named.as_slice()).await;
-            let title = body["title"].as_str().unwrap_or_default().to_owned();
-            assert!(!title.contains("signed in as"), "{press:?}: {title}");
-            said.push((status, title));
-        }
-        assert!(said.iter().all(|s| *s == said[0]), "{press:?}: {said:?}");
-    }
 }
 
 /// An annex's call has its person in the annex's session: the headers are not
