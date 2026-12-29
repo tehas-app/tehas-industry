@@ -104,6 +104,11 @@ pub async fn place<B: Backend + Sync>(
         let Some(sessions) = &s.sessions else {
             return unread();
         };
+        if !s.lists_every_cycle() {
+            return Placement::Wait(format!(
+                "The room in {factory}'s pool cannot be read now: {name} did not say all of its cycles."
+            ));
+        }
         if *name == factory {
             runs = sessions.iter().any(|x| x.login == person.login);
         }

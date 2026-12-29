@@ -496,6 +496,7 @@ last stage, has one too.
 | Planning, the turns not read | "The factory's planning turns could not be read." and "not read" under the stage, when the status read but its `planning` did not read whole |
 | Planning, a question waits | "Waiting on an answer. The plan has one open question. Answer it." |
 | Production | The step in plain words ("Reviewing through lenses"); the round as "round 2 of 3" with one segment per round; how long this step has run; a row of one tick per step, the current one strong ("step 9 of 11") |
+| Production, the run not read | "The factory could not read all of its running cycles." and "not read" under the stage, when the status read but its `running` did not hold every cycle, and this one is not in it |
 | Review | "Waiting for a person to merge" and the pull request, as a link. No tick row |
 | Stopped | Why, in plain words ("Stopped while fixing review findings"), the round it stopped in, and "Waits on a person: retry or change it". No tick row |
 | Shipped | "Shipped", the pull request and who merged it, the milestone; then planning time, production time and tokens |

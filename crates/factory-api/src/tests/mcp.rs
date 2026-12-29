@@ -5,7 +5,7 @@ use crate::mcp::{
     self, Event, Events, HEALTH_STALE_SECONDS, OVERVIEW, Planning, Session, SessionLines, Sessions,
     Status, StatusLines, count, overview, status_of_health, status_repo,
 };
-use serde_json::json;
+use serde_json::{Value, json};
 
 #[test]
 fn count_reads_a_number_or_a_list_and_refuses_the_rest() {
@@ -366,6 +366,37 @@ fn status_lines_keep_the_objects_and_name_the_rest() {
 fn status_lines_without_a_health_say_nothing() {
     let s = StatusLines::read(&json!({"status": ""})).unwrap();
     assert!(s.health().unwrap_err().contains("no status"));
+}
+
+/// The page names in `checks.unknown` what it could not read. A list of cycles that is not whole
+/// is stale, as the factory's MCP server says of it, so no reader takes an issue for idle by it.
+#[test]
+fn a_health_page_that_could_not_read_its_cycles_is_stale() {
+    let now = 1_790_000_000;
+    let page = |unknown: Option<Value>| {
+        let mut page = json!({
+            "status": "warn",
+            "time": chrono::DateTime::from_timestamp(now, 0).unwrap().to_rfc3339(),
+            "checks": {"cycles": [{"issue": 7, "running": true}]},
+        });
+        if let Some(unknown) = unknown {
+            page["checks"]["unknown"] = unknown;
+        }
+        page
+    };
+    for (unknown, stale) in [
+        (None, false),
+        (Some(json!([])), false),
+        (Some(json!(["demand"])), false),
+        (Some(json!(["queue", "cycles"])), true),
+        // Not the list that the factory writes: what it could not read is not known.
+        (Some(json!("cycles")), true),
+        (Some(Value::Null), true),
+    ] {
+        let s = status_of_health(&page(unknown.clone()), now).unwrap();
+        assert_eq!(s["stale"], json!(stale), "{unknown:?}");
+        assert_eq!(s["cycles"][0]["issue"], json!(7));
+    }
 }
 
 #[test]

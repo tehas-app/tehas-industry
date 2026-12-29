@@ -32,6 +32,7 @@ fn facts(now: &Ticket) -> Facts<'_> {
         run: None,
         turn: None,
         turns_unread: false,
+        runs_unread: false,
         not_asked: false,
         history: None,
         pr: None,
@@ -336,6 +337,30 @@ fn planning_turns_that_were_not_read_are_said_as_not_read() {
         "The factory's planning turns could not be read."
     );
     assert!(part(&p, "value").is_none());
+}
+
+/// A run that the factory left out of a list that is not whole is said as not read; one that it
+/// lists is shown, whatever else it left out.
+#[test]
+fn a_run_that_was_not_read_is_said_as_not_read() {
+    let f = Facts {
+        runs_unread: true,
+        ..facts(&Ticket::Running)
+    };
+    let v = shown(&f);
+    assert_eq!(what(&v), "At work");
+    assert_eq!(facts_under(&v)[3], "not read");
+    assert_eq!(
+        part(&parts(&v), "text").unwrap()["text"],
+        "The factory could not read all of its running cycles."
+    );
+    let run = running();
+    let v = shown(&Facts {
+        run: Some(&run),
+        ..f
+    });
+    assert_eq!(facts_under(&v)[3], "step 9 of 11");
+    assert!(!v.to_string().contains("could not read"));
 }
 
 /// A line of a factory that was not asked says so last, whatever it shows.
