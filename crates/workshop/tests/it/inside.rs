@@ -623,6 +623,40 @@ async fn the_token_use_goes_over_without_the_text_of_a_record() {
     assert_eq!(got, want);
 }
 
+/// An answer of the gate that does not read, whole or in one row, is refused
+/// whole, and the last one that read goes over as before.
+#[tokio::test]
+async fn a_token_use_that_does_not_read_changes_nothing() {
+    let (w, _) = Workshop::read().await;
+    let good = include_str!("../fixtures/usage.json");
+    let good: Value = serde_json::from_str(good).unwrap();
+    let read = |v: Value| serde_json::from_value::<wire::Answer>(v);
+    w.app
+        .set_usage(read(good.clone()).unwrap(), NOW - 5)
+        .unwrap();
+    let before = w.call("GET", "/v1/usage").await;
+    assert_eq!(before.0, 200);
+    let bad = |at: &str, to: Value| {
+        let mut bad = good.clone();
+        *bad.pointer_mut(at).unwrap() = to;
+        bad
+    };
+    let tokens = format!("/by_issue/{FACTORY}/31/input");
+    assert!(read(bad("/hours", json!("many"))).is_err());
+    assert!(read(bad(&tokens, json!("1200"))).is_err());
+    for (at, to) in [
+        ("/at", json!("no time")),
+        ("/hours/0/at", json!("no time")),
+        // Rows of hours, which name no minute.
+        ("/minutes", good["hours"].clone()),
+        ("/days/0/at", json!("no time")),
+    ] {
+        let bad = read(bad(at, to)).unwrap();
+        assert!(w.app.set_usage(bad, NOW).is_err(), "{at}");
+        assert_eq!(w.call("GET", "/v1/usage").await, before, "{at}");
+    }
+}
+
 /// What the program's own client reads of a read the workshop repeats: the
 /// seconds since the last good one, or that there is none, and beside either
 /// that the last try failed, of which kind and when.

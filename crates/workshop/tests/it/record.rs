@@ -1,6 +1,6 @@
 //! The line's record: one pass read from a fixed queue fixture writes the
 //! expected record, and the app puts the status and the sync together. The
-//! table the landing page draws of the records is in `pages_frozen.rs`.
+//! table the landing page draws of the records is the Interface's.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
