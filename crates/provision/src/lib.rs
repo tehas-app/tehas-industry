@@ -44,6 +44,7 @@ mod adopt;
 mod analytics;
 mod archive;
 mod bounds;
+mod cycles;
 mod downloads;
 mod hold;
 mod incus;

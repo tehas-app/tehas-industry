@@ -40,6 +40,7 @@ use crate::bounds::{
     AFTER_INTERRUPT, APT_BOUND, BOOTSTRAP_BOUND, INSTALL_BOUND, PUT_BACK_BOUND, SETUP_BOUND,
     STEP_BOUND,
 };
+use crate::cycles;
 use crate::incus::IncusMachines;
 use crate::incus::argv::{at_work_in, look_in, past_a_setup, units_in};
 use crate::incus::factory::{Output, first_line, refusal, runs_tehas};
@@ -1224,7 +1225,7 @@ pub const ISOLATED: Nic = Nic {
 pub const ISOLATE_SAID: &str = "isolate it from the other machines";
 
 /// `cmd` as root on the machine, asked as a question is.
-fn root_ask(program: &str, args: &[&str]) -> Result<Run, String> {
+pub(crate) fn root_ask(program: &str, args: &[&str]) -> Result<Run, String> {
     let cmd = GuestCommand::new(program, args).map_err(|e| e.to_string())?;
     Ok(Run::new(Who::Root, cmd, ASK_BOUND))
 }
@@ -5998,15 +5999,14 @@ fn restart_user_manager<R: Runner>(
         return Ok(());
     }
     let name = m.name;
-    let cycles = running_cycles(runner, m, ids)?;
-    if !cycles.is_empty() {
-        return Err(format!(
-            "{name}: {} at work, and {unit} runs without the group of the factory's instance: \
-             only a restart gives it that group, and it would end them. Drain the factory first \
-             (sudo industry factory drain {name}), run this again, then undrain it",
-            cycles.join(", ")
-        ));
-    }
+    cycles::none_run(runner, name).map_err(|e| {
+        format!(
+            "{name}: {unit} runs without the group of the factory's instance, and only a restart \
+             gives it that group, which ends every cycle that this manager runs; {e}. A drain \
+             (sudo industry factory drain {name}) waits for the cycles; undrain the factory \
+             after this"
+        )
+    })?;
     let words = argv_owners::systemd_argv("restart", &[], &unit);
     let step = root_step(
         m,
@@ -6014,31 +6014,6 @@ fn restart_user_manager<R: Runner>(
         &words,
     )?;
     run_steps(runner, &[step], say)
-}
-
-/// The units of the cycles that run now, by the factory user's own manager.
-/// No answer is an error: a cycle may run.
-pub(crate) fn running_cycles<R: Runner>(
-    runner: &R,
-    m: &Machine<'_>,
-    ids: Ids,
-) -> Result<Vec<String>, String> {
-    let words = argv_owners::systemd_user_argv(
-        "list-units",
-        &[
-            "--plain",
-            "--no-legend",
-            "--state=active,activating,deactivating,reloading",
-        ],
-        &["tehas-cycle@*.service"],
-    );
-    let what = format!("ask which cycles of {} run", m.name);
-    let said = ask_as_user(runner, m, ids, &m.home(), &what, &words)?;
-    Ok(String::from_utf8_lossy(&said)
-        .lines()
-        .filter_map(|line| line.split_whitespace().next())
-        .map(str::to_owned)
-        .collect())
 }
 
 /// Whether the factory user's manager runs and does not hold the group of
@@ -6061,45 +6036,13 @@ fn manager_lacks_the_group<R: Runner>(
     Ok(!groups.contains(&gid))
 }
 
-/// The cycles that run on the machine of the factory `name`, whose user is
-/// `user`, asked without the factory's tehas program: [`running_cycles`],
-/// for a caller that knows no more of the machine. A manager that does not
-/// run has none. No answer is an error, an empty one to the question of the
-/// manager's pid too: a cycle may run.
-pub(crate) fn cycles_now<R: Runner>(
+/// The main pid of the factory user's manager `unit`, none where it does not
+/// run. Nothing here starts one.
+fn manager_pid<R: Runner>(
     runner: &R,
-    name: &str,
-    user: &str,
-) -> Result<Vec<String>, String> {
-    // Only asked, never made: the size and the image are read by no one.
-    let m = Machine {
-        name,
-        user,
-        image: "",
-        cpus: 0,
-        memory_gib: 0,
-    };
-    let ids = ids(runner, &m)?;
-    let unit = user_manager_unit(ids.uid);
-    match manager_pid(runner, &m, &unit)? {
-        ManagerPid::None => Ok(Vec::new()),
-        ManagerPid::Unsaid => Err(format!("ask the main pid of {unit}: it answered nothing")),
-        ManagerPid::Runs(_) => running_cycles(runner, &m, ids),
-    }
-}
-
-/// What the machine answers to the question of a manager's main pid.
-enum ManagerPid {
-    /// `0`: it does not run, or the machine does not know it.
-    None,
-    /// Nothing at all, which systemd does not say of any unit.
-    Unsaid,
-    Runs(String),
-}
-
-/// The main pid of the factory user's manager `unit`. Nothing here starts
-/// one.
-fn manager_pid<R: Runner>(runner: &R, m: &Machine<'_>, unit: &str) -> Result<ManagerPid, String> {
+    m: &Machine<'_>,
+    unit: &str,
+) -> Result<Option<String>, String> {
     let asked = format!("ask the main pid of {unit}");
     let words = argv_owners::systemd_argv("show", &["-p", "MainPID", "--value"], unit);
     let ran = m
@@ -6111,18 +6054,15 @@ fn manager_pid<R: Runner>(runner: &R, m: &Machine<'_>, unit: &str) -> Result<Man
     let pid = ran.stdout.trim_ascii();
     // An answer that is no number is not a machine industry knows, and the
     // command stops.
-    if pid.is_empty() {
-        return Ok(ManagerPid::Unsaid);
-    }
-    if pid == b"0" {
-        return Ok(ManagerPid::None);
+    if pid.is_empty() || pid == b"0" {
+        return Ok(None);
     }
     let pid = std::str::from_utf8(pid)
         .map_err(|e| format!("{asked}: {unit} answered bytes that are no words: {e}"))?;
     if !pid.bytes().all(|b| b.is_ascii_digit()) {
         return Err(format!("{asked}: {unit} answered {}", quoted(pid)));
     }
-    Ok(ManagerPid::Runs(pid.to_owned()))
+    Ok(Some(pid.to_owned()))
 }
 
 /// The groups the factory user's manager `unit` runs with, or `None` when
@@ -6133,9 +6073,7 @@ fn manager_groups<R: Runner>(
     m: &Machine<'_>,
     unit: &str,
 ) -> Result<Option<Vec<u32>>, String> {
-    // An empty answer restarts nothing, as before: only what ends a machine
-    // asks for more ([`cycles_now`]).
-    let ManagerPid::Runs(pid) = manager_pid(runner, m, unit)? else {
+    let Some(pid) = manager_pid(runner, m, unit)? else {
         return Ok(None);
     };
     let status = format!("/proc/{pid}/status");

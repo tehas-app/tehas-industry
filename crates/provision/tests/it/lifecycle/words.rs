@@ -125,7 +125,7 @@ async fn a_line_that_the_newer_release_refuses_comes_out_before_the_way_back() {
 #[tokio::test]
 async fn a_stop_that_names_a_create_says_that_it_may_refuse_the_tag() {
     let f = no_program_but_an_instance();
-    cycles_answer(&f, ran(1, b""), ran(1, b""));
+    cycles_answer(&f, ran(1, b""));
     let e = stop(&f, &f, "a", asked(None), &mut |_: &str| {})
         .await
         .unwrap_err();

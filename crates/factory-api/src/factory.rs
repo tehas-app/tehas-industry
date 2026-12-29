@@ -267,8 +267,11 @@ impl<'a, B: Backend> Factory<'a, B> {
         if !out.answered() {
             return Err(ReadFailure::failed(DRAIN, out.failure()));
         }
-        Drain::parse(&String::from_utf8_lossy(&out.stdout))
-            .map_err(|e| ReadFailure::unreadable(DRAIN, e))
+        let mut d = Drain::parse(&String::from_utf8_lossy(&out.stdout))
+            .map_err(|e| ReadFailure::unreadable(DRAIN, e))?;
+        // An answer that speaks against itself is not drained.
+        d.drained &= out.ok() && d.running.is_empty();
+        Ok(d)
     }
 
     /// `tehas api --json`, read into its type: the release and the
