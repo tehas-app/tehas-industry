@@ -236,7 +236,7 @@ async fn at(
 }
 
 /// Every public route of the workshop, as the public list's own generator
-/// reads them from the web server's code: the line, and a call of it on the
+/// reads them from the code: the line, and a call of it on the
 /// site that has it.
 fn public_routes() -> Vec<(String, String, &'static str, String)> {
     let list = xtask::surface::generate(&xtask::root()).expect("the surface reads");
@@ -293,7 +293,7 @@ fn tapped(to: &Path) -> (PathBuf, Arc<Mutex<Vec<u8>>>) {
     (at, kept)
 }
 
-/// The lists are one: the public routes of the web server's table, and the
+/// The lists are one: the public routes of the surface, and the
 /// ones open on the socket and on the port, of which none is open on both. On
 /// the port each meets its own check: asked with nothing it wants a key, and
 /// Obeya's takes the annex's routes past that and no message. One that is not
@@ -478,15 +478,17 @@ async fn good_handle(w: &Workshop, cookie: &str) -> String {
     handle
 }
 
-/// Every road of the web sign-in, as the web server's own table has them.
-fn sign_in_roads() -> Vec<String> {
-    let at = xtask::root().join("crates/workshop/src/web.rs");
-    let web = std::fs::read_to_string(at).unwrap();
-    let (_, table) = web.split_once("fn auth_router()").expect("the table");
-    let (table, _) = table.split_once("\n}").expect("its end");
-    let named = table.split('"').filter(|w| w.starts_with("/auth"));
-    named.map(|w| w.replace("{*rest}", "more")).collect()
-}
+/// Every road of a browser's sign-in, which the Interface's program has.
+const SIGN_IN_ROADS: [&str; 8] = [
+    "/auth/take",
+    "/auth/signout",
+    "/auth/frame",
+    "/auth/pass",
+    "/auth/signin",
+    "/auth/callback",
+    "/auth",
+    "/auth/more",
+];
 
 /// A workshop with its three sockets is asked at them alone, and by none of
 /// them does anybody come to the web sign-in: neither at the port, nor at the
@@ -494,11 +496,9 @@ fn sign_in_roads() -> Vec<String> {
 #[tokio::test]
 async fn no_socket_has_a_road_to_the_web_sign_in() {
     let (w, _) = workshop().await;
-    let roads = sign_in_roads();
-    assert_eq!(roads.len(), 8, "a road came or went: {roads:?}");
     let nonce = [("cookie", "industry_nonce=made-up")];
     let sites = [LANDING, CHAT, HOST_SITE, FACTORY_SITE, VIEW_SITE, ""];
-    for road in &roads {
+    for road in SIGN_IN_ROADS {
         for method in ["GET", "HEAD", "POST", "PUT", "DELETE", "OPTIONS"] {
             for host in sites {
                 let path = format!("{road}?code=good&state=made-up");

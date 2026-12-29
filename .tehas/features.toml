@@ -1,6 +1,2 @@
-# @jig:begin feature (tehas-jig apply writes this block from .tehas/jigs/specs/feature; do not edit inside)
-[features.web-server]
-state = "shipped"
-description = "The code of industry that drew the pages and signed browsers in. Since 2.3 the Interface's program answers in its place. The code leaves with tehas-app/tehas-interface#186."
-added = 2026-12-28
-# @jig:end feature
+[removed]
+web-server = "2.4.0"

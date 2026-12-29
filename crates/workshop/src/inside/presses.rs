@@ -1,7 +1,6 @@
 //! What a person presses on a page of the program's, `POST` alone (the
-//! design's 2.4, endpoints 18 and 20 to 24). Each is done by the function
-//! that does it at the people's address, and answered as there, but for an
-//! ended sign-in, which ends the program's sessions too.
+//! design's 2.4, endpoints 18 and 20 to 24). Each is done by
+//! [`App::press`]. An ended sign-in ends the program's sessions too.
 //!
 //! A 4xx, or a 503 with a title, says that nothing was done: the program
 //! tells the person so. Once a press may have written something it is
@@ -19,6 +18,8 @@ use tokio::time::Instant;
 
 use super::who::VIEWER;
 use super::{Inside, refuse, said, signed_out};
+#[cfg(doc)]
+use crate::web::App;
 use crate::web::{Call, LOOK_FIRST, Pressed, is_viewer};
 
 type S = State<Arc<Inside>>;

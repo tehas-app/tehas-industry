@@ -10,7 +10,7 @@
 //!
 //! What is not pinned here: a stream, past its first frame. The pages, the
 //! files and the sign-in are the Interface's, which holds them against its own
-//! recordings. A few cases still ask the old web server ([`what_no_test_of_the_interface_holds_is_asked_of_the_old_address`]).
+//! recordings.
 //!
 //! The relay's pass-through cases are inline asserts below, through the Relay
 //! server the workshop's relay command runs; what it refuses is asserted beside

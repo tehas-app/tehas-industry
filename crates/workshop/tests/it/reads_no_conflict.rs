@@ -49,8 +49,6 @@ const PRESSES: &[&str] = &[
 
 /// Who names one that a read can meet, and why it says no such thing.
 const READS: &[&str] = &[
-    // The word itself: the one place that says who is signed in.
-    "web.rs check_named",
     // `reload`, in the relay's own header, which the page tells apart.
     "web/relay.rs answer_of",
     // An annex's list of releases, which says a 409 of these two as a 200

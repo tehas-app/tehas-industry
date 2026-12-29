@@ -90,12 +90,12 @@ pub(super) fn sources(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) 
     }
 }
 
-/// The headers are read in one place, the check that refuses, and no program
-/// here writes them: so they are in no log line and no record, and go on to no
-/// annex, code host or gateway. xtask is left out: it lists the names of
+/// No program here reads the headers or writes them, for they end at the
+/// Interface's: so they are in no log line and no record, and go on to no annex,
+/// code host or gateway. xtask is left out: it lists the names of
 /// these headers and serves nobody.
 #[test]
-fn the_named_person_is_read_in_one_place() {
+fn the_named_person_is_read_nowhere() {
     let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let mut found = Vec::new();
     for krate in std::fs::read_dir(&crates).unwrap() {
@@ -124,13 +124,9 @@ fn the_named_person_is_read_in_one_place() {
         }
     }
     found.sort();
-    let want = [
-        format!("settings/src/view/annex.rs: pub const LOGIN_HEADER: &str = \"{LOGIN_HEADER}\";"),
-        format!("workshop/src/web.rs: const ACCOUNT_HEADER: &str = \"{ACCOUNT_HEADER}\";"),
-        "workshop/src/web.rs: let account = req.headers().get(ACCOUNT_HEADER);".to_owned(),
-        "workshop/src/web.rs: let named = req.headers().get(settings::view::annex::LOGIN_HEADER);"
-            .to_owned(),
-    ];
+    let want = [format!(
+        "settings/src/view/annex.rs: pub const LOGIN_HEADER: &str = \"{LOGIN_HEADER}\";"
+    )];
     assert_eq!(found, want);
 }
 

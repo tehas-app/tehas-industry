@@ -1,6 +1,5 @@
 //! The presses of a person that the Interface's program brings
-//! ([`crate::inside`]), done by the functions that do them at the people's
-//! address. The program has checked what a browser's request is checked for,
+//! ([`crate::inside`]), and what they do. The program has checked what a browser's request is checked for,
 //! its site and the login its page names, and the socket who the person is.
 //! What the person may do is asked here.
 
@@ -161,7 +160,7 @@ impl Pressed {
         }
     }
 
-    /// How long its body may take, as at the people's address.
+    /// How long its body may take.
     pub(crate) fn body_time(&self) -> Duration {
         match self {
             Pressed::Ticket(_) => reader::LOG_TIME,

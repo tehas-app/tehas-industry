@@ -11,7 +11,7 @@ use axum::response::Response;
 use super::who::VIEWER;
 use super::{Inside, said};
 
-/// The lines after `?after=`, or from the first, as at the people's address.
+/// The lines after `?after=`, or from the first.
 pub(super) async fn h_lines(
     State(s): State<Arc<Inside>>,
     Path(f): Path<String>,

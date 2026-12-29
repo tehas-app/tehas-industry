@@ -683,8 +683,7 @@ samples are what pins it: `samples.rs` answers with a fake server's status
 and fails when a relayed sample's differs from it, which is the gateway
 making one up.
 
-The model listener, the workshop's web server and the sessions' relay serve
-within limits, whose numbers are the constants of `crates/net/src/listen.rs`
+The model listener and the sessions' relay serve within limits, whose numbers are the constants of `crates/net/src/listen.rs`
 and internal: how many connections are open at once, for the model listener
 also how many from one address, 30 s for the head of a connection's first
 request, and 150 s from the end of an answer to the end of the next request's
@@ -696,12 +695,6 @@ caller past a limit reads a `503` as `application/problem+json` with `type`,
 plain text, as its other refusals), or finds its connection closed with no
 answer when many are refused at once. In both cases nothing of its request
 was read as a call: it may send the same request again.
-
-The live streams of the workshop's web server have a share of its connections;
-the sizes of the shares are internal. A stream past the share of its account, of
-all signed-in people or of everybody else reads a `503` with one sentence and a
-`retry-after`; through the relay the answer is a `503` with `down`. It may be
-asked for again.
 
 ## What is internal
 

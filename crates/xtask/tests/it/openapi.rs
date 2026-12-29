@@ -11,6 +11,7 @@ use testing::check;
 use xtask::root;
 use xtask::surface::Code;
 use xtask::surface::ROUTES;
+use xtask::surface::checkout;
 use xtask::surface::generate;
 use xtask::surface::routes;
 
@@ -528,8 +529,9 @@ fn doc_schemes(text: &str) -> BTreeMap<String, BTreeMap<String, String>> {
 
 /// Each route the router answers and the table's sources that answer it,
 /// read through the reader itself: the mapping shares the table's owner. A
-/// public route of no source there, the Interface's and the senders', has no
-/// owner, so [`NAMED`] alone says where each of its faults is.
+/// public route of no source there, the senders', has no owner, so [`NAMED`]
+/// alone says where each of its faults is. The routes that the Interface's
+/// program answers are not here: its own tests hold what they say.
 fn route_owners() -> BTreeMap<String, Vec<(String, String)>> {
     let sources: Vec<&str> = ROUTES
         .iter()
@@ -547,10 +549,21 @@ fn route_owners() -> BTreeMap<String, Vec<(String, String)>> {
                 .push((s.file.to_owned(), s.func.to_owned()));
         }
     }
-    for r in reader_routes() {
-        owners.entry(r).or_default();
+    let theirs = the_interface_s();
+    for r in reader_routes().difference(&theirs) {
+        owners.entry(r.clone()).or_default();
     }
     owners
+}
+
+/// The routes on the list of the Interface that industry is built with.
+fn the_interface_s() -> BTreeSet<String> {
+    let folder = checkout(&root()).unwrap_or_else(|e| panic!("{e}"));
+    let list = std::fs::read_to_string(folder.join("api/public-names.txt")).unwrap();
+    let routes = list.lines().filter_map(|l| l.strip_prefix("route "));
+    let routes: BTreeSet<String> = routes.map(str::to_owned).collect();
+    assert!(routes.contains("GET /health"), "{routes:?}");
+    routes
 }
 
 /// The name the tower gives the faults the document may document.
@@ -857,7 +870,6 @@ const READER: &str = "crates/workshop/src/web/reader.rs";
 const READABLE: &str = "crates/workshop/src/web/readable.rs";
 
 const SITE: &str = "crates/site/src/lib.rs";
-const RELAY: &str = "crates/workshop/src/web/relay.rs";
 
 /// The gates a door borrows an answer from by calling it: the token the
 /// owning function's own text must hold, the gate's file, and the gate
@@ -887,45 +899,7 @@ const SHARED: [(&str, &str, &str); 6] = [
 /// carry, with no owning text saying it and no gate called, fails the
 /// test: that is the document naming a fault no code answers.
 #[rustfmt::skip]
-const NAMED: [(&str, u16, &str, &str, &str); 206] = [
-    ("GET /relay/<annex>/<path>", 400, RELAY, "relay_checked",
-     "dispatch -> App::relay -> relay_checked; a method, path or version the relay does not send is BAD_REQUEST in its own body"),
-    ("GET /relay/<annex>/<path>", 401, RELAY, "relay",
-     "dispatch -> App::relay; no session for the cookie is UNAUTHORIZED in relay's own body"),
-    ("GET /relay/<annex>/<path>", 403, RELAY, "relay",
-     "dispatch -> App::relay; a call not from the landing site is FORBIDDEN in relay's own body"),
-    ("GET /relay/<annex>/<path>", 404, RELAY, "relay_checked",
-     "dispatch -> App::relay -> relay_checked; an annex not served now is NOT_FOUND in its own body"),
-    ("GET /relay/<annex>/<path>", 409, RELAY, "answer_of",
-     "dispatch -> App::relay -> answer_of; the annex's reload header is CONFLICT"),
-    ("GET /relay/<annex>/<path>", 502, RELAY, "answer_of",
-     "dispatch -> App::relay -> answer_of; an annex not reached, or an answer over the cap, is BAD_GATEWAY"),
-    ("GET /relay/<annex>/<path>", 503, RELAY, "relay",
-     "dispatch -> App::relay; no frame session made is SERVICE_UNAVAILABLE in relay's own body"),
-    ("GET /relay/<annex>/<path>", 504, RELAY, "answer_of",
-     "dispatch -> App::relay -> answer_of; an annex that does not answer in time is GATEWAY_TIMEOUT"),
-    ("POST /relay/<annex>/<path>", 400, RELAY, "relay_checked",
-     "dispatch -> App::relay -> relay_checked; a method, path or version the relay does not send is BAD_REQUEST in its own body"),
-    ("POST /relay/<annex>/<path>", 401, RELAY, "relay",
-     "dispatch -> App::relay; no session for the cookie is UNAUTHORIZED in relay's own body"),
-    ("POST /relay/<annex>/<path>", 403, RELAY, "relay",
-     "dispatch -> App::relay; a call not from the landing site is FORBIDDEN in relay's own body"),
-    ("POST /relay/<annex>/<path>", 404, RELAY, "relay_checked",
-     "dispatch -> App::relay -> relay_checked; an annex not served now is NOT_FOUND in its own body"),
-    ("POST /relay/<annex>/<path>", 409, RELAY, "answer_of",
-     "dispatch -> App::relay -> answer_of; the annex's reload header is CONFLICT"),
-    ("POST /relay/<annex>/<path>", 502, RELAY, "answer_of",
-     "dispatch -> App::relay -> answer_of; an annex not reached, or an answer over the cap, is BAD_GATEWAY"),
-    ("POST /relay/<annex>/<path>", 503, RELAY, "relay",
-     "dispatch -> App::relay; no frame session made is SERVICE_UNAVAILABLE in relay's own body"),
-    ("POST /relay/<annex>/<path>", 504, RELAY, "answer_of",
-     "dispatch -> App::relay -> answer_of; an annex that does not answer in time is GATEWAY_TIMEOUT"),
-    ("POST /relay/<annex>/<path>", 413, RELAY, "body_of",
-     "dispatch -> App::relay -> body_of; a call over CALL_MAX is PAYLOAD_TOO_LARGE in its own body"),
-    ("GET /v/<part>/<view>", 403, "crates/workshop/src/web/reader.rs", "page_gate",
-     "gate_layer -> App::page_gate; a person who may not read the told factory's repository is FORBIDDEN in page_gate's own body"),
-    ("GET /v/<part>/<view>", 404, SITE, "not_found",
-     "landing_router -> h_view_page -> App::view_page; the page's 404 is web.rs not_found(), which answers through site::not_found"),
+const NAMED: [(&str, u16, &str, &str, &str); 184] = [
     ("GET /api/<factory>/messages/<id>", 401, WEB, "message_answer",
      "dispatch -> chat_data -> message_answer; sender_of finds no key, the handler itself answers UNAUTHORIZED"),
     ("GET /api/<factory>/messages/<id>", 403, WEB, "message_answer",
@@ -934,12 +908,6 @@ const NAMED: [(&str, u16, &str, &str, &str); 206] = [
      "the door's only 404 is web.rs not_found(), which answers through site::not_found"),
     ("GET /api/<factory>/messages/<id>", 500, WEB, "message_answer",
      "chat_data -> message_answer; a store that cannot be read is INTERNAL_SERVER_ERROR in its own body"),
-    ("GET /auth/frame", 400, WEB, "frame",
-     "auth_router GET /auth/frame -> h_frame -> App::frame; an origin that is not Obeya's, or a challenge that is not one, is BAD_REQUEST in frame's own body"),
-    ("GET /auth/frame", 404, SITE, "not_found",
-     "the door's only 404 is web.rs not_found(), which answers through site::not_found"),
-    ("GET /auth/frame", 503, WEB, "frame",
-     "h_frame -> App::frame; auth.frame_code failing is SERVICE_UNAVAILABLE in frame's own body"),
     ("GET /host/bridge.json", 404, SITE, "not_found",
      "the door's only 404 is web.rs not_found(), which answers through site::not_found"),
     ("GET /host/obeya/ticket/<n>", 404, SITE, "not_found",
@@ -1480,7 +1448,7 @@ fn the_documented_faults_answer_in_the_code() {
     let mut checked = 0;
     for (route, op) in &ops {
         let Some(own) = owners.get(route) else {
-            continue; // the routes no gated family answers
+            continue; // the Interface's
         };
         for n in op.statuses.iter().filter(|m| **m >= 400) {
             if AT_INTERFACE.contains(&(route.as_str(), *n)) {

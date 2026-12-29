@@ -15,7 +15,6 @@ use queue::milestone::Version;
 use queue::release::{self, CAP, Moved, Plan, Slot, Write};
 use queue::{Order, Pin};
 
-use super::reader::FactoryPage;
 use super::streams::{Session, signed_out};
 use super::*;
 use port_site::targets::target_of;
@@ -324,21 +323,8 @@ impl App {
             (&Method::GET, ["activity"]) => self.obeya_activity(f, req.uri().query()),
             (&Method::POST, ["file"]) => self.obeya_file(f, &person, req).await,
             (&Method::GET, ["events"]) => {
-                let whose = person.clone();
-                let open = || {
-                    let events = Arc::clone(&self).obeya_events(f, session.clone());
-                    let who = Some((person, Session::Frame(session)));
-                    let page = FactoryPage {
-                        factory: f.to_owned(),
-                        signed_in: true,
-                    };
-                    Arc::clone(&self).watched(events, who, Some(page))
-                };
-                // The annexes' port counts its own connections.
-                match req.extensions().get::<Peer>() {
-                    Some(_) => self.in_place(Some(&whose), open),
-                    None => open(),
-                }
+                let events = Arc::clone(&self).obeya_events(f, session.clone());
+                Arc::clone(&self).watched(events, person, Session::Frame(session), f)
             }
             _ => not_found(),
         };

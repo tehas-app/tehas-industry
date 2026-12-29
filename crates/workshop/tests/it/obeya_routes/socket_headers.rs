@@ -430,7 +430,7 @@ fn the_workshop_s_handles_are_its_own_people_s() {
 /// The code that holds the word where it could be shown, each from its first
 /// line to its last: where it is read, compared and handed on, and the request
 /// while its header is there.
-const HOLDS_THE_WORD: [(&str, &str, &str); 8] = [
+const HOLDS_THE_WORD: [(&str, &str, &str); 6] = [
     (
         "main.rs",
         "let word = settings::bridge::CALLER_WORD;",
@@ -443,12 +443,6 @@ const HOLDS_THE_WORD: [(&str, &str, &str); 8] = [
     ),
     ("web.rs", "pub fn behind(", "\n    }\n"),
     ("web.rs", "pub(crate) fn behind_whom(", "\n    }\n"),
-    (
-        "web.rs",
-        "let (mut parts, body) = req.into_parts();\n                    parts.extensions.insert(Peer);",
-        "let areq",
-    ),
-    ("web/caller.rs", "", "#[cfg(test)]"),
     ("inside/mod.rs", "async fn h_hello(", "\n}\n"),
     ("inside/mod.rs", "fn named(", "\n}\n"),
 ];
@@ -502,7 +496,6 @@ fn the_name_of_the_proxy_s_word_is_read_in_few_places() {
     let want = [
         "inside/public.rs: for name in [COOKIE.as_str(), CALLER_HEADER, CALLER_WORD] {",
         "main.rs: let word = settings::bridge::CALLER_WORD;",
-        "web/caller.rs: let word = one(headers, CALLER_WORD);",
     ];
     assert_eq!(found, want);
 }
@@ -540,10 +533,8 @@ fn the_proxy_s_word_goes_into_hello_alone() {
         "inside/people.rs: let word = word.expose();",
         "main.rs: app.behind(ip, word);",
         "web.rs: let _ = self.behind.set(caller::Proxy { ip, word });",
-        "web.rs: let from = caller::of(peer.ip(), &mut parts.headers, app.behind.get());",
         "web.rs: pub(crate) fn behind_whom(&self) -> Option<(Ipv4Addr, &redact::Secret)> {",
         "web.rs: self.behind.get().map(|proxy| (proxy.ip, &proxy.word))",
-        "web/caller.rs: if peer != ip || !word.is_some_and(|w| same(w.as_bytes(), proxy.word.expose().as_bytes())) {",
     ];
     assert_eq!(found, want);
 }
@@ -575,7 +566,7 @@ fn the_two_headers_are_named_by_the_socket_alone() {
     found.sort();
     let who = "workshop/src/inside/who.rs";
     let want = [
-        format!("{who}: const PERSON: &str = \"{PERSON}\";"),
+        format!("{who}: pub(super) const PERSON: &str = \"{PERSON}\";"),
         format!("{who}: pub(super) const VIEWER: &str = \"{VIEWER}\";"),
     ];
     assert_eq!(found, want);

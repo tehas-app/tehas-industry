@@ -105,29 +105,40 @@ const GATEWAY_SAMPLES: &str = "crates/gateway/tests/samples-routes";
 /// body the test writes as a digest.
 const GATEWAY_NOT_OWN: [&str; 4] = ["relayed", "fallthrough", "passthrough", "gateway.head."];
 
-/// The shell's code, whose `CORE_MENU` holds the core's menu numbers (spec
-/// 7.2.1, N2). They are part of the `view-list` record, so they change only
-/// in its major. The table is private to the workshop crate, so it is read
-/// from the source.
-const SHELL: &str = "crates/workshop/src/web.rs";
+/// The menu of the Interface's program, in the commit that `Cargo.lock` pins.
+/// Its calls of `core` hold the core's menu numbers (spec 7.2.1, N2). They are
+/// part of the `view-list` record, so they change only in its major. They are
+/// private to that crate, so they are read from the source.
+const MENU: &str = "crates/program/src/web/menu.rs";
+
+/// The number of "New ticket", which no menu draws: the record holds it until the
+/// next major of `view-list`.
+const MENU_HELD: &str = "core-menu 700 new-ticket";
+
+/// The workshop's code that names the header of a frame's session.
+const WEB: &str = "crates/workshop/src/web.rs";
 
 /// The workshop's own code, where `KEY_ON_WAY` holds the sentence a keyed
 /// comment post answers with at 409 while its first press may still be on
 /// its way. Obeya decides that answer by its exact text, so the record
 /// names it; the module is private to the workshop crate, so the sentence
-/// is read from its source the way the shell's table is.
+/// is read from its source the way the menu is.
 const WEB_OBEYA: &str = "crates/workshop/src/web/obeya.rs";
 
 /// The answers of the door of an annex beside Obeya, `{status, body}` each.
 const DOOR_SAMPLES: &str = "crates/workshop/tests/samples/door";
 
-/// The relay of an annex's framed views, whose `METHOD_HEADER` names the
-/// header a relayed write says its method in. The page sends it to
-/// industry's own relay route alone, which reads it and never passes it on,
-/// so it is on industry's surface but never reaches the annex's door: the
-/// `obeya` record leaves it out. The module is private to the workshop
-/// crate, so the name is read from its source.
-const RELAY: &str = "crates/workshop/src/web/relay.rs";
+/// The headers that are between a page and the Interface's program alone: the
+/// person a press names, by login and by account, the word by which a page
+/// knows that it is of somebody else, and the method of a framed view's write.
+/// None of them goes on to an annex, so they are on industry's surface, by the
+/// Interface's list, and the `obeya` record leaves them out.
+const OF_A_PAGE: [&str; 4] = [
+    settings::view::annex::LOGIN_HEADER,
+    "x-industry-account",
+    "x-industry-other-person",
+    "x-industry-method",
+];
 
 /// A served API's version.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -555,28 +566,12 @@ fn file_name(path: &Path) -> String {
 /// names), the recorded samples and the schemas.
 fn generate(root: &Path) -> Result<BTreeMap<String, BTreeSet<String>>, String> {
     let surface = xtask::surface::generate(root)?.names;
-    let own_header = format!(
-        "header {}",
-        xtask::surface::Code::load(root, &[RELAY])?.str_const(RELAY, "METHOD_HEADER")?
-    );
-    // A page's press names its person to industry alone: the check that
-    // reads the headers leaves an annex's calls alone, and the relay does not
-    // send them on (#3129).
-    // The word by which a page knows the refusal is said to the page alone.
-    let shell = xtask::surface::Code::load(root, &[SHELL])?;
-    let account = shell.str_const(SHELL, "ACCOUNT_HEADER")?;
-    let other = shell.str_const(SHELL, "OTHER_PERSON_HEADER")?;
-    let page_headers = [
-        settings::view::annex::LOGIN_HEADER,
-        account.as_str(),
-        other.as_str(),
-    ]
-    .map(|name| format!("header {name}"));
+    let of_a_page = OF_A_PAGE.map(|name| format!("header {name}"));
     let mut obeya: BTreeSet<String> = surface
         .iter()
         .filter(|n| {
             (n.starts_with("route ") && n.contains(" /annex/obeya/"))
-                || (n.starts_with("header ") && **n != own_header && !page_headers.contains(n))
+                || (n.starts_with("header ") && !of_a_page.contains(n))
                 || n.starts_with("obeya-sentence ")
         })
         .cloned()
@@ -598,8 +593,9 @@ fn generate(root: &Path) -> Result<BTreeMap<String, BTreeSet<String>>, String> {
     gateway.extend(gateway_samples(&root.join(GATEWAY_SAMPLES))?);
     let mut view_list = schema_lines(&read_json(root, "api/view-list.schema.json")?, "list");
     view_list.extend(core_menu_lines(
-        xtask::surface::Code::load(root, &[SHELL])?.file(SHELL)?,
+        xtask::surface::Code::load(&xtask::surface::checkout(root)?, &[MENU])?.file(MENU)?,
     )?);
+    view_list.insert(MENU_HELD.to_owned());
     let a2ui = catalog_lines(&read_json(root, "api/chat-catalog.schema.json")?);
     Ok(BTreeMap::from([
         (settings::view::annex::NAME.to_owned(), obeya),
@@ -618,7 +614,7 @@ fn generate(root: &Path) -> Result<BTreeMap<String, BTreeSet<String>>, String> {
 /// no line holds one.
 fn door_lines(root: &Path, obeya: &BTreeSet<String>) -> Result<BTreeSet<String>, String> {
     use settings::view::annex;
-    let session = xtask::surface::Code::load(root, &[SHELL])?.str_const(SHELL, "SESSION_HEADER")?;
+    let session = xtask::surface::Code::load(root, &[WEB])?.str_const(WEB, "SESSION_HEADER")?;
     let mut lines: BTreeSet<String> = [
         annex::ANNEX_HEADER,
         annex::ANNEX_KEY_HEADER,
@@ -680,51 +676,89 @@ fn answer_lines(
     lines
 }
 
-/// The core's menu numbers in the shell's source `file`: one line
-/// `core-menu <order> <id>` for each item of its `CORE_MENU`, each item's
-/// `id` a string literal and its `order` an integer literal. Anything else
-/// there stops the generator, so a table written another way cannot drop
-/// the numbers from the record without a word.
+/// The core's menu numbers in the source `file` of the Interface's menu: one line
+/// `core-menu <order> <id>` for each call `core(<order>, <id>, ..)` there, whose
+/// order names a const of the file with an integer literal and whose id is a
+/// string literal. Any other call of it stops the generator, as does none, so a
+/// menu written another way cannot drop the numbers from the record without a
+/// word.
 fn core_menu_lines(file: &syn::File) -> Result<BTreeSet<String>, String> {
-    let found: Vec<&syn::Expr> = file
-        .items
-        .iter()
-        .filter_map(|item| match item {
-            syn::Item::Const(c) if c.ident == "CORE_MENU" => Some(&*c.expr),
+    let int = |e: &syn::Expr| match e {
+        syn::Expr::Lit(l) => match &l.lit {
+            syn::Lit::Int(n) => n.base10_parse::<u64>().ok(),
             _ => None,
-        })
-        .collect();
-    let [syn::Expr::Array(table)] = found.as_slice() else {
-        return Err(format!("{SHELL}: no one array const CORE_MENU"));
+        },
+        _ => None,
     };
-    let mut out = BTreeSet::new();
-    for item in &table.elems {
-        let syn::Expr::Struct(item) = item else {
-            return Err(format!("{SHELL}: an item of CORE_MENU is not a struct"));
-        };
-        let field = |name: &str| {
-            item.fields
-                .iter()
-                .find(|f| matches!(&f.member, syn::Member::Named(m) if m == name))
-                .map(|f| &f.expr)
-        };
-        let (Some(syn::Expr::Lit(id)), Some(syn::Expr::Lit(order))) = (field("id"), field("order"))
-        else {
-            return Err(format!(
-                "{SHELL}: an item of CORE_MENU has no literal id and order"
-            ));
-        };
-        let (syn::Lit::Str(id), syn::Lit::Int(order)) = (&id.lit, &order.lit) else {
-            return Err(format!(
-                "{SHELL}: an item of CORE_MENU has no string id and integer order"
-            ));
-        };
-        let order: u64 = order
-            .base10_parse()
-            .map_err(|e| format!("{SHELL}: CORE_MENU: {e}"))?;
-        out.insert(format!("core-menu {order} {}", id.value()));
+    let consts = file.items.iter().filter_map(|item| match item {
+        syn::Item::Const(c) => Some((c.ident.to_string(), int(&c.expr)?)),
+        _ => None,
+    });
+    let mut calls = Calls {
+        orders: consts.collect(),
+        found: Vec::new(),
+    };
+    syn::visit::Visit::visit_file(&mut calls, file);
+    if calls.found.is_empty() {
+        return Err(format!("{MENU}: nothing calls core"));
     }
-    Ok(out)
+    let lines = calls.found.into_iter().map(|line| {
+        line.ok_or_else(|| format!("{MENU}: a call of core has no order by its const and no id"))
+    });
+    lines.collect()
+}
+
+/// The calls of `core` in the menu's source: the line of each, or None for one
+/// that does not read.
+struct Calls {
+    /// The file's consts that are integers.
+    orders: BTreeMap<String, u64>,
+    found: Vec<Option<String>>,
+}
+
+impl Calls {
+    fn line(&self, call: &syn::ExprCall) -> Option<String> {
+        let syn::Expr::Path(order) = call.args.first()? else {
+            return None;
+        };
+        let order = self.orders.get(&order.path.get_ident()?.to_string())?;
+        let syn::Expr::Lit(id) = call.args.get(1)? else {
+            return None;
+        };
+        let syn::Lit::Str(id) = &id.lit else {
+            return None;
+        };
+        Some(format!("core-menu {order} {}", id.value()))
+    }
+}
+
+impl<'a> syn::visit::Visit<'a> for Calls {
+    fn visit_expr_call(&mut self, call: &'a syn::ExprCall) {
+        if matches!(&*call.func, syn::Expr::Path(f) if f.path.is_ident("core")) {
+            let line = self.line(call);
+            self.found.push(line);
+        }
+        syn::visit::visit_expr_call(self, call);
+    }
+
+    /// What stands in a `vec!` and the like: any list of expressions.
+    fn visit_macro(&mut self, of: &'a syn::Macro) {
+        type List = syn::punctuated::Punctuated<syn::Expr, syn::Token![,]>;
+        match of.parse_body_with(List::parse_terminated) {
+            Ok(list) => {
+                let mut inner = Calls {
+                    orders: self.orders.clone(),
+                    found: Vec::new(),
+                };
+                for e in &list {
+                    syn::visit::Visit::visit_expr(&mut inner, e);
+                }
+                self.found.append(&mut inner.found);
+            }
+            Err(_) if of.tokens.to_string().contains("core (") => self.found.push(None),
+            Err(_) => {}
+        }
+    }
 }
 
 fn read_json(root: &Path, rel: &str) -> Result<Json, String> {
@@ -1511,7 +1545,7 @@ mod tests {
         assert!(problems.is_empty(), "{}", problems.join("\n"));
     }
 
-    /// The core's menu items as the shell numbers them (spec 7.2.1, N2).
+    /// The core's menu items as the Interface numbers them (spec 7.2.1, N2).
     const CORE: [&str; 7] = [
         "core-menu 100 industry",
         "core-menu 200 signin",
@@ -1522,8 +1556,8 @@ mod tests {
         "core-menu 700 new-ticket",
     ];
 
-    /// The `view-list` record holds the core's seven menu numbers, read from
-    /// the shell's own table (spec 11.1).
+    /// The `view-list` record holds the core's seven menu numbers: six are
+    /// read from the Interface's own menu, and one is held (spec 11.1).
     #[test]
     fn the_view_list_record_holds_the_core_menu_numbers() {
         let tree = real();
@@ -1542,14 +1576,15 @@ mod tests {
         }
     }
 
-    /// Renumbering one of the core's items in the shell, with the spec's
+    /// Renumbering one of the core's items in the Interface, with the spec's
     /// table edited along with it, still fails the records check: the
     /// number is in the `view-list` record, so it moves only with its major.
     #[test]
     fn a_renumbered_core_menu_item_fails_the_records_check() {
-        let source = std::fs::read_to_string(root().join(SHELL)).unwrap_or_else(|e| panic!("{e}"));
-        assert_eq!(source.matches("order: 300,").count(), 1, "Chat's number");
-        let moved = source.replacen("order: 300,", "order: 350,", 1);
+        let menu = xtask::surface::checkout(&root()).unwrap().join(MENU);
+        let source = std::fs::read_to_string(menu).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(source.matches(": u64 = 300;").count(), 1, "Chat's number");
+        let moved = source.replacen(": u64 = 300;", ": u64 = 350;", 1);
         let file = syn::parse_file(&moved).unwrap_or_else(|e| panic!("{e}"));
         let menu = core_menu_lines(&file).unwrap_or_else(|e| panic!("{e}"));
         assert!(menu.contains("core-menu 350 chat"), "{menu:#?}");
@@ -1558,6 +1593,7 @@ mod tests {
         let list = tree.made.get_mut("view-list").expect("view-list made");
         list.retain(|l| !l.starts_with("core-menu "));
         list.extend(menu);
+        list.insert(MENU_HELD.to_owned());
         let problems = api_check(&tree);
         assert!(
             says(&problems, "view-list 2.0: the code no longer makes"),
@@ -1566,28 +1602,38 @@ mod tests {
         assert!(says(&problems, "`core-menu 300 chat`"), "{problems:#?}");
     }
 
-    /// A table the reader cannot read stops the generator rather than
+    /// A menu the reader cannot read stops the generator rather than
     /// leaving the numbers out of the record.
     #[test]
     fn a_core_menu_written_another_way_stops_the_generator() {
-        for source in [
-            "const OTHER: [u8; 0] = [];",
-            "const CORE_MENU: [CoreItem; 1] = [item()];",
-            "const CORE_MENU: [CoreItem; 1] = [CoreItem { id: ID, order: 100 }];",
-            "const CORE_MENU: [CoreItem; 1] = [CoreItem { id: \"a\", order: N }];",
-            "const CORE_MENU: [CoreItem; 1] = [CoreItem { id: \"a\" }];",
+        let menu = |calls: &str| {
+            let text = format!(
+                "const A: u64 = 10; const B: u64 = 20; const C: u64 = 30; fn menu() {{ {calls} }}"
+            );
+            core_menu_lines(&syn::parse_file(&text).unwrap_or_else(|e| panic!("{e}")))
+        };
+        let good = r#"core(A, "a", "A"); "#;
+        for bad in [
+            "",
+            r#"core(10, "a", "A");"#,
+            r#"core(NONE, "a", "A");"#,
+            "core(A, ID, L);",
+            "core(A);",
+            "core();",
+            r#"a!(core(A, "a", "A") => b);"#,
         ] {
-            let file = syn::parse_file(source).unwrap_or_else(|e| panic!("{e}"));
-            assert!(core_menu_lines(&file).is_err(), "{source}");
+            assert!(menu(bad).is_err(), "{bad}");
+            assert!(bad.is_empty() || menu(&format!("{good}{bad}")).is_err());
         }
-        let file = syn::parse_file(
-            "const CORE_MENU: [CoreItem; 2] = [\
-             CoreItem { id: \"b\", order: 20, at: X }, CoreItem { id: \"a\", order: 10 }];",
-        )
-        .unwrap_or_else(|e| panic!("{e}"));
+        let nested = r#"let all = vec![one(), core(C, "c", "C")];
+            run(|f| Item { of, ..core(B, "b", f) });"#;
         assert_eq!(
-            core_menu_lines(&file),
-            Ok(lines(&["core-menu 10 a", "core-menu 20 b"]))
+            menu(&format!("{good}{nested}")),
+            Ok(lines(&[
+                "core-menu 10 a",
+                "core-menu 20 b",
+                "core-menu 30 c"
+            ]))
         );
     }
 
@@ -1644,8 +1690,8 @@ mod tests {
                 "POST /annex/<name>/take",
             ]
         );
-        let session = xtask::surface::Code::load(&root(), &[SHELL])
-            .and_then(|code| code.str_const(SHELL, "SESSION_HEADER"))
+        let session = xtask::surface::Code::load(&root(), &[WEB])
+            .and_then(|code| code.str_const(WEB, "SESSION_HEADER"))
             .unwrap_or_else(|e| panic!("{e}"));
         let mut headers = [
             annex::ANNEX_HEADER,
@@ -1688,18 +1734,14 @@ mod tests {
         );
     }
 
-    /// The headers a page's press names its person in, and the one of the
-    /// refusal, are industry's own: they are on the surface, and no annex's
+    /// The headers between a page and the Interface's program are no annex's: they are on the surface, and no annex's
     /// record has them.
     #[test]
-    fn no_annexs_record_holds_the_header_of_a_pages_press() {
+    fn no_annexs_record_holds_a_header_of_a_page() {
         let surface = xtask::surface::generate(&root())
             .unwrap_or_else(|e| panic!("{e}"))
             .names;
-        let shell = xtask::surface::Code::load(&root(), &[SHELL]).unwrap();
-        let [account, other] = ["ACCOUNT_HEADER", "OTHER_PERSON_HEADER"]
-            .map(|name| shell.str_const(SHELL, name).unwrap());
-        for header in [annex::LOGIN_HEADER, account.as_str(), other.as_str()] {
+        for header in OF_A_PAGE {
             let line = format!("header {header}");
             assert!(surface.contains(&line), "the surface has no `{line}`");
             for (api, made) in &real().made {
@@ -1709,9 +1751,7 @@ mod tests {
     }
 
     /// The relay's headers in the `obeya` record are the two that reach
-    /// the annex's door, the framed version and the relay's word; the
-    /// header a relayed write names its method in goes only to industry's
-    /// own relay route, so it is on industry's surface and in no record.
+    /// the annex's door, the framed version and the relay's word.
     #[test]
     fn the_obeya_record_holds_only_the_relay_headers_that_reach_the_annex() {
         let tree = real();
@@ -1719,20 +1759,10 @@ mod tests {
         for name in [annex::FRAMED_HEADER, annex::RELAY_HEADER] {
             assert!(made.contains(&format!("header {name}")), "no `{name}`");
         }
-        let method = xtask::surface::Code::load(&root(), &[RELAY])
-            .and_then(|code| code.str_const(RELAY, "METHOD_HEADER"))
-            .unwrap_or_else(|e| panic!("{e}"));
-        let line = format!("header {method}");
-        let surface = xtask::surface::generate(&root())
-            .unwrap_or_else(|e| panic!("{e}"))
-            .names;
-        assert!(surface.contains(&line), "the surface has no `{line}`");
-        assert!(!made.contains(&line), "the obeya API names `{line}`");
+        let of_a_page = OF_A_PAGE.map(|header| format!("header {header}"));
         for ((api, v), record) in &tree.records {
-            assert!(
-                !record.lines().any(|l| l == line),
-                "{api} {v}'s record names `{line}`"
-            );
+            let named = record.lines().find(|l| of_a_page.iter().any(|h| h == l));
+            assert_eq!(named, None, "{api} {v}'s record");
         }
     }
 

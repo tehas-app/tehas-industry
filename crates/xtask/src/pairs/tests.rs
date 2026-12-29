@@ -196,17 +196,12 @@ fn a_record_that_is_missing_or_does_not_read_fails_with_its_file() {
     assert!(bad[0].contains(RECORD) && bad[0].contains(&why), "{bad:?}");
 }
 
-/// Industry's own record, against the Interface's as it is once its program
-/// is recorded there.
+/// Industry's own record, against the Interface's, which has the program that
+/// people are answered by.
 #[test]
-fn industry_records_its_web_server() {
+fn industry_records_that_its_web_server_is_gone() {
     let ours = read(&root()).unwrap();
-    assert_eq!(ours.features["web-server"].state, State::Shipped);
     let theirs = parse(&ui("shipped", "tehas-industry:web-server")).unwrap();
     let (good, bad) = judge(&ours, &theirs);
-    assert_eq!((good.len(), bad.len()), (0, 1), "{good:?} {bad:?}");
-    assert!(
-        bad[0].contains("take the code of web-server out"),
-        "{bad:?}"
-    );
+    assert_eq!((good.len(), bad.len()), (1, 0), "{good:?} {bad:?}");
 }

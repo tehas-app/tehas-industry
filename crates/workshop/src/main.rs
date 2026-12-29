@@ -1,9 +1,8 @@
-//! `industry-workshop`: a millwright per factory, as a chat beside its queue,
-//! and the landing page.
+//! `industry-workshop`: a millwright per factory, as a chat beside its queue.
 //!
 //! `serve` reads the settings and the secrets, refuses to start with any
 //! missing or malformed (78), then runs one pi per factory of `[workshop]`, the
-//! watch, the queue's sync and the web server. `queue` is how millwright's
+//! watch, the queue's sync and the answers on its sockets. `queue` is how millwright's
 //! pi reads and moves a factory's queue: it asks the server on this machine,
 //! on the socket for the agent's user (`queue_command`).
 

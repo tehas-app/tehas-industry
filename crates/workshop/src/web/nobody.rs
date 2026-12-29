@@ -27,7 +27,7 @@ use workshop_sync::milestones::{
     BumpRead, Buttons, INDUSTRY, Kind, Pending, Row as Issue, Shown, View, public,
 };
 
-use crate::ui::spent::{self, Answer, LiveLine, Seconds};
+use crate::ui::spent::{self, LiveLine, Seconds};
 
 use super::auth;
 use super::readable::{Readable, Reader};
@@ -66,14 +66,6 @@ impl To {
         match who.may.whole() || (who.login.is_some() && !who.may.as_anybody(f)) {
             true => To::Somebody,
             false => To::Nobody,
-        }
-    }
-
-    /// The token use for them.
-    pub(super) fn usage(self, all: &Answer) -> Answer {
-        match self {
-            To::Somebody => all.clone(),
-            To::Nobody => answer(all),
         }
     }
 
@@ -269,23 +261,6 @@ pub(super) fn act(a: Act) -> Act {
         issue: a.issue,
         verb: "changed".to_owned(),
         detail: String::new(),
-    }
-}
-
-fn answer(a: &Answer) -> Answer {
-    Answer {
-        at: a.at.clone(),
-        live_at: a.live_at.clone(),
-        behind_bytes: a.behind_bytes,
-        in_flight: a.in_flight.as_deref().map(rows),
-        last_5m: rows(&a.last_5m),
-        last_60m: rows(&a.last_60m),
-        minutes: rows(&a.minutes),
-        hours: rows(&a.hours),
-        days: rows(&a.days),
-        by_issue: a.by_issue.clone(),
-        unreadable: a.unreadable,
-        first_error: None,
     }
 }
 

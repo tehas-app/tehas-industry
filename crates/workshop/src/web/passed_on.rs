@@ -1,5 +1,4 @@
-//! The public addresses of the workshop that are asked elsewhere than at the
-//! people's address, once the Interface's program has that: the ones the
+//! The public addresses that the workshop answers itself: the ones the
 //! program passes on as it stands in front of them on the people's sites (its
 //! design, section 2.5; [`passes`]), and the ones of the annexes and the
 //! senders, on their own port ([`asked_with_a_key`]). Each is answered here,
@@ -53,9 +52,6 @@ pub(crate) enum Asks<'a> {
 impl App {
     /// The answer of `req`, a call the program passes on. None when its `Host`
     /// and its path name none of the routes above: nothing else is asked then.
-    ///
-    /// The request comes with no [`Peer`], so nobody is taken for the
-    /// millwright of this machine.
     pub(crate) async fn passed_on(self: Arc<Self>, req: AxumRequest) -> Option<Response<Out>> {
         self.if_listed(passes, req).await
     }
@@ -72,11 +68,7 @@ impl App {
     pub(crate) fn asks<'a>(&'a self, req: &'a AxumRequest) -> Option<Asks<'a>> {
         let host = req.headers().get(header::HOST)?.to_str().ok()?;
         let path = req.uri().path();
-        if !asked_with_a_key(
-            &self.site_of(host, caller::came(req.extensions()))?,
-            req.method(),
-            path,
-        ) {
+        if !asked_with_a_key(&self.site_of(host)?, req.method(), path) {
             return None;
         }
         match annex_path(path) {
@@ -94,7 +86,7 @@ impl App {
         req: AxumRequest,
     ) -> Option<Response<Out>> {
         let host = req.headers().get(header::HOST)?.to_str().ok()?;
-        let site = self.site_of(host, caller::came(req.extensions()))?;
+        let site = self.site_of(host)?;
         if !listed(&site, req.method(), req.uri().path()) {
             return None;
         }
@@ -108,9 +100,7 @@ impl App {
     /// but whether the path is a plain one.
     async fn answered(self: Arc<Self>, site: Site, req: AxumRequest) -> Response<Out> {
         #[cfg(test)]
-        if self.behind_the_sockets.get().is_some() {
-            return self.ask(&self.behind_the_sockets, Router::new, req).await;
-        }
+        lock(&self.heard).push(req.headers().keys().map(ToString::to_string).collect());
         let path = req.uri().path().to_owned();
         let method = req.method().clone();
         if !plain_path(&path) {
@@ -145,10 +135,9 @@ mod tests {
 
     /// Each kind of call on both lists is answered: an annex's door with no key, a
     /// sender's message with none and with a good one, and its answer with a good
-    /// one. The web server's own tables, the sign-in's among them, are not made for
-    /// it, and an open connection keeps little room for one.
+    /// one. An open connection keeps little room for one.
     #[tokio::test]
-    async fn the_web_server_has_no_part_in_an_answer() {
+    async fn each_kind_of_call_is_answered() {
         let dir = testing::TestDir::new("passed-on-alone");
         let store = Arc::new(Store::open(&dir.path().join("chat.db")).unwrap());
         let (notify, _) = tokio::sync::broadcast::channel(1);
@@ -201,15 +190,6 @@ mod tests {
             let got = answer.map(|a| a.status().as_u16());
             assert_eq!(got, Some(status), "{method} {path}");
         }
-        let tables = [
-            &app.door,
-            &app.site_router,
-            &app.host_router,
-            &app.factory_router,
-            &app.landing_router,
-            &app.chat_router,
-        ];
-        assert!(tables.iter().all(|table| table.get().is_none()));
         let nothing = AxumRequest::new(axum::body::Body::empty());
         assert!(size_of_val(&app.keyed(nothing)) < 2048);
     }

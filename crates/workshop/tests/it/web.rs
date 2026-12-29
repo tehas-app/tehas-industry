@@ -2108,19 +2108,6 @@ async fn a_raw_path_that_climbs_or_hides_a_slash_is_400_before_any_route() {
     assert_eq!(s.answer(Some(KEY), "a.b").await.0, 404);
 }
 
-/// The guide says how many calls the workshop answers at once for all who come
-/// through the proxy, and what the next one reads.
-#[test]
-fn the_guide_names_the_bound_of_everybody_behind_the_proxy() {
-    let guide = concat!(env!("CARGO_MANIFEST_DIR"), "/../../deploy/README.md");
-    let guide = std::fs::read_to_string(guide).unwrap();
-    let guide = guide.split_whitespace().collect::<Vec<_>>().join(" ");
-    let most = net::WORKSHOP_MOST;
-    let says = format!("{most} calls at once are the limit for everybody together");
-    assert!(guide.contains(&says), "{says}");
-    assert!(guide.contains(&format!("reads 503 and `{}`", net::TOO_MANY)));
-}
-
 /// What a person reads whose message did not arrive in time.
 const LATE: &str =
     "This did not arrive whole in time, and nothing was done with it. Send it again.";
@@ -2226,7 +2213,7 @@ async fn a_slow_body_is_read_for_ten_minutes_at_most() {
     assert!(said.contains(LATE), "{said}");
 }
 
-// --- What still asks the old web server ---------------------------------------
+// --- The sign-in's code -------------------------------------------------------
 
 /// The person's session token the credential port answers for the good
 /// code.
