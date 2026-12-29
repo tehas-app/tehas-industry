@@ -661,6 +661,8 @@ pub async fn tick<B: Backend + Sync>(
                     note(&mut log, memory, name, u.line(name));
                 } else if let Some(why) = problem(s.stale, left) {
                     note(&mut log, memory, name, why);
+                } else if !s.lists_every_cycle() {
+                    note(&mut log, memory, name, CYCLES_UNREAD.to_owned());
                 } else if !unreadable.contains(name) {
                     clear(&mut log, memory, name);
                 }
@@ -670,7 +672,8 @@ pub async fn tick<B: Backend + Sync>(
                     memory.events.polled.insert(
                         (*name).to_owned(),
                         Polled {
-                            running: Some(s.running.clone()),
+                            // A cycle not in a list that is not whole may run on.
+                            running: s.lists_every_cycle().then(|| s.running.clone()),
                             limit: Some((s.limit.clone(), limit_from)),
                             set: None,
                         },
@@ -813,15 +816,16 @@ pub async fn tick<B: Backend + Sync>(
                     .map(|(t, _)| *t);
                 seen.wip = f.wip;
                 // The issues running now; the last ones known when the
-                // factory did not answer, as `known` is for the count.
-                let issues: BTreeSet<u64> = match statuses.get(f.name.as_str()) {
-                    Some(s) => s.running.iter().map(|r| r.issue).collect(),
-                    None => memory
-                        .running_issues
-                        .get(&f.name)
-                        .cloned()
-                        .unwrap_or_default(),
-                };
+                // factory did not answer, as `known` is for the count, and beside
+                // those listed when it could not read them all.
+                let status = statuses.get(f.name.as_str());
+                let mut issues: BTreeSet<u64> = status
+                    .into_iter()
+                    .flat_map(|s| s.running.iter().map(|r| r.issue))
+                    .collect();
+                if status.is_none_or(|s| !s.lists_every_cycle()) {
+                    issues.extend(memory.running_issues.get(&f.name).into_iter().flatten());
+                }
                 if let Some(r) = memory.reviews.get_mut(&f.name) {
                     r.ran.extend(issues.iter().copied());
                 }
@@ -1493,6 +1497,9 @@ fn limit_ask(status: &Status, marked: bool) -> LimitAsk {
         LimitAsk::No
     }
 }
+
+/// What is said of a factory whose status lists some of its cycles only.
+const CYCLES_UNREAD: &str = "it could not read all of its running cycles; the last ones known count too, and it starts none";
 
 /// The problem of a factory that answered: its status is `stale`, its limit
 /// is `left` as it is, or both. None when the loop may send it an allowance.

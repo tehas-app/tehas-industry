@@ -33,6 +33,29 @@ fn a_fresh_status_is_a_report() {
     assert_eq!(r.last_start, Some(unix("2026-10-17T11:20:00Z")));
 }
 
+/// A factory of tehas 2.4 that could not read all of its cycles lists some of them or none and
+/// is not stale by it: it counts what is the higher, and gets no room, as a silent one.
+#[test]
+fn cycles_that_were_not_all_read_are_not_an_idle_factory() {
+    for (known, listed_none, counted) in [(9, true, 9), (9, false, 9), (0, false, 1)] {
+        let s = status(|v| {
+            v["runningKnown"] = json!(false);
+            if listed_none {
+                v["running"] = json!([]);
+            }
+        });
+        let f = observe("a", Priority::Normal, Answer::Status(&s), known, false);
+        assert_eq!((f.running, f.report), (counted, None));
+    }
+    // With all of them read, or from a factory that does not say, the list counts.
+    for said in [json!(true), Value::Null] {
+        let s = status(|v| v["runningKnown"] = said);
+        let f = observe("a", Priority::Normal, Answer::Status(&s), 9, false);
+        assert_eq!(f.running, 1);
+        assert!(f.report.is_some());
+    }
+}
+
 #[test]
 fn a_pause_reaches_the_report() {
     // The label pause is retired at rc.1: the host flag is the pause.

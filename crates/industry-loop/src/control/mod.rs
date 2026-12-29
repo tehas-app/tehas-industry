@@ -47,7 +47,9 @@ pub enum Answer<'a> {
 /// not answer still counts its cycles against the ceiling.
 ///
 /// The factory is down (no report) when it did not answer or answered
-/// stale. A down factory keeps what runs and starts nothing.
+/// stale, or could not read which cycles run. A down factory keeps what runs
+/// and starts nothing. Of one that lists some of its cycles only, the last
+/// count known stands where it is the higher.
 pub fn observe(
     name: &str,
     priority: Priority,
@@ -71,8 +73,13 @@ pub fn observe(
             theirs: None,
         };
     };
-    let running = u32::try_from(s.running.len()).unwrap_or(u32::MAX);
-    let report = (!s.stale).then(|| Report {
+    let listed = u32::try_from(s.running.len()).unwrap_or(u32::MAX);
+    let running = if s.lists_every_cycle() {
+        listed
+    } else {
+        listed.max(known_running)
+    };
+    let report = (!s.stale && s.lists_every_cycle()).then(|| Report {
         // A limit that lasts until cleared starts nothing more, as a
         // pause does, and the loop does not replace it. Nor one in a
         // state industry does not know, which may hold the factory, nor

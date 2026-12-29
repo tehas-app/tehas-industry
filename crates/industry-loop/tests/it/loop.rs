@@ -2483,6 +2483,44 @@ async fn a_stale_factory_is_down() {
     ));
 }
 
+/// A factory that lists some of its cycles only is no idle one: the last ones known count and are
+/// held to, it starts none, and once it reads them all again the list alone counts.
+#[tokio::test]
+async fn a_factory_that_could_not_read_its_cycles_keeps_the_last_ones_known() {
+    let running = |issues: &[u64], known: bool| {
+        let issues: Vec<Value> = issues
+            .iter()
+            .map(|n| json!({"issue": n, "since": "2026-10-17T11:20:00Z"}))
+            .collect();
+        status(|v| {
+            v["running"] = json!(issues);
+            v["runningKnown"] = json!(known);
+        })
+    };
+    let fake = Fake::default().with("a", machine());
+    let s = settings(4, &[("a", Priority::Normal)]);
+    let mut m = Memory::default();
+    for (after, issues, known, counted, held) in [
+        (0, &[12, 14][..], true, 2, &[12, 14][..]),
+        (120, &[], false, 2, &[12, 14]),
+        (240, &[15], false, 2, &[12, 14, 15]),
+        (360, &[15], true, 1, &[15]),
+    ] {
+        fake.set("a", |x| x.status = running(issues, known));
+        fake.take();
+        let log = tick(&fake, &s, None, &UsageDb, &mut m, T + after).await;
+        assert_eq!(m.saved.running["a"], counted, "{log:?}");
+        assert_eq!(m.running_issues["a"], held.iter().copied().collect());
+        assert_eq!(m.reported.contains_key("a"), known);
+        if !known {
+            // Room for what runs, by the last count known, and for nothing more.
+            let calls = fake.take();
+            let kept = format!("a: limit set --cycles {counted} ");
+            assert!(calls.iter().any(|c| c.starts_with(&kept)), "{calls:?}");
+        }
+    }
+}
+
 /// The loop's state with the upgrades' marks the caller read: no budget
 /// is set, so the path is never read.
 fn upgrading(marks: &[(&str, Upgrading)]) -> StateDir<'static> {
