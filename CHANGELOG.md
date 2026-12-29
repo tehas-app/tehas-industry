@@ -4,6 +4,28 @@ Industry's changes, one section per release, newest first. Industry 1.x kept no 
 
 ## Unreleased
 
+## v2.3.2 (2026-12-29)
+
+A patch of 2.3. Industry carries tehas v2.3.2, so that its factories can go to it. tehas v2.3.2 is a security fix: take every factory to it. Nothing else in industry's programs changes. What is new in tehas v2.3.2 stands in [its own changelog](https://github.com/tehas-app/tehas-factory/blob/v2.3.2/CHANGELOG.md), under v2.3.2.
+
+These versions belong together: industry v2.3.2, tehas v2.3.2, the GitHub plugin v2.1.0, which comes with tehas, and the Interface v2.3.1, which comes with industry. Obeya v2.1.0 is made for it.
+
+### Changes
+
+- Industry carries the kit, the adapter host and the front of tehas v2.3.2, which has the GitHub plugin v2.1.0. `sudo industry factory upgrade` and `sudo industry factory create` take a factory to tehas v2.3.2 at the most.
+- The Interface's program and its pages stay those of v2.3.1.
+- Only the newest release line gets security fixes, which is 2.3 now. 2.2 gets
+  none any more, although v2.3.1 promised them until 2.4.0.
+
+### Adopter action
+
+- Upgrade industry first, then its factories: `sudo industry upgrade --version v2.3.2`, then for each factory `sudo industry factory upgrade <project> --tag v2.3.2`. Then make the same change of `tag` in the settings repository. Industry v2.3.1 refuses to take a factory to v2.3.2, and changes nothing.
+- How to see that it worked: `industry version` prints `v2.3.2`, and `sudo industry status --state /var/lib/industry/state/loop` says `tehas v2.3.2` for each factory that was upgraded.
+- `sudo industry upgrade` moves no factory. One that you do not upgrade itself stays on the tehas it runs, without the security fix of v2.3.2.
+- For a host on 2.2 or older: `industry version` says which one runs. Update it to
+  the newest 2.3, as the page of that release says; afterwards the same command
+  answers with that version.
+
 ## v2.3.1 (2026-12-28)
 
 A patch of 2.3. It mends what 2.3.0 left open: a ticket can be closed from Obeya, industry takes the key of the adapter's app out of a factory behind the gateway under both its names, and doctor names what is left, words of a factory in a message cannot be taken for industry's next step, and the way back to 2.2 stops the workshop first.
