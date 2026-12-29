@@ -425,6 +425,11 @@ async fn nobody_reads_a_public_repository_alone() {
     let r = rig(true).await;
     let want = all_but("401 sign-in", &[(10, "answered"), (11, "answered")]);
     assert_eq!(every(&r, FACTORY, &Call::none()).await, want);
+    for rest in ["milestones", "releases"] {
+        let path = format!("/v1/f/{FACTORY}/{rest}");
+        let (_, _, body) = r.w.call_with_headers("GET", &path).await;
+        assert!(json(&body)["view"].is_object(), "{rest}: {body:?}");
+    }
     for f in [OFF, "no-such"] {
         let want = all_but("401 sign-in", &[]);
         assert_eq!(every(&r, f, &Call::none()).await, want, "{f}");
