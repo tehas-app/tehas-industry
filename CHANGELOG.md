@@ -106,6 +106,12 @@ The steps are for a host on industry v2.3.2 whose factories run tehas v2.3.2. A 
 
 - An annex or a sender whose request stops coming for 30 seconds is told that nothing was done and to send it again, as the guide says. It heard "the request could not be read".
 
+### Known issues
+
+- With a factory of 2.4, industry does not see the files that an issue names only in its pi-spec block, so it does not hold back a second cycle on the same files. Name them in the text too, as [paths: `a`, `b`].
+- A factory of 2.4 starts no issue without a pi-spec v1 block. The millwright's skill for writing issues does not say so yet. The factory's manual shows the block.
+- The millwright can take unrelated stops of 2.4 cycles for the same one. Read the park comment before you act on its word.
+
 ## v2.3.2 (2026-12-29)
 
 A patch of 2.3. Industry carries tehas v2.3.2, so that its factories can go to it. tehas v2.3.2 is a security fix: take every factory to it. Nothing else in industry's programs changes. What is new in tehas v2.3.2 stands in [its own changelog](https://github.com/tehas-app/tehas-factory/blob/v2.3.2/CHANGELOG.md), under v2.3.2.
