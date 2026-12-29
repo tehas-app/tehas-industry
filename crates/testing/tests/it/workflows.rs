@@ -69,17 +69,21 @@ const USES: [&[&str]; 5] = [
     &[CHECKOUT],
 ];
 
-/// The job that runs the hops from the released versions, in verify.yml and in
-/// release.yml. scripts/verify.sh leaves them to it where a workflow names it.
+/// The job that runs the hops from the released versions and the tests that need a
+/// sandbox, in verify.yml and in release.yml. scripts/verify.sh leaves them to it
+/// where a workflow names it.
 const HOPS: &str = "hops";
 
 /// Its steps after the checkout, by name and in their order.
-const HOPS_STEPS: [&str; 4] = [
+const HOPS_STEPS: [&str; 6] = [
     COMMIT,
     "bubblewrap, and a sandbox that starts",
     "rust at the pinned version",
     "every hop, none left out",
+    NEXTEST,
+    "every test that needs a sandbox, none passed over",
 ];
+const NEXTEST: &str = "cargo nextest at the pinned version";
 
 /// How the branch of a batch's pull request begins: it gets the whole gate.
 const BATCHES: [&str; 3] = ["train/", "choo-choore-", "epic-express-"];
@@ -126,7 +130,7 @@ const SIGN: &str = "sign, and check each signature with the key in the tree";
 
 /// The sum of the head of a release and of each part of each of its jobs, their
 /// comments too.
-const KEPT: [(&str, &str); 48] = [
+const KEPT: [(&str, &str); 50] = [
     (
         "before the jobs",
         "0ad6c913fd8b1448ce67fec4190b3ce76fcfd58a1d395fc5bc401e3aa4d9b03a",
@@ -185,7 +189,7 @@ const KEPT: [(&str, &str); 48] = [
     ),
     (
         "gate: the gate",
-        "386b783594676d5b1f0d673958b697e084bff602efb4bc49d7fd432b87294031",
+        "31bc755e135b1da759b07ea89b641ec26a5a17030fd194702722a5f13726e772",
     ),
     (
         "gate: minisign at the pinned version",
@@ -297,7 +301,7 @@ const KEPT: [(&str, &str); 48] = [
     ),
     (
         "hops: before its steps",
-        "81c5c988edb9dd018858a68fc204897cc74087bb37557ce951a6dab787a4b4e6",
+        "82ca2c73047949e06ec25c0a5fca7b6809b859b576047d0853f49abc12d806fc",
     ),
     (
         "hops: uses: actions/checkout",
@@ -318,6 +322,14 @@ const KEPT: [(&str, &str); 48] = [
     (
         "hops: every hop, none left out",
         "301e38f0bdc33ea0ea7992fa3b3babfc722a61c151736e273bc7e8c95b2c059d",
+    ),
+    (
+        "hops: cargo nextest at the pinned version",
+        "1696354ca8fc21d3db47e6a7c98e46c6c3df4849d97405fb50ecee02b86f0b5d",
+    ),
+    (
+        "hops: every test that needs a sandbox, none passed over",
+        "68ff439e5db82824248a1ac900cd6bb5a32f617be8cb6cbef75e3600f5b1e03b",
     ),
 ];
 
@@ -780,7 +792,7 @@ fn the_gate_of_a_release_runs_every_check_and_nothing_goes_on_past_a_failure() {
             "      - name: the gate",
             "        run: |",
             "          case $TAG in",
-            "            *-alpha.*) scripts/verify.sh --alpha ;;",
+            "            *-alpha.*) INDUSTRY_HOPS_JOB=hops scripts/verify.sh --alpha ;;",
             "            *) INDUSTRY_HOPS_JOB=hops scripts/verify.sh ;;",
             "          esac",
         ]
@@ -801,11 +813,11 @@ fn the_gate_of_a_release_runs_every_check_and_nothing_goes_on_past_a_failure() {
     );
 }
 
-/// The hops run in a job of their own wherever scripts/verify.sh is told that they
-/// do: for the same events, on a machine where a sandbox starts, all of them, and
-/// none passed over.
+/// The hops, and the tests that need a sandbox, run in a job of their own wherever
+/// scripts/verify.sh is told that they do: for the same events, on a machine where a
+/// sandbox starts, all of them, and none passed over.
 #[test]
-fn the_hops_run_in_the_job_that_the_gate_leaves_them_to() {
+fn what_needs_a_sandbox_runs_in_the_job_that_the_gate_leaves_it_to() {
     let (verify, release) = (read("verify.yml"), read("release.yml"));
     let of = |flow: &Workflow| {
         let mut jobs = flow.jobs.iter().filter(|j| j.name == HOPS);
@@ -823,6 +835,23 @@ fn the_hops_run_in_the_job_that_the_gate_leaves_them_to() {
             "{}",
             job.at
         );
+        assert_eq!(
+            job.step(HOPS_STEPS[5])[1..],
+            [
+                "        env:",
+                "          MW_REQUIRE_SANDBOX: 1",
+                "        run: cargo run -q -p xtask --locked -- sandboxed",
+            ],
+            "{}",
+            job.at
+        );
+        // The runner of the tests is the one of the gate.
+        assert_eq!(
+            job.step(NEXTEST),
+            verify.jobs[0].step(NEXTEST),
+            "{}",
+            job.at
+        );
         for line in &job.lines {
             assert!(!line.contains("|| true"), "{}: {line}", job.at);
             assert!(!line.contains("continue-on-error"), "{}: {line}", job.at);
@@ -833,7 +862,7 @@ fn the_hops_run_in_the_job_that_the_gate_leaves_them_to() {
     };
     let ((when, here), (always, there)) = (of(&verify), of(&release));
     assert_eq!(here, there, "the job is the same in both");
-    assert_eq!(always, None, "the hops run for every tag");
+    assert_eq!(always, None, "the job runs for every tag");
     let begins = BATCHES.map(|b| format!("startsWith(github.head_ref, '{b}')"));
     let whole = format!(
         "{} && (github.event_name == 'push' || {})",
@@ -861,7 +890,7 @@ fn the_hops_run_in_the_job_that_the_gate_leaves_them_to() {
         let said = said.filter(|l| l.contains("INDUSTRY_HOPS_JOB")).count();
         let known = match &flow.file[..] {
             "verify.yml" => 2,
-            "release.yml" => 1,
+            "release.yml" => 2,
             _ => 0,
         };
         assert_eq!(said, known, "{}", flow.file);
