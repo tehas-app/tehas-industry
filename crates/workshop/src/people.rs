@@ -419,6 +419,22 @@ mod tests {
         assert!(people.person(other.expose(), now).is_some());
     }
 
+    /// Whoever asks without a look-up first cannot say what was there at the
+    /// question. So the refusal ends every sign-in of the account, also one that
+    /// opened later, and no other account's.
+    #[test]
+    fn a_refusal_of_a_person_never_looked_up_ends_every_sign_in_of_the_account() {
+        let (people, now) = (People::default(), start());
+        let raw = person("1", FAR);
+        let its = people.open(raw.clone(), now).unwrap();
+        let later = people.open(person("1", FAR), at(now, 1)).unwrap();
+        let other = people.open(person("2", FAR), now).unwrap();
+        let then = at(now, 2);
+        assert!(people.end_refused(&raw, then));
+        let lives = |handle: &Secret| people.person(handle.expose(), then).is_some();
+        assert!(!lives(&its) && !lives(&later) && lives(&other));
+    }
+
     /// A person is their account. A login can be changed, and then be another's.
     #[test]
     fn a_refused_token_ends_the_sign_ins_of_an_account_and_not_of_a_login() {
