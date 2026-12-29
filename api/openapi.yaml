@@ -98,8 +98,12 @@ paths:
           description: The origin or the challenge is wrong.
         "404":
           description: Obeya is not configured.
+        "429":
+          description: Too many pages are asked for by the person.
+            Retry-After says when to ask again.
         "503":
-          description: No code can be made.
+          description: No code can be made, or too many pages are asked for by
+            everybody; then Retry-After says when to ask again.
   /health:
     get:
       operationId: getHealth
@@ -187,13 +191,15 @@ paths:
           description: No annex served here by that name. refused.
         "409":
           description: The view site or the annex does not serve the framed version. reload.
+        "429":
+          description: Too many calls are under way or too many live streams
+            are open, of the person or of everybody. down.
         "502":
           description: The annex cannot be reached, down, or its answer is
             too large, of a type the relay does not pass on, or a 101,
             which is no final answer, failed.
         "503":
-          description: No session can be made for the person, or too many
-            live streams are open, of the person or of everybody. down.
+          description: No session can be made for the person. down.
         "504":
           description: The annex did not answer in time. down.
     post:
@@ -217,6 +223,9 @@ paths:
           description: The view site or the annex does not serve the framed version. reload.
         "413":
           description: The call is too big. refused.
+        "429":
+          description: Too many presses are under way, of the person or of
+            everybody. Nothing was done. refused.
         "502":
           description: The annex cannot be reached, down, or its answer is
             too large, of a type the relay does not pass on, or a 101,
@@ -249,10 +258,18 @@ paths:
       responses:
         "200":
           description: The page.
-        "403":
-          description: The person signed in cannot read that factory's repository.
         "404":
-          description: No such page view here, or a factory the annex is not on for.
+          description: No such page view here, a factory the annex is not on
+            for, or one whose repository the person signed in cannot read.
+        "429":
+          description: Too many pages are asked for by the person or from
+            their address. Retry-After says when to ask again.
+        "502":
+          description: It could not be found out, or not in time, whether the
+            person may read the factory or which views there are.
+        "503":
+          description: Too many pages are asked for by everybody. Retry-After
+            says when to ask again.
   /annex/obeya/f/{factory}/activity:
     parameters:
       - name: factory

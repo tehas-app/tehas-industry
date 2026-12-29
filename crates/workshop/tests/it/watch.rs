@@ -1,5 +1,5 @@
 //! The passes of workshop-sync's watch that need the App itself: the token
-//! panel the usage pass keeps, drawn by the App, and a queue pass for the
+//! use that the usage pass keeps, and a queue pass for the
 //! tests of the pages to press on after. The passes' own tests run on
 //! workshop-sync's in-memory `Hub`.
 
@@ -95,36 +95,31 @@ fn gate_running(script: &str) -> Gate {
     Gate::new("/bin/sh", vec!["-c".into(), script.to_owned(), "sh".into()])
 }
 
-async fn panel_says(s: &Setup, gate: Gate, words: &'static str) {
-    let task = tokio::spawn(workshop_sync::keep_usage(
-        s.app.clone(),
-        gate,
-        FACTORY.to_owned(),
-    ));
-    let said = async {
-        while !s.app.usage_json().await["panel"]
-            .as_str()
-            .is_some_and(|p| p.contains(words))
-        {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
+/// Runs the usage pass by `gate` until it has read once: whether the board has an
+/// answer, and how the last try failed.
+async fn usage_read(s: &Setup, gate: Gate) -> (bool, Option<workshop_sync::FailureKind>) {
+    let pass = workshop_sync::keep_usage(s.app.clone(), gate, FACTORY.to_owned());
+    let pass = tokio::spawn(pass);
+    let read = || {
+        let kept = s.app.board().usage.lock().unwrap();
+        (kept.last.is_some(), kept.failed.map(|f| f.kind))
     };
-    let said = tokio::time::timeout(Duration::from_secs(10), said).await;
-    said.expect(words);
-    task.abort();
+    until("the read", || read() != (false, None)).await;
+    pass.abort();
+    read()
 }
 
 #[tokio::test]
 async fn a_gate_that_refuses_usage_reads_as_not_available() {
-    let s = setup();
-    panel_says(&s, gate_running("exit 77"), "Token use is not available.").await;
+    let (read, failed) = usage_read(&setup(), gate_running("exit 77")).await;
+    assert!(!read && failed.is_some());
 }
 
 #[tokio::test]
 async fn a_gate_that_prints_something_else_reads_as_not_available() {
-    let s = setup();
     let gate = gate_running(r#"echo '{"at":1}'"#);
-    panel_says(&s, gate, "Token use is not available.").await;
+    let (read, failed) = usage_read(&setup(), gate).await;
+    assert!(!read && failed.is_some());
 }
 
 /// An answer of the right form with a time that is none was an answer: the
@@ -136,10 +131,8 @@ async fn an_answer_the_pages_cannot_read_is_kept_as_unreadable() {
     let mut used: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
     used["at"] = json!("no time");
     let gate = gate_running(&format!("cat <<'END'\n{used}\nEND"));
-    panel_says(&s, gate, "Token use is not available.").await;
-    let failed = s.app.board().usage.lock().unwrap().failed;
-    let kind = failed.expect("it failed").kind;
-    assert_eq!(kind, workshop_sync::FailureKind::Unreadable);
+    let unreadable = Some(workshop_sync::FailureKind::Unreadable);
+    assert_eq!(usage_read(&s, gate).await, (false, unreadable));
 }
 
 /// Of each factory's memory only its own rows count, and one that does not
@@ -240,8 +233,7 @@ async fn keep_usage_keeps_what_the_gate_printed() {
     let fixture =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/usage.json");
     let gate = gate_running(&format!("cat {}", fixture.display()));
-    panel_says(&s, gate, "Through the gateway").await;
-    assert_eq!(s.app.usage_json().await["unreadable"], 0);
+    assert_eq!(usage_read(&s, gate).await, (true, None));
 }
 
 /// One queue pass of `acme-web` on `app` and `store`, a managed factory

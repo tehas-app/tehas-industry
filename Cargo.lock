@@ -1830,7 +1830,6 @@ version = "0.1.0"
 dependencies = [
  "base64",
  "bytes",
- "flate2",
  "http-body-util",
  "hyper",
  "ring",

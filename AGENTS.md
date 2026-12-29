@@ -54,14 +54,9 @@ order:
    the newest published patch of the line before it, or when it cannot find
    that out. Then no tag is made. Run `cargo xtask pairs check` too: it fails
    when a part that moved to the Interface is offered by both or by neither, by
-   the `.tehas/features.toml` of the two, and when it finds no such part. It is
-   red, and rightly so, until the code that the Interface replaced is out of
-   industry (tehas-app/tehas-interface#186); moving the name in the record alone
-   is no cure. Until then an alpha may still be tagged when that is the only
-   failing line and docs/architecture.md names it; a beta or a release candidate
-   may not. A release run
-   that fails with `cargo: command not found`, or a job with no steps, is
-   the runner, not the code: rerun it once. The tag of a candidate or a
+   the `.tehas/features.toml` of the two, and when it finds no such part. A
+   release run that fails with `cargo: command not found`, or a job with no
+   steps, is the runner, not the code: rerun it once. The tag of a candidate or a
    final runs the Kani proofs first, and nothing is published without them.
    Every tag, an alpha's too, runs the upgrades from the released versions in the
    job `hops`, and nothing is published without them either.
@@ -280,5 +275,4 @@ The pages, their scripts and their styles are the Interface's
 test them there, try them here, then move the pin: `docs/pages.md` has the
 steps. In what industry ships, only `crates/workshop/src/ui.rs`,
 `crates/site` and `crates/interface`, the Interface's program, name its
-crates; xtask's tests read A2UI with one more, which nothing ships. The
-server sends the files gzip, compressed once, through `site::gzip`.
+crates; xtask's tests read A2UI with one more, which nothing ships.

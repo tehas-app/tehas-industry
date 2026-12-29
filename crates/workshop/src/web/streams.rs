@@ -1,18 +1,15 @@
-//! How long the event streams of the workshop's own pages last: each goes on
-//! while the page it belongs to would answer the same person
-//! ([`App::page_gate`]).
+//! How long the event streams of a factory last: each goes on while its person
+//! is signed in and may read the factory ([`App::read_gate`]).
 //!
-//! The door hands each such stream over ([`App::held`]), and the route of
-//! a frame session's stream hands over its own ([`App::watched`]). A [`Watch`] passes
-//! its blocks on whole, and looks before each block and every
+//! The route of a frame session's stream hands it over ([`App::watched`]). A
+//! [`Watch`] passes its blocks on whole, and looks before each block and every
 //! [`STREAM_TICK`] whether the stream goes on. That look reads memory alone
 //! and does not count as a use of the session. When the answer is no the
-//! stream ends between two blocks, and the page asks for it again.
+//! stream ends between two blocks, and who had it asks for it again.
 //!
 //! What the code host said of a person is asked again once it is
 //! [`ticket_acts::KEEP`] old, beside the stream, at most once in
-//! [`ASK_EVERY`] for all windows of one sign-in on one factory. A stream
-//! that is asked for again at the door shares that ask. While it
+//! [`ASK_EVERY`] for all streams of one sign-in on one factory. While it
 //! cannot be read, the last answer counts for [`CANNOT_TELL`].
 //!
 //! The streams of a factory that the Interface's program opens on its socket
@@ -26,7 +23,6 @@ use std::collections::HashMap;
 use tokio::time::Instant;
 
 use super::*;
-use reader::FactoryPage;
 use ticket_acts::{CANNOT_TELL, within};
 
 /// The least time from one ask about a person and a factory to the next.
@@ -60,8 +56,6 @@ impl Asked {
 
 /// The session that a stream was opened with.
 pub(super) enum Session {
-    /// The one that the `Cookie` header names on the site.
-    Door { site: String, cookie: String },
     /// Obeya's frame session of this id.
     Frame(String),
     /// A sign-in of the program: whether its handle still names somebody.
@@ -73,7 +67,7 @@ impl Session {
     /// is asked again, and when it counts no more.
     fn ages(&self) -> (i64, i64) {
         match self {
-            Session::Door { .. } | Session::Frame(_) => (ticket_acts::KEEP, CANNOT_TELL),
+            Session::Frame(_) => (ticket_acts::KEEP, CANNOT_TELL),
             Session::Handle(_) => (AHEAD, ticket_acts::KEEP),
         }
     }
@@ -84,30 +78,19 @@ pub(super) fn signed_out() -> Bytes {
     event("signed_out", None, &json!({ "error": "sign in first" }))
 }
 
-/// Whom a stream is for.
+/// Whom a stream is for, and of which factory it is.
 struct Watch {
     app: Arc<App>,
-    /// The signed-in person and their session. None: nobody was signed in.
-    person: Option<(auth::Person, Session)>,
-    /// The page the stream belongs to; None when the session alone
-    /// decides. The factory's live stream alone may be had without a sign-in.
-    page: Option<FactoryPage>,
+    person: auth::Person,
+    session: Session,
+    factory: String,
 }
 
 impl App {
-    /// [`App::right_to`] for a stream, open or asked for: all of a sign-in and a
-    /// factory share one ask in [`ASK_EVERY`], and each hears of its failure.
-    /// It runs in a task of its own, so it goes on when who began it leaves.
-    pub(super) async fn right_shared(
-        self: &Arc<Self>,
-        person: &auth::Person,
-        f: &str,
-    ) -> Result<Option<bool>, ticket_acts::Reply> {
-        self.right_ahead(person, f, ticket_acts::KEEP).await
-    }
-
-    /// [`App::right_shared`], by an answer that is not `old` seconds old yet,
-    /// or else asked now.
+    /// [`App::right_to`] for an open stream, by an answer that is not `old` seconds
+    /// old yet, or else asked now: all of a sign-in and a factory share one ask in
+    /// [`ASK_EVERY`], and each hears of its failure. It runs in a task of its own,
+    /// so it goes on when who began it leaves.
     async fn right_ahead(
         self: &Arc<Self>,
         person: &auth::Person,
@@ -132,64 +115,21 @@ impl App {
         ask.await.expect("the ask runs to its end")
     }
 
-    /// `answer` to a request of `headers` for `path`; an event stream of the
-    /// workshop's own pages under a [`Watch`].
-    pub(super) fn held(
-        self: Arc<Self>,
-        answer: Response<Out>,
-        headers: &HeaderMap,
-        path: &str,
-        from: caller::CameFrom,
-    ) -> Response<Out> {
-        let kind = answer.headers().get(header::CONTENT_TYPE);
-        if kind.is_none_or(|k| k != "text/event-stream") {
-            return answer;
-        }
-        let host = headers.get(header::HOST).and_then(|h| h.to_str().ok());
-        let Some(auth) = self.auth.get() else {
-            return answer;
-        };
-        let Some(site) = self.site_of(host.unwrap_or(""), from) else {
-            return answer;
-        };
-        let parts = site::segments(path);
-        let page = reader::page_factory(&site, &parts);
-        // Two streams belong to no factory and last as long as the session:
-        // the landing page's, and a relayed one.
-        let signed_in = site == Site::Industry && (parts == ["live"] || relay_route(path));
-        if page.is_none() && !signed_in {
-            return answer;
-        }
-        let cookie = cookies(headers);
-        let person = self.tail_here(auth, &site).and_then(|here| {
-            let person = auth.person_at(&here, cookie.as_deref(), now())?;
-            let cookie = cookie?;
-            Some((person, Session::Door { site: here, cookie }))
-        });
-        // Without a person the factory's live stream alone may go on, where
-        // the repository is public: every other stream is for somebody.
-        let live = site == Site::Industry && matches!(parts[..], ["factory", _, "live"]);
-        let page = page.filter(|_| person.is_some() || live);
-        let page = page.map(|page| FactoryPage {
-            signed_in: !live,
-            ..page
-        });
-        self.watched(answer, person, page)
-    }
-
-    /// `answer`, an event stream for `person`, under a [`Watch`].
+    /// `answer`, an event stream of factory `f` for `person`, under a [`Watch`].
     pub(super) fn watched(
         self: Arc<Self>,
         answer: Response<Out>,
-        person: Option<(auth::Person, Session)>,
-        page: Option<FactoryPage>,
+        person: auth::Person,
+        session: Session,
+        f: &str,
     ) -> Response<Out> {
         let (parts, body) = answer.into_parts();
         let (tx, rx) = mpsc::channel(1);
         let watch = Watch {
             app: self,
             person,
-            page,
+            session,
+            factory: f.to_owned(),
         };
         tokio::spawn(Arc::new(watch).pass_on(body, tx));
         Response::from_parts(parts, Out::new(Sse(rx)))
@@ -211,11 +151,9 @@ impl App {
         }
         let watch = Arc::new(Watch {
             app: Arc::clone(&self),
-            person: Some((person, Session::Handle(Box::new(lives)))),
-            page: Some(FactoryPage {
-                factory: f.to_owned(),
-                signed_in: true,
-            }),
+            person,
+            session: Session::Handle(Box::new(lives)),
+            factory: f.to_owned(),
         });
         let (parts, body) = answer.into_parts();
         let (tx, rx) = mpsc::channel(1);
@@ -278,9 +216,7 @@ impl Watch {
             };
             if !self.goes_on() {
                 drop((from, room));
-                if let Some((person, session @ Session::Frame(_))) = &self.person
-                    && !self.signed_in(person, session)
-                {
+                if matches!(self.session, Session::Frame(_)) && !self.signed_in() {
                     let _ = to.send(signed_out()).await;
                 }
                 return;
@@ -294,44 +230,30 @@ impl Watch {
     }
 
     /// Whether the session that the stream was opened with is live.
-    fn signed_in(&self, person: &auth::Person, session: &Session) -> bool {
-        if let Session::Handle(lives) = session {
-            return lives();
+    fn signed_in(&self) -> bool {
+        match &self.session {
+            Session::Handle(lives) => lives(),
+            Session::Frame(id) => self.app.auth.get().is_some_and(|a| {
+                self.app.frame_alive(a, Seat::Obeya, id) && !self.person.ended(now())
+            }),
         }
-        self.app.auth.get().is_some_and(|a| match session {
-            Session::Door { site, cookie } => a.alive(site, cookie, now()),
-            Session::Frame(id) => self.app.frame_alive(a, Seat::Obeya, id) && !person.ended(now()),
-            Session::Handle(_) => false,
-        })
     }
 
-    /// Whether the page of this stream would answer now, from memory.
+    /// Whether the person may have this stream now, from memory.
     fn goes_on(&self) -> bool {
-        let Some((person, session)) = &self.person else {
-            let page = self.page.as_ref();
-            return page.is_some_and(|p| self.app.answers_anyone(p));
-        };
-        if !self.signed_in(person, session) {
+        if !self.signed_in() {
             return false;
         }
-        let Some(page) = &self.page else {
-            return true;
-        };
-        // What anybody may have goes on for this person too, whatever the code
-        // host says of them.
-        if self.app.answers_anyone(page) {
-            return true;
-        }
-        let f = &page.factory;
+        let f = &self.factory;
         if !self.has_chat(f) {
             // A name the gate does not know keeps the sign-in alone.
             let named = lock(&self.app.board.known).factories.contains(f);
-            return !named || self.app.shows_labeller(f, &person.login);
+            return !named || self.app.shows_labeller(f, &self.person.login);
         }
         self.app
             .obeya_kept
-            .may_read(f, person.key())
-            .is_some_and(|(at, may)| may && within(at, now(), session.ages().1))
+            .may_read(f, self.person.key())
+            .is_some_and(|(at, may)| may && within(at, now(), self.session.ages().1))
     }
 
     /// Whether the workshop knows the repository of `f`: it does for each
@@ -343,27 +265,21 @@ impl Watch {
     /// Whether the code host is to be asked about the person now. A yes
     /// counts as the ask.
     fn asks(&self) -> bool {
-        let (Some((person, session)), Some(FactoryPage { factory: f, .. })) =
-            (&self.person, &self.page)
-        else {
-            return false;
-        };
-        let word = self.app.obeya_kept.may_read(f, person.key());
-        if !self.has_chat(f) || word.is_some_and(|(at, _)| within(at, now(), session.ages().0)) {
+        let (f, key) = (&self.factory, self.person.key());
+        let word = self.app.obeya_kept.may_read(f, key);
+        if !self.has_chat(f) || word.is_some_and(|(at, _)| within(at, now(), self.session.ages().0))
+        {
             return false;
         }
-        self.app.asked.ask(f, person.key()).0
+        self.app.asked.ask(f, key).0
     }
 
-    /// Asks the code host about the person, as their next page would, and
+    /// Asks the code host about the person, as their next call would, and
     /// leaves the answer where [`Watch::goes_on`] reads it. The question
-    /// itself ends the sign-in of a token that is not taken, as at the door.
+    /// itself ends the sign-in of a token that is not taken.
     async fn ask(&self) {
-        if let (Some((person, session)), Some(FactoryPage { factory: f, .. })) =
-            (&self.person, &self.page)
-        {
-            let _ = self.app.right_ahead(person, f, session.ages().0).await;
-        }
+        let old = self.session.ages().0;
+        let _ = self.app.right_ahead(&self.person, &self.factory, old).await;
     }
 }
 
@@ -487,7 +403,8 @@ mod tests {
         site: Arc<Faulty<FakeSite>>,
         hidden: Arc<AtomicBool>,
         meanwhile: Arc<Meanwhile>,
-        headers: HeaderMap,
+        /// The sign-in whose streams are opened.
+        handle: String,
     }
 
     /// A workshop with one private factory, and jules signed in, who may
@@ -504,12 +421,11 @@ mod tests {
         let (notify, _) = broadcast::channel(16);
         let sink: Arc<dyn Sink> = Arc::new(Still);
         let app = App::new(store, notify, vec![(WEB.to_owned(), sink)]);
-        let auth = Auth::new(auth::Sites {
+        app.sign_in_with(Arc::new(Auth::new(auth::Sites {
             origin: "http://industry.example.org".to_owned(),
-        });
-        let auth = auth.with_factories([WEB.to_owned()]).with_host_sites(true);
-        let auth = Arc::new(auth);
-        app.sign_in_with(Arc::clone(&auth));
+        })));
+        let access = workshop_sync::obeya::ObeyaAccess::new(String::new(), "key".into());
+        app.obeya_with(access.with_factories([WEB.to_owned()]));
         app.set_known(Known {
             factories: [WEB.to_owned()].into(),
             repos: [(WEB.to_owned(), "acme/acme-web".to_owned())].into(),
@@ -531,11 +447,8 @@ mod tests {
         ));
         app.keep_tickets(Vec::new(), [(WEB.to_owned(), port)].into());
         assert!(app.right_to(&jules, WEB).await.is_ok_and(|r| r.is_some()));
-        let id = auth.session_for(jules, now()).unwrap();
-        let mut headers = HeaderMap::new();
-        headers.insert(header::HOST, "industry.example.org".parse().unwrap());
-        let cookie = format!("industry_session={id}");
-        headers.insert(header::COOKIE, cookie.parse().unwrap());
+        let handle = app.people.open(jules, Moment::now()).unwrap();
+        let handle = handle.expose().to_owned();
         Rig {
             _d: d,
             app,
@@ -543,7 +456,7 @@ mod tests {
             site,
             hidden,
             meanwhile,
-            headers,
+            handle,
         }
     }
 
@@ -554,43 +467,72 @@ mod tests {
             let token = format!("gho_fake{account}");
             let who = auth::Person::signed_in("jules".into(), account.into(), token, i64::MAX);
             let _ = self.world.clone().person(who.key(), "jules");
-            let auth = self.app.auth.get().unwrap();
-            let id = auth.session_for(who.clone(), now()).unwrap();
-            let cookie = format!("industry_session={id}");
-            self.headers.insert(header::COOKIE, cookie.parse().unwrap());
+            self.opens(who.clone(), Moment::now());
             who
         }
 
-        /// The factory's live stream, past its first block.
+        /// The same for `who`, signed in at `then`.
+        fn opens(&mut self, who: auth::Person, then: Moment) {
+            let handle = self.app.people.open(who, then).unwrap();
+            handle.expose().clone_into(&mut self.handle);
+        }
+
+        /// The person of `handle` while its sign-in lasts.
+        fn person_of(&self, handle: &str) -> Option<auth::Person> {
+            self.app.people.person(handle, Moment::now())
+        }
+
+        fn person(&self) -> auth::Person {
+            self.person_of(&self.handle).unwrap()
+        }
+
+        /// A frame session of the sign-in at Obeya.
+        fn frame(&self) -> String {
+            let (verifier, now) = ("v".repeat(64), Moment::now());
+            let (people, obeya) = (&self.app.people, Seat::Obeya.name());
+            let asked = auth::challenge(&verifier);
+            let code = people.frame_code(&self.handle, obeya, &asked, now).unwrap();
+            let id = people.frame_take(obeya, code.expose(), &verifier, now);
+            id.unwrap().expose().to_owned()
+        }
+
+        /// Obeya asks for the stream with the frame session `id` of `person`.
+        async fn at_obeya(&self, person: auth::Person, id: String) -> Response<Out> {
+            let (app, req) = (Arc::clone(&self.app), Request::new(Full::new(Bytes::new())));
+            app.obeya_factory(&Method::GET, "acme-web/events", req, person, id)
+                .await
+        }
+
+        /// A frame session's stream of the factory, past its first block.
         async fn open(&self) -> Out {
-            let mut req = Request::new(());
-            req.headers_mut().clone_from(&self.headers);
-            let answer = Arc::clone(&self.app).live_stream(WEB.to_owned(), &req);
-            let path = "/factory/acme-web/live";
-            let held = Arc::clone(&self.app).held(
-                answer,
-                &self.headers,
-                path,
-                caller::CameFrom::default(),
-            );
-            let mut body = held.into_body();
+            let answer = self.at_obeya(self.person(), self.frame()).await;
+            let mut body = answer.into_body();
             body.frame().await.expect("its first block").unwrap();
             body
         }
 
-        /// A stream at `path` that says what the test sends.
-        fn fed(&self, path: &str) -> (mpsc::Sender<Bytes>, Out) {
+        /// A stream that says what the test sends.
+        fn fed(&self) -> (mpsc::Sender<Bytes>, Out) {
             let (tx, rx) = mpsc::channel(1);
-            let mut answer = Response::new(Out::new(Sse(rx)));
-            let kind = HeaderValue::from_static("text/event-stream");
-            answer.headers_mut().insert(header::CONTENT_TYPE, kind);
-            let held = Arc::clone(&self.app).held(
-                answer,
-                &self.headers,
-                path,
-                caller::CameFrom::default(),
-            );
+            let (app, answer) = (Arc::clone(&self.app), Response::new(Out::new(Sse(rx))));
+            let held = app.watched(answer, self.person(), Session::Frame(self.frame()), WEB);
             (tx, held.into_body())
+        }
+
+        /// The program asks for the chat's stream: the status, or None where it
+        /// is let in.
+        fn chat(&self, handle: &str) -> impl Future<Output = Option<u16>> + Send + 'static {
+            let req = Request::get("/v1/f/acme-web/events")
+                .body(axum::body::Body::empty())
+                .unwrap();
+            let (app, handle) = (Arc::clone(&self.app), handle.to_owned());
+            async move {
+                let status = crate::inside::asked(&app, &handle, req)
+                    .await
+                    .status()
+                    .as_u16();
+                (status != 200).then_some(status)
+            }
         }
 
         /// What the code host said is `secs` older from now on.
@@ -624,14 +566,9 @@ mod tests {
     /// what is kept of others.
     #[tokio::test(start_paused = true)]
     async fn a_clock_set_by_an_hour_ends_what_is_kept_of_a_person() {
-        let person = |r: &Rig| {
-            let cookie = r.headers[header::COOKIE].to_str().unwrap();
-            let auth = r.app.auth.get().unwrap();
-            auth.person(Some(cookie), now()).unwrap()
-        };
         for by in [-3600, 3600] {
             let r = rig(1).await;
-            let jules = person(&r);
+            let jules = r.person();
             assert!(r.app.right_to(&jules, WEB).await.is_ok(), "{by}");
             let mut body = r.open().await;
             assert!(!ends(&mut body, 40).await, "{by}: it ended before");
@@ -643,14 +580,15 @@ mod tests {
             tokio::time::sleep(Duration::from_secs(1)).await;
             let before = r.site.calls(FACTS);
             for _ in 0..2 {
-                assert!(r.app.right_shared(&jules, WEB).await.is_err(), "{by}");
+                let asked = r.app.right_ahead(&jules, WEB, ticket_acts::KEEP);
+                assert!(asked.await.is_err(), "{by}");
             }
             assert_eq!(r.site.calls(FACTS) - before, 1, "{by}");
 
             let r = rig(9).await;
             r.app.obeya_kept.let_in(WEB, "another");
             r.older(by);
-            assert!(r.app.right_to(&person(&r), WEB).await.is_ok(), "{by}");
+            assert!(r.app.right_to(&r.person(), WEB).await.is_ok(), "{by}");
             let other = r.app.obeya_kept.may_read(WEB, "another");
             assert!(other.is_none(), "{by}: the other's stayed");
         }
@@ -663,10 +601,9 @@ mod tests {
     async fn a_slow_read_ends_no_answer_that_came_meanwhile() {
         let gate = Gate::new();
         let mut r = rig_with(1, FACTS, Fault::Held(gate)).await;
-        let cookie = r.headers[header::COOKIE].to_str().unwrap();
-        let slow = r.app.auth.get().unwrap().person(Some(cookie), now());
+        let slow = r.person();
         r.older(ticket_acts::KEEP);
-        let (app, slow) = (Arc::clone(&r.app), slow.unwrap());
+        let app = Arc::clone(&r.app);
         let read = tokio::spawn(async move { app.right_to(&slow, WEB).await });
         tokio::task::spawn_blocking(move || gate.arrived())
             .await
@@ -714,11 +651,7 @@ mod tests {
             let case = format!("{newer:?}, {waits}");
             let gate = Gate::new();
             let r = rig_with(1, FACTS, Fault::Held(gate)).await;
-            let access = workshop_sync::obeya::ObeyaAccess::new(String::new(), "key".into());
-            r.app.obeya_with(access.with_factories([WEB.to_owned()]));
-            let cookie = r.headers[header::COOKIE].to_str().unwrap();
-            let jules = r.app.auth.get().unwrap().person(Some(cookie), now());
-            let jules = jules.unwrap();
+            let jules = r.person();
             r.older(ticket_acts::KEEP);
 
             let (app, who) = (Arc::clone(&r.app), jules.clone());
@@ -781,31 +714,14 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_frame_sessions_stream_ends_with_the_right_to_read() {
         let r = rig(9).await;
-        let access = workshop_sync::obeya::ObeyaAccess::new(String::new(), "key".into());
-        r.app.obeya_with(access.with_factories([WEB.to_owned()]));
-        let auth = r.app.auth.get().unwrap();
-        let cookie = r.headers[header::COOKIE].to_str().unwrap();
-        let jules = auth.person(Some(cookie), now()).unwrap();
-        let verifier = "v".repeat(64);
-        let session = || {
-            let challenge = auth::challenge(&verifier);
-            let code = auth.frame_code(Seat::Obeya, &jules, &challenge, now());
-            let code = code.unwrap();
-            auth.frame_take(Seat::Obeya, &code, &verifier, now())
-                .unwrap()
-        };
-        let open = |session: String| {
-            let app = Arc::clone(&r.app);
-            let req = Request::new(Full::new(Bytes::new()));
-            app.obeya_factory(&Method::GET, "acme-web/events", req, jules.clone(), session)
-        };
+        let open = |session: String| r.at_obeya(r.person(), session);
         let rest = async |body: Out| {
             let all = tokio::time::timeout(Duration::from_secs(16), body.collect());
             let all = all.await.expect("it went on").unwrap().to_bytes();
             String::from_utf8_lossy(&all).into_owned()
         };
 
-        let mut body = open(session()).await.into_body();
+        let mut body = open(r.frame()).await.into_body();
         body.frame().await.expect("the queue").unwrap();
         r.older(ticket_acts::KEEP);
         assert!(!ends(&mut body, 40).await, "it ended for a reader");
@@ -813,49 +729,68 @@ mod tests {
         r.app.obeya_kept.answered(false);
         let said = rest(body).await;
         assert!(!said.contains("signed_out"), "{said}");
-        let next = open(session()).await;
+        let next = open(r.frame()).await;
         assert_eq!(next.status(), StatusCode::FORBIDDEN);
 
         r.app.obeya_kept.answered(true);
-        let id = session();
+        let id = r.frame();
         let body = open(id.clone()).await.into_body();
-        auth.frame_end(Seat::Obeya, &id, now());
+        assert!(r.app.people.frame_end(Seat::Obeya.name(), &id));
         let said = rest(body).await;
         assert_eq!(said.matches("event: signed_out").count(), 1, "{said}");
     }
 
-    /// A sign-out ends the frame sessions of the login. Their streams end
-    /// with that word and ask nothing, and the person's sign-in in another
-    /// browser stays.
+    /// A stream of a factory without a chat, whose repository the workshop does
+    /// not know, goes on for the people on the factory's own list alone.
+    #[tokio::test(start_paused = true)]
+    async fn a_chatless_factorys_stream_ends_for_who_leaves_its_list() {
+        const API: &str = "acme-api";
+        let r = rig(9).await;
+        lock(&r.app.board.known).factories.insert(API.to_owned());
+        let file = r._d.path().join("instance.env");
+        let listed = |names: &str| {
+            std::fs::write(&file, format!("TEHAS_ALLOWED_LABELERS=\"{names}\"\n")).unwrap();
+            let setup = TicketSetup {
+                factory: API.to_owned(),
+                repo: String::new(),
+                tickets: settings::Tickets::Managed,
+                markers: Default::default(),
+                machine: Default::default(),
+            };
+            let instance = file.clone();
+            r.app
+                .read_labellers(&[labellers::Chatless { setup, instance }]);
+        };
+        listed("jules mona");
+        let (_tx, rx) = mpsc::channel(1);
+        let (app, answer) = (Arc::clone(&r.app), Response::new(Out::new(Sse(rx))));
+        let held = app.watched(answer, r.person(), Session::Frame(r.frame()), API);
+        let mut body = held.into_body();
+        assert!(!ends(&mut body, 40).await, "it ended for one on the list");
+        listed("mona");
+        assert!(ends(&mut body, 16).await, "it went on");
+    }
+
+    /// A sign-out ends the frame sessions of its sign-in. Their streams end with
+    /// that word and ask nothing, and the person's sign-in in another browser
+    /// stays.
     #[tokio::test(start_paused = true)]
     async fn a_sign_out_leaves_the_sign_in_of_another_browser() {
-        let r = rig(9).await;
-        let access = workshop_sync::obeya::ObeyaAccess::new(String::new(), "key".into());
-        r.app.obeya_with(access.with_factories([WEB.to_owned()]));
-        let auth = &r.app.auth.get().unwrap().auth;
-        let here = "http://industry.example.org";
-        let other = r.headers[header::COOKIE].to_str().unwrap();
+        let mut r = rig(9).await;
+        let other = r.handle.clone();
         // The site knows no session of this browser once it is over.
         let jules = auth::Person::new("jules".into(), "gho_fakehere".into());
         r.app.obeya_kept.let_in(WEB, jules.key());
-        let id = auth.session_for(jules.clone(), now()).unwrap();
-        let verifier = "v".repeat(64);
-        let code = auth.frame_code(Seat::Obeya, &jules, &auth::challenge(&verifier), now());
-        let frame = auth.frame_take(Seat::Obeya, &code.unwrap(), &verifier, now());
-        let req = Request::new(Full::new(Bytes::new()));
-        let app = Arc::clone(&r.app);
-        let open = app.obeya_factory(&Method::GET, "acme-web/events", req, jules, frame.unwrap());
-        let mut body = open.await.into_body();
-        body.frame().await.expect("the queue").unwrap();
-
+        r.opens(jules, Moment::now());
+        let body = r.open().await;
         r.older(ticket_acts::KEEP);
-        auth.sign_out(Some(&format!("industry_session={id}")), now());
+        r.app.people.end(&r.handle);
         let rest = tokio::time::timeout(Duration::from_secs(16), body.collect());
         let rest = rest.await.expect("it went on").unwrap().to_bytes();
         let rest = String::from_utf8_lossy(&rest);
         assert_eq!(rest.matches("event: signed_out").count(), 1, "{rest}");
         assert!(lock(&r.app.asked.0).is_empty(), "it asked");
-        assert!(auth.alive(here, other, now()), "the other sign-in went");
+        assert!(r.person_of(&other).is_some(), "the other sign-in went");
     }
 
     /// Every stream of a person ends when the ask comes back with a no,
@@ -877,9 +812,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_stream_ends_when_the_ask_says_that_its_person_may_not_read() {
         let r = rig(9).await;
-        let auth = r.app.auth.get().unwrap();
-        let cookie = r.headers[header::COOKIE].to_str().unwrap();
-        let jules = auth.person(Some(cookie), now()).unwrap();
+        let jules = r.person();
         let mut body = r.open().await;
         assert!(!ends(&mut body, 14).await, "it ended before");
         r.hidden.store(true, Relaxed);
@@ -889,58 +822,6 @@ mod tests {
             r.app.obeya_kept.may_read(WEB, jules.key()).map(|w| w.1),
             Some(false)
         );
-    }
-
-    /// What the door answers the chat of the rig's sign-in that asks for its
-    /// stream: None lets it in.
-    async fn door(r: &Rig) -> Option<StatusCode> {
-        let mut headers = r.headers.clone();
-        headers.insert(header::HOST, "chat.example.org".parse().unwrap());
-        let path = "/api/acme-web/events".to_owned();
-        let gate = r.app.page_gate(
-            headers,
-            path,
-            String::new(),
-            Method::GET,
-            caller::CameFrom::default(),
-        );
-        gate.await.map(|a| a.status())
-    }
-
-    /// A chat that is refused asks the door again every 30 seconds. However
-    /// many windows do, the code host is asked once a minute between them and
-    /// the streams that are open, and each reads what came of that. Once it
-    /// answers again they are let in within a minute.
-    #[tokio::test(start_paused = true)]
-    async fn the_chats_that_ask_again_share_the_streams_ask() {
-        let r = rig_with(1, FACTS, Fault::Unreachable).await;
-        let mut open = r.open().await;
-        r.older(ticket_acts::KEEP);
-        let before = r.site.calls(FACTS);
-        for _ in 0..10 {
-            let two = tokio::join!(door(&r), door(&r));
-            assert_eq!(
-                two,
-                (Some(StatusCode::BAD_GATEWAY), Some(StatusCode::BAD_GATEWAY))
-            );
-            assert!(!ends(&mut open, 30).await, "it ended");
-        }
-        assert_eq!(r.site.calls(FACTS) - before, 5);
-        r.app.obeya_kept.answered(true);
-        assert_eq!(door(&r).await, None);
-    }
-
-    /// An ask whose window is closed before the answer goes on, and the next
-    /// window hears what came of it.
-    #[tokio::test(start_paused = true)]
-    async fn an_ask_outlasts_the_window_that_began_it() {
-        let r = rig_with(1, FACTS, Fault::Unreachable).await;
-        r.older(ticket_acts::KEEP);
-        let before = r.site.calls(FACTS);
-        let left = tokio::time::timeout(Duration::ZERO, door(&r)).await;
-        assert!(left.is_err(), "it answered before the window closed");
-        assert_eq!(door(&r).await, Some(StatusCode::BAD_GATEWAY));
-        assert_eq!(r.site.calls(FACTS) - before, 1);
     }
 
     /// Each sign-in is asked about for itself: an ask about the one says
@@ -996,7 +877,7 @@ mod tests {
     async fn an_ask_without_an_answer_holds_no_lines() {
         let gate = Gate::new();
         let r = rig_with(1, FACTS, Fault::Held(gate)).await;
-        let (tx, mut body) = r.fed("/factory/acme-web/live");
+        let (tx, mut body) = r.fed();
         tokio::time::sleep(Duration::from_secs(1)).await;
         r.older(ticket_acts::KEEP);
         for n in 0..3 {
@@ -1017,14 +898,7 @@ mod tests {
     #[tokio::test]
     async fn a_read_about_a_person_has_a_deadline() {
         let r = rig(9).await;
-        let cookie = r.headers[header::COOKIE].to_str().unwrap();
-        let jules = r
-            .app
-            .auth
-            .get()
-            .unwrap()
-            .person(Some(cookie), now())
-            .unwrap();
+        let jules = r.person();
         for (late, answers) in [(20, true), (29, false)] {
             r.older(ticket_acts::KEEP);
             r.world.set_now(At::new(now() + late));
@@ -1040,31 +914,25 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_session_that_ran_out_leaves_the_other_sign_in() {
         let mut r = rig(9).await;
-        let auth = Arc::clone(&r.app.auth.get().unwrap().auth);
-        let here = "http://industry.example.org";
-        let door = |cookie| Session::Door {
-            site: here.to_owned(),
-            cookie,
-        };
-        let other = r.headers[header::COOKIE].to_str().unwrap().to_owned();
-        // The site does not know this token.
+        let other = r.handle.clone();
+        // The site does not know this token. Whoever signs in has one that is good
+        // for a minute at the least, so this sign-in is an older one.
         let ends_at = now() + 2;
         let token = "gho_fakeshort".to_owned();
         let short = auth::Person::signed_in("jules".into(), "1".into(), token, ends_at);
         r.app.obeya_kept.let_in(WEB, short.key());
-        let id = auth.session_for(short.clone(), now()).unwrap();
-        let cookie = format!("industry_session={id}");
-        r.headers.insert(header::COOKIE, cookie.parse().unwrap());
+        let mut then = Moment::now();
+        then.wall -= 100;
+        r.opens(short, then);
+        let short = r.person();
         // It says nothing, so the look every 15 seconds alone ends it.
-        let (_tx, mut body) = r.fed("/factory/acme-web/live");
+        let (_tx, mut body) = r.fed();
         assert!(!ends(&mut body, 1).await, "it ended before");
-        let watch = Watch {
+        let watch = |r: &Rig, person| Watch {
             app: Arc::clone(&r.app),
-            person: Some((short, door(cookie))),
-            page: Some(FactoryPage {
-                factory: WEB.to_owned(),
-                signed_in: false,
-            }),
+            person,
+            session: Session::Handle(Box::new(|| true)),
+            factory: WEB.to_owned(),
         };
         while now() < ends_at {
             std::thread::sleep(Duration::from_millis(50));
@@ -1073,20 +941,15 @@ mod tests {
         assert!(ends(&mut body, 16).await, "it went on");
         // An ask counts for all streams of the sign-in for a minute.
         assert!(lock(&r.app.asked.0).is_empty(), "it asked");
-        watch.ask().await;
-        assert!(auth.alive(here, &other, now()), "the other sign-in went");
+        watch(&r, short).ask().await;
+        assert!(r.person_of(&other).is_some(), "the other sign-in went");
 
         let refused = auth::Person::new("jules".into(), "gho_fakegone".into());
         r.app.obeya_kept.let_in(WEB, refused.key());
         r.older(ticket_acts::KEEP);
-        let id = auth.session_for(refused.clone(), now()).unwrap();
-        let cookie = format!("industry_session={id}");
-        let watch = Watch {
-            person: Some((refused, door(cookie))),
-            ..watch
-        };
-        watch.ask().await;
-        assert!(!auth.alive(here, &other, now()), "the account stayed");
+        r.opens(refused, Moment::now());
+        watch(&r, r.person()).ask().await;
+        assert!(r.person_of(&other).is_none(), "the account stayed");
     }
 
     /// An ask beside a stream has nobody waiting for its answer. A token that
@@ -1096,22 +959,19 @@ mod tests {
     async fn an_ask_beside_a_stream_ends_the_sign_ins_it_finds_refused() {
         let mut r = rig_with(1, FACTS, Fault::SignedOut).await;
         let mut body = r.open().await;
-        let here = "http://industry.example.org";
-        let own = r.headers[header::COOKIE].to_str().unwrap().to_owned();
+        let own = r.handle.clone();
         r.signs_in("1");
-        let same = r.headers[header::COOKIE].to_str().unwrap().to_owned();
+        let same = r.handle.clone();
         r.signs_in("2");
-        let next = r.headers[header::COOKIE].to_str().unwrap().to_owned();
         assert!(!ends(&mut body, 14).await, "it ended before");
         r.older(ticket_acts::KEEP);
         assert!(ends(&mut body, 16).await, "it went on");
-        let auth = r.app.auth.get().unwrap();
-        assert!(!auth.alive(here, &own, now()), "its own sign-in stayed");
+        assert!(r.person_of(&own).is_none(), "its own sign-in stayed");
+        assert!(r.person_of(&same).is_none(), "the account's other stayed");
         assert!(
-            !auth.alive(here, &same, now()),
-            "the account's other stayed"
+            r.person_of(&r.handle).is_some(),
+            "another account's sign-in went"
         );
-        assert!(auth.alive(here, &next, now()), "another account's went");
     }
 
     /// Several windows of a sign-in share one question, and each hears that it
@@ -1135,42 +995,7 @@ mod tests {
     }
 
     /// A question that was lent no token, for its person had signed out, was
-    /// refused nothing: the ask beside a stream ends no other sign-in.
-    #[tokio::test(start_paused = true)]
-    async fn an_ask_that_was_lent_no_token_ends_no_other_sign_in() {
-        let mut r = rig(9).await;
-        let here = "http://industry.example.org";
-        let own = r.headers[header::COOKIE].to_str().unwrap().to_owned();
-        r.signs_in("1");
-        let beside = r.headers[header::COOKIE].to_str().unwrap().to_owned();
-        let auth = Arc::clone(&r.app.auth.get().unwrap().auth);
-        let person = auth.person(Some(&own), now()).unwrap();
-        r.older(ticket_acts::KEEP);
-        let watch = Watch {
-            app: Arc::clone(&r.app),
-            person: Some((
-                person.clone(),
-                Session::Door {
-                    site: here.to_owned(),
-                    cookie: own.clone(),
-                },
-            )),
-            page: Some(FactoryPage {
-                factory: WEB.to_owned(),
-                signed_in: false,
-            }),
-        };
-        auth.sign_out(Some(&own), now());
-        // What the lender answers, and the site after it.
-        assert!(auth.person_by_key(person.key(), now()).is_none());
-        let key = tehas_ports::PersonKey::new(person.key().to_owned());
-        r.world.sign_out(&key);
-        watch.ask().await;
-        assert!(auth.alive(here, &beside, now()), "the other sign-in went");
-    }
-
-    /// The same for a stream of the program. What its question was answered is
-    /// told once: a second time would count as another question's, and end the
+    /// refused nothing. What a stream's question was answered is told once: a second time would count as another question's, and end the
     /// person's other sign-in.
     #[tokio::test(start_paused = true)]
     async fn one_question_of_a_stream_of_the_program_counts_once() {
@@ -1186,11 +1011,9 @@ mod tests {
         let person = named(&own).unwrap();
         let watch = Watch {
             app: Arc::clone(&r.app),
-            person: Some((person.clone(), Session::Handle(Box::new(|| true)))),
-            page: Some(FactoryPage {
-                factory: WEB.to_owned(),
-                signed_in: false,
-            }),
+            person: person.clone(),
+            session: Session::Handle(Box::new(|| true)),
+            factory: WEB.to_owned(),
         };
         people.end(own.expose());
         // What the lender answers. The site knows no such person after it.
@@ -1202,41 +1025,27 @@ mod tests {
     async fn shared(first_left: bool, signs_out: bool) {
         let gate = Gate::new();
         let mut r = rig_with(1, FACTS, Fault::Held(gate)).await;
-        let here = "http://industry.example.org";
-        let cookie = |r: &Rig| r.headers[header::COOKIE].to_str().unwrap().to_owned();
-        let auth = Arc::clone(&r.app.auth.get().unwrap().auth);
-        let key = |cookie: &str| {
-            let who = auth.person(Some(cookie), now()).unwrap();
+        let key = |r: &Rig, handle: &str| {
+            let who = r.person_of(handle).unwrap();
             tehas_ports::PersonKey::new(who.key().to_owned())
         };
-        let (old, mut headers) = (cookie(&r), r.headers.clone());
-        headers.insert(header::HOST, "chat.example.org".parse().unwrap());
+        let old = r.handle.clone();
         r.signs_in("1");
-        let beside = cookie(&r);
+        let beside = r.handle.clone();
         r.older(ticket_acts::KEEP);
-        let app = Arc::clone(&r.app);
-        let ask = |headers: &HeaderMap| {
-            let (app, headers) = (Arc::clone(&app), headers.clone());
-            tokio::spawn(async move {
-                let path = "/api/acme-web/events".to_owned();
-                let from = caller::CameFrom::default();
-                app.page_gate(headers, path, String::new(), Method::GET, from)
-                    .await
-            })
-        };
-        let first = ask(&headers);
+        let first = tokio::spawn(r.chat(&old));
         tokio::task::spawn_blocking(move || gate.arrived())
             .await
             .unwrap();
         r.signs_in("1");
-        let newer = cookie(&r);
-        let joined = ask(&headers);
+        let newer = r.handle.clone();
+        let joined = tokio::spawn(r.chat(&old));
         for _ in 0..50 {
             tokio::task::yield_now().await;
         }
-        let its = key(&old);
+        let its = key(&r, &old);
         if signs_out {
-            auth.sign_out(Some(&old), now());
+            r.app.people.end(&old);
         }
         r.world.sign_out(&its);
         if first_left {
@@ -1245,207 +1054,36 @@ mod tests {
         gate.open();
         let left = (!first_left).then_some(first);
         for window in std::iter::once(joined).chain(left) {
-            let said = window.await.unwrap().map(|a| a.status());
-            assert_eq!(said, Some(StatusCode::UNAUTHORIZED));
+            assert_eq!(window.await.unwrap(), Some(401));
         }
-        assert!(!auth.alive(here, &old, now()), "its own stayed");
-        assert!(!auth.alive(here, &beside, now()), "an older one stayed");
-        assert!(auth.alive(here, &newer, now()), "the newer one went");
-        assert_eq!(door(&r).await, None);
-        r.world.sign_out(&key(&newer));
+        assert!(r.person_of(&old).is_none(), "its own stayed");
+        assert!(r.person_of(&beside).is_none(), "an older one stayed");
+        assert!(r.person_of(&newer).is_some(), "the newer one went");
+        assert_eq!(r.chat(&newer).await, None);
+        r.world.sign_out(&key(&r, &newer));
         r.older(ticket_acts::KEEP);
-        assert_eq!(door(&r).await, Some(StatusCode::UNAUTHORIZED));
-        assert!(!auth.alive(here, &newer, now()), "it stayed");
+        assert_eq!(r.chat(&newer).await, Some(401));
+        assert!(r.person_of(&newer).is_none(), "it stayed");
     }
 
-    /// A relayed stream comes whole for as long as its person is signed in,
-    /// however long and large it is, and ends with the session.
+    /// Where the repository is public a stream of a person is for its readers all
+    /// the same: it ends for whom the code host refuses, and Obeya takes no ticket
+    /// of theirs.
     #[tokio::test(start_paused = true)]
-    async fn a_relayed_stream_lasts_as_long_as_the_session() {
-        let r = rig(1).await;
-        let (tx, mut body) = r.fed("/relay/obeya/f/acme-web/events");
-        let block = Bytes::from(vec![b'x'; 1024 * 1024]);
-        for _ in 0..30 {
-            tokio::time::sleep(Duration::from_secs(60)).await;
-            tx.send(block.clone()).await.unwrap();
-            let got = body.frame().await.expect("it goes on").unwrap();
-            assert_eq!(got.into_data().unwrap(), block);
-        }
-        let cookie = r.headers[header::COOKIE].to_str().unwrap();
-        r.app.auth.get().unwrap().sign_out(Some(cookie), now());
-        assert!(ends(&mut body, 16).await, "it went on");
-        assert!(tx.is_closed(), "the other end is still open");
-    }
-
-    /// The landing page's own stream is of no factory. It goes on while its
-    /// person is signed in and ends with the sign-out.
-    #[tokio::test(start_paused = true)]
-    async fn the_landing_page_s_stream_ends_with_the_sign_out() {
-        let r = rig(1).await;
-        let (_tx, mut body) = r.fed("/live");
-        assert!(!ends(&mut body, 40).await, "it ended");
-        let cookie = r.headers[header::COOKIE].to_str().unwrap();
-        r.app.auth.get().unwrap().sign_out(Some(cookie), now());
-        assert!(ends(&mut body, 16).await, "it went on");
-    }
-
-    /// So it does beside a cookie in another script.
-    #[tokio::test(start_paused = true)]
-    async fn a_stream_is_held_beside_a_cookie_in_another_script() {
-        let mut r = rig(1).await;
-        let ours = r.headers[header::COOKIE].to_str().unwrap().to_owned();
-        let both = HeaderValue::from_bytes(format!("a=\u{e9}; {ours}").as_bytes());
-        r.headers.insert(header::COOKIE, both.unwrap());
-        let (_tx, mut body) = r.fed("/relay/obeya/f/acme-web/events");
-        assert!(!ends(&mut body, 40).await, "it ended");
-        r.app.auth.get().unwrap().sign_out(Some(&ours), now());
-        assert!(ends(&mut body, 16).await, "it went on");
-    }
-
-    /// The door watches a stream under a name that the host's proxy serves
-    /// as under the workshop's own: it ends with the sign-out.
-    #[tokio::test(start_paused = true)]
-    async fn a_stream_under_a_proxys_name_ends_with_the_sign_out() {
-        for (host, path) in [
-            ("chat.tehas", "/api/acme-web/events?viewer=wa"),
-            ("industry.tehas", "/factory/acme-web/live"),
-        ] {
-            let r = rig(9).await;
-            let ours = r.headers[header::COOKIE].to_str().unwrap();
-            let mut req = Request::get(path)
-                .header(header::HOST, host)
-                .header(header::COOKIE, ours)
-                .body(axum::body::Body::empty())
-                .unwrap();
-            req.extensions_mut().insert(caller::CameFrom(None, true));
-            let answer = Arc::clone(&r.app).ask_door(req).await;
-            assert_eq!(answer.status(), StatusCode::OK, "{host}");
-            let mut body = answer.into_body();
-            assert!(!ends(&mut body, 40).await, "it ended: {host}");
-            r.app.auth.get().unwrap().sign_out(Some(ours), now());
-            assert!(ends(&mut body, 16).await, "it went on: {host}");
-        }
-    }
-
-    /// The chat's stream says nothing without a sign-in, also where the
-    /// repository is public, and ends: so does one whose sign-in ended
-    /// between the door and the stream's first look. A page that follows the
-    /// repository keeps its own.
-    #[tokio::test(start_paused = true)]
-    async fn a_chat_s_stream_needs_a_sign_in_also_where_the_repository_is_public() {
-        for (host, path, stays) in [
-            ("chat.example.org", "/api/acme-web/events", false),
-            ("industry.example.org", "/factory/acme-web/live", true),
-        ] {
-            let mut r = rig(9).await;
-            let site: Arc<dyn Site> = Arc::new(FakeSite::new(&World::new()));
-            r.app
-                .read_public_words(&[(WEB.to_owned(), site)].into())
-                .await;
-            assert!(r.app.open_to_anyone(WEB));
-            r.headers.insert(header::HOST, host.parse().unwrap());
-            let line = Bytes::from("data: a line\n\n");
-
-            // Signed in both go on, and end with the sign-out.
-            let (tx, mut body) = r.fed(path);
-            tx.send(line.clone()).await.unwrap();
-            let got = body.frame().await.expect("it goes on").unwrap();
-            assert_eq!(got.into_data().unwrap(), line, "{path}");
-            assert!(!ends(&mut body, 40).await, "it ended: {path}");
-            let cookie = r.headers[header::COOKIE].to_str().unwrap();
-            r.app.auth.get().unwrap().sign_out(Some(cookie), now());
-            assert!(ends(&mut body, 16).await, "it went on: {path}");
-
-            // With the cookie of the sign-in that ended, and with none.
-            for _ in 0..2 {
-                let (tx, mut body) = r.fed(path);
-                tx.send(line.clone()).await.unwrap();
-                let said = body.frame().await.map(|b| b.unwrap().into_data().unwrap());
-                assert_eq!(said, stays.then(|| line.clone()), "{path}");
-                assert_eq!(ends(&mut body, 40).await, !stays, "{path}");
-                r.headers.remove(header::COOKIE);
-            }
-        }
-    }
-
-    /// A ticket's stream wants a person on each site that has it, also where
-    /// the repository is public and the ticket's page answers anybody: one
-    /// whose sign-in ended before the stream's first look says nothing and
-    /// ends. The factory's live stream goes on for somebody not signed in.
-    #[tokio::test(start_paused = true)]
-    async fn a_ticket_s_stream_needs_a_sign_in_also_where_the_repository_is_public() {
-        let mut r = rig(9).await;
-        let site: Arc<dyn Site> = Arc::new(FakeSite::new(&World::new()));
-        r.app
-            .read_public_words(&[(WEB.to_owned(), site)].into())
-            .await;
-        assert!(r.app.open_to_anyone(WEB));
-        let cookie = r.headers[header::COOKIE].to_str().unwrap();
-        r.app.auth.get().unwrap().sign_out(Some(cookie), now());
-        let line = Bytes::from("data: a line\n\n");
-        let mut wrong = Vec::new();
-        // With the cookie of the sign-in that ended, and with none.
-        for with in ["an ended sign-in", "no cookie"] {
-            for (host, path, stays) in [
-                ("industry", "/api/acme-web/ticket/9/events", false),
-                ("chat", "/api/acme-web/ticket/9/events", false),
-                ("acme-web-host", "/api/ticket/9/events", false),
-                ("industry", "/factory/acme-web/live", true),
-            ] {
-                let name = format!("{host}.example.org");
-                r.headers.insert(header::HOST, name.parse().unwrap());
-                let (tx, mut body) = r.fed(path);
-                tx.send(line.clone()).await.unwrap();
-                let said = body.frame().await.map(|b| b.unwrap().into_data().unwrap());
-                let ended = ends(&mut body, 16).await;
-                if said != stays.then(|| line.clone()) || ended == stays {
-                    wrong.push(format!(
-                        "{host}{path} with {with}: {said:?}, ended: {ended}"
-                    ));
-                }
-            }
-            r.headers.remove(header::COOKIE);
-        }
-        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-    }
-
-    /// The repository being public, the factory's live stream goes on for whom
-    /// the code host refuses as for nobody signed in, and ends with their
-    /// sign-in. What is for a person ends, and Obeya takes no ticket of theirs.
-    #[tokio::test(start_paused = true)]
-    async fn whom_the_code_host_refuses_keeps_the_live_stream_of_a_public_repository() {
-        for (host, path, stays) in [
-            ("industry", "/factory/acme-web/live", true),
-            ("industry", "/api/acme-web/ticket/9/events", false),
-            ("chat", "/api/acme-web/events", false),
-        ] {
-            let mut r = rig_with(1, FACTS, Fault::Forbidden).await;
-            let site: Arc<dyn Site> = Arc::new(FakeSite::new(&World::new()));
-            r.app
-                .read_public_words(&[(WEB.to_owned(), site)].into())
-                .await;
-            assert!(r.app.open_to_anyone(WEB));
-            let name = format!("{host}.example.org");
-            r.headers.insert(header::HOST, name.parse().unwrap());
-            let (_tx, mut body) = r.fed(path);
-            r.older(ticket_acts::KEEP);
-            assert_eq!(ends(&mut body, 60).await, !stays, "{path}");
-            let cookie = r.headers[header::COOKIE].to_str().unwrap();
-            r.app.auth.get().unwrap().sign_out(Some(cookie), now());
-            assert!(ends(&mut body, 16).await, "it went on: {path}");
-        }
-
+    async fn whom_the_code_host_refuses_has_no_stream_of_a_public_repository() {
         let r = rig_with(1, FACTS, Fault::Forbidden).await;
         let site: Arc<dyn Site> = Arc::new(FakeSite::new(&World::new()));
         r.app
             .read_public_words(&[(WEB.to_owned(), site)].into())
             .await;
+        assert!(r.app.open_to_anyone(WEB));
+        let (_tx, mut frames) = r.fed();
+        let mut programs = OfProgram::open(&r).await;
         r.older(ticket_acts::KEEP);
-        let access = workshop_sync::obeya::ObeyaAccess::new(String::new(), "key".into());
-        r.app.obeya_with(access.with_factories([WEB.to_owned()]));
-        let auth = r.app.auth.get().unwrap();
-        let cookie = r.headers[header::COOKIE].to_str().unwrap();
-        let jules = auth.person(Some(cookie), now()).unwrap();
+        for body in [&mut frames, &mut programs.body] {
+            assert!(ends(body, 60).await, "it went on");
+        }
+        let jules = r.person();
         for (method, rest) in [
             (Method::POST, "file"),
             (Method::POST, "ticket/9/act"),
@@ -1463,19 +1101,6 @@ mod tests {
         assert_eq!(r.world.wrote(), World::new().wrote());
     }
 
-    /// An open stream is no use of the session: it ends with it.
-    #[tokio::test]
-    async fn an_open_stream_does_not_keep_a_session() {
-        let r = rig(1).await;
-        let auth = r.app.auth.get().unwrap();
-        let cookie = r.headers[header::COOKIE].to_str().unwrap();
-        let here = "http://industry.example.org";
-        let later = now() + auth::IDLE;
-        assert!(auth.alive(here, cookie, later));
-        assert!(!auth.alive(here, cookie, later + 60));
-        assert!(auth.person_at(here, Some(cookie), later + 60).is_none());
-    }
-
     /// A stream of the program for the rig's person, whose handle lives until
     /// the test says otherwise.
     struct OfProgram {
@@ -1486,9 +1111,7 @@ mod tests {
 
     impl OfProgram {
         async fn open(r: &Rig) -> OfProgram {
-            let auth = r.app.auth.get().unwrap();
-            let cookie = r.headers[header::COOKIE].to_str().unwrap();
-            let person = auth.person(Some(cookie), now()).unwrap();
+            let person = r.person();
             let lives = Arc::new(AtomicBool::new(true));
             let (says, rx) = mpsc::channel(1);
             let answer = Response::new(Out::new(Sse(rx)));
@@ -1559,9 +1182,7 @@ mod tests {
             assert!(began.elapsed() < Duration::from_secs(10), "nothing asked");
             tokio::task::yield_now().await;
         }
-        let cookie = r.headers[header::COOKIE].to_str().unwrap();
-        let person = r.app.auth.get().unwrap().person(Some(cookie), now());
-        let (app, person) = (Arc::clone(&r.app), person.unwrap());
+        let (app, person) = (Arc::clone(&r.app), r.person());
         let call = tokio::spawn(async move { app.press_gate(&person, WEB).await.is_none() });
         for _ in 0..50 {
             tokio::task::yield_now().await;

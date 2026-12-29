@@ -1,8 +1,7 @@
 //! `industry-workshop queue`: how millwright reads and moves a factory's
 //! queue. It asks the workshop on this machine, by the socket for that
 //! factory's sessions ([`workshop::mill_path`]), and has no other way: one that
-//! is not there, refuses, or does not answer is an error that is said. At the
-//! people's address another program could have the free port.
+//! is not there, refuses, or does not answer is an error that is said.
 
 use std::fmt;
 use std::io;

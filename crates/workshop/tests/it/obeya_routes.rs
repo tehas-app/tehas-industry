@@ -4,7 +4,6 @@
 //! filing and the live stream, with GitHub stood in for.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -26,7 +25,7 @@ use tehas_ports::{
 };
 use testing::TestDir;
 use tokio::io::AsyncWrite;
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::TcpListener;
 use tokio::sync::broadcast;
 use workshop::web::App;
 use workshop::web::{BODY_MAX, page_ask};
@@ -1326,11 +1325,7 @@ struct Rig {
     tracker: Arc<Tracker>,
     heard: Arc<Heard>,
     store: Arc<Store>,
-    /// The old web server with its sign-in and a cookie of jules's there, for
-    /// the tests that still ask it.
-    addr: SocketAddr,
     auth: Arc<Auth>,
-    cookie: String,
 }
 
 /// The workshop with Obeya on for `FACTORY` alone, jules signed in; synced and
@@ -1491,14 +1486,6 @@ async fn rig_reporting(
             BTreeMap::new(),
         );
     }
-    // A sign-in of its own, so that neither lives by the other.
-    let old = person("jules", TOKEN);
-    tracker.sign_in(&old);
-    report.register(&old);
-    let id = auth.session_for(old, now()).unwrap();
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(Arc::clone(&app).serve(listener));
     let doors = Doors::of(&app, dir.path());
     let mine = doors.handle(jules.clone());
     Rig {
@@ -1516,9 +1503,7 @@ async fn rig_reporting(
         tracker,
         heard,
         store,
-        addr,
         auth,
-        cookie: format!("industry_session={id}"),
     }
 }
 
@@ -1539,21 +1524,6 @@ impl Rig {
         let body = Full::new(Bytes::from(body));
         let ask = (method, LANDING, path);
         self.doors.open(ask, None, headers, body).await
-    }
-
-    /// What the old web server answers on the landing site, as far as the
-    /// answer's head, for the tests that still ask it.
-    async fn old(
-        &self,
-        method: &str,
-        path: &str,
-        headers: &[(&str, &str)],
-        body: Option<Value>,
-    ) -> hyper::Response<Incoming> {
-        let stream = TcpStream::connect(self.addr).await.unwrap();
-        let body = body.map(|b| b.to_string()).unwrap_or_default();
-        let body = Full::new(Bytes::from(body));
-        crate::doors::send(stream, (method, LANDING, path), headers, body).await
     }
 
     /// The answer to `ask`, an address of the pages, for the sign-in of
@@ -1683,7 +1653,7 @@ async fn every_route_wants_the_key_then_the_session() {
     assert_eq!(body["title"], "sign in first");
     let (status, _) = r.obeya("not-a-session", "GET", "tickets", None).await;
     assert_eq!(status, 401);
-    // A cookie of the old sign-in, or a person's handle, is no session here.
+    // A cookie, or a person's handle, is no session here.
     let (status, _) = r
         .send(
             "GET",
@@ -1691,7 +1661,7 @@ async fn every_route_wants_the_key_then_the_session() {
             &[
                 ("x-industry-annex", "obeya"),
                 ("x-industry-annex-key", OBEYA_KEY),
-                ("cookie", &r.cookie),
+                ("cookie", &format!("industry_session={}", r.mine)),
                 (PERSON, &r.mine),
             ],
             None,
@@ -1744,8 +1714,7 @@ async fn every_answer_says_the_served_apis() {
 
 /// The dispatcher's 400 for a path that is not plain is an answer under
 /// the annex door too when the path is under `/annex/obeya/`, so it says
-/// the served APIs like every other (#2457); the same 400 elsewhere on the
-/// old web server does not.
+/// the served APIs like every other (#2457).
 #[tokio::test]
 async fn a_path_that_is_not_plain_under_the_door_says_the_served_apis() {
     let want = "obeya=2.3,view-list=2.0,a2ui=2.0,gateway=2.0,door=2.1";
@@ -1767,13 +1736,6 @@ async fn a_path_that_is_not_plain_under_the_door_says_the_served_apis() {
         }
     }
     for path in ["/a/../b", "/a/./b", "/a%2fb", "/annex/other/../who"] {
-        let resp = r.old("GET", path, &key, None).await;
-        assert_eq!(resp.status(), 400, "{path}");
-        assert!(
-            !resp.headers().contains_key("x-industry-apis"),
-            "{path}: {:?}",
-            resp.headers()
-        );
         // The port says them with every answer, so it tells no annex by them.
         let got = r.doors.at_the_port(("GET", LANDING, path), &key, "").await;
         assert_eq!(got.headers["x-industry-apis"], want, "{path}");

@@ -1,7 +1,7 @@
 //! `/v1/relay/<annex>/<path>`: one call of a view of an annex, framed on a
 //! page of the program, for the person the call names (the design's 2.4
-//! endpoint 33). The checks, the ask of the annex and the answer are the
-//! relay's of the people's address (`web/relay/program.rs`).
+//! endpoint 33). The checks, the ask of the annex and the answer are in
+//! `web/relay/program.rs`.
 //!
 //! Every path under it answers as the relay does, never with this socket's own
 //! 404: the program tells by the answer whether a write may be done.

@@ -423,7 +423,7 @@ mod tests {
             let mut spans: Vec<(u64, u64)> = Vec::new();
             for n in secs {
                 self.at(n).await;
-                if self.page(f).await.is_some() {
+                if !self.app.open_to_anyone(f) {
                     continue;
                 }
                 match spans.last_mut() {
@@ -432,21 +432,6 @@ mod tests {
                 }
             }
             spans
-        }
-        /// What the gate answers in place of the page of `f`.
-        async fn page(&self, f: &str) -> Option<Response<Out>> {
-            let mut headers = HeaderMap::new();
-            headers.insert(header::HOST, HeaderValue::from_static("industry.tehas"));
-            let path = format!("/factory/{f}");
-            self.app
-                .page_gate(
-                    headers,
-                    path,
-                    String::new(),
-                    Method::GET,
-                    caller::CameFrom::default(),
-                )
-                .await
         }
         fn starts(&self, f: &str) -> Vec<u64> {
             lock(&self.starts).get(f).cloned().unwrap_or_default()
@@ -524,16 +509,14 @@ mod tests {
         assert_eq!(r.starts(WEB), [0, 900, 930, 990, 1050, 1950]);
     }
 
-    /// However old the word of a repository that is not public is, the
-    /// sign-in answers at once and nothing is asked: the same answer as
-    /// with a fresh word and as without any.
+    /// However old the word of a repository that is not public is, it is open to
+    /// nobody at once, and nothing is asked: as with a fresh word and without any.
     #[tokio::test(start_paused = true)]
-    async fn an_old_word_of_a_private_repository_shows_the_sign_in_at_once() {
+    async fn an_old_word_of_a_private_repository_opens_nothing_and_asks_nothing() {
         let r = workshop(&[WEB, "acme-new"], |f, _| match f {
             WEB => (0, Ok(false)),
             _ => (0, FAILED),
         });
-        let mut answers = Vec::new();
         for (n, f) in [
             (1, WEB),
             (299, WEB),
@@ -543,19 +526,11 @@ mod tests {
         ] {
             r.at(n).await;
             let asked = Instant::now();
-            let resp = r.page(f).await.expect("the sign-in");
+            assert_eq!(r.app.reads(None, f, None).await, Reads::No, "{f} at {n} s");
             assert_eq!(asked.elapsed(), Duration::ZERO, "{f} at {n} s waited");
-            let (mut head, body) = resp.into_parts();
-            // The tag is made of the body, which holds the name.
-            head.headers.remove(header::ETAG);
-            let bytes = body.collect().await.unwrap().to_bytes();
-            let body = String::from_utf8_lossy(&bytes).replace(f, "<name>");
-            answers.push((head.status, head.headers, body));
         }
-        assert!(answers[0].2.contains("/auth/signin"), "{}", answers[0].2);
-        assert!(answers.iter().all(|a| *a == answers[0]), "{answers:?}");
         assert_eq!(r.starts(WEB), [0]);
-        assert_eq!(r.site.calls(FACTS), 0, "a page asked");
+        assert_eq!(r.site.calls(FACTS), 0, "a caller asked");
     }
 
     /// The pages of a repository that is private now close with the next
@@ -575,7 +550,7 @@ mod tests {
         r.app.set_known(known(&["acme-api"]));
         r.at(3600).await;
         assert_eq!((r.starts(WEB), r.starts("acme-api").len()), (vec![0], 15));
-        assert!(r.page("acme-api").await.is_none());
+        assert!(r.app.open_to_anyone("acme-api"));
         assert!(!r.app.open_to_anyone(WEB) && lock(&r.app.public_words.0).len() == 1);
     }
 

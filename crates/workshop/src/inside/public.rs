@@ -36,8 +36,8 @@ pub(super) async fn h_public(State(s): State<Arc<Inside>>, req: Request) -> Resp
     };
     parts.uri = Uri::from(path);
     not_for_these(&mut parts.headers);
-    // What this socket's own table wrote down of the call is not the
-    // people's address's to read.
+    // What this socket's own table wrote down of the call is not for
+    // whoever answers it.
     parts.extensions = Extensions::new();
     let answer = Arc::clone(&s.app).passed_on(Request::from_parts(parts, body));
     match answer.await {
@@ -61,7 +61,6 @@ pub(super) fn not_for_these(headers: &mut HeaderMap) {
 mod tests {
     use std::net::{Ipv4Addr, SocketAddr};
 
-    use axum::Router;
     use axum::http::HeaderValue;
     use workshop_sync::Store;
 
@@ -82,9 +81,8 @@ mod tests {
         assert!(headers.contains_key("x-other"));
     }
 
-    /// The names of the headers `with` which `ask` reaches what answers it,
-    /// over a real connection.
-    async fn behind_the_socket<S>(mut stream: S, ask: &str, host: &str, with: &str) -> Vec<String>
+    /// Asks `ask` of `host` with the headers `with`, over a real connection.
+    async fn send<S>(mut stream: S, ask: &str, host: &str, with: &str)
     where
         S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
     {
@@ -95,9 +93,7 @@ mod tests {
         let all = stream.read_to_string(&mut said);
         let all = tokio::time::timeout(std::time::Duration::from_secs(10), all).await;
         all.expect("it stays open").unwrap();
-        let (head, names) = said.split_once("\r\n\r\n").unwrap();
-        assert!(head.starts_with("HTTP/1.1 200 "), "{said}");
-        names.split(' ').map(str::to_owned).collect()
+        assert!(said.starts_with("HTTP/1.1 "), "{said}");
     }
 
     /// A session that hears nothing.
@@ -123,12 +119,6 @@ mod tests {
             .with_host_sites(true);
         app.sign_in_with(Arc::new(auth));
         app.behind(Ipv4Addr::LOCALHOST, redact::Secret::new("5ec2e7"));
-        let names = |headers: HeaderMap| async move {
-            let names: Vec<&str> = headers.keys().map(|k| k.as_str()).collect();
-            names.join(" ")
-        };
-        app.seen_behind_the_sockets(Router::new().fallback(names));
-
         let with = format!(
             "cookie: a=b\r\n{CALLER_HEADER}: 203.0.113.7\r\n{CALLER_WORD}: 5ec2e7\r\nx-other: 1\r\n"
         );
@@ -142,16 +132,15 @@ mod tests {
         let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = port.local_addr().unwrap();
         let socket = AnnexSocket { listener: port };
-        tokio::spawn(serve_annexes_for(app, socket, 1024, |_| true));
+        tokio::spawn(serve_annexes_for(Arc::clone(&app), socket, 1024, |_| true));
 
         let stream = tokio::net::UnixStream::connect(&at).await.unwrap();
         let ask = "GET /v1/public/host/bridge.json";
-        let passed = behind_the_socket(stream, ask, "acme-web.example.org", &with).await;
+        send(stream, ask, "acme-web.example.org", &with).await;
         let stream = tokio::net::TcpStream::connect(addr).await.unwrap();
         let ask = "GET /annex/obeya/serves";
-        let keyed = behind_the_socket(stream, ask, "industry.example.org", &with).await;
-        for names in [passed, keyed] {
-            assert_eq!(names, ["host", "connection", "x-other"]);
-        }
+        send(stream, ask, "industry.example.org", &with).await;
+        let heard = crate::web::lock(&app.heard).clone();
+        assert_eq!(heard, [["host", "connection", "x-other"]; 2]);
     }
 }

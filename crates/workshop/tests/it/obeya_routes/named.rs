@@ -1,86 +1,12 @@
 //! The person a press may name: a page writes in [`LOGIN_HEADER`] whom it was
 //! drawn for. The Interface's program refuses a press for another person than the
 //! one signed in now. Here the name is nobody's: who presses is known by the
-//! handle, or by an annex's session. One test asks the old web server still.
+//! handle, or by an annex's session.
 
 use super::*;
 use settings::view::annex::LOGIN_HEADER;
 
-const CHAT: &str = "chat.example.org";
 const ACCOUNT_HEADER: &str = "x-industry-account";
-
-impl Rig {
-    /// What the old web server answers jules's browser that asks `host` from a
-    /// window of that site, with the headers of `named` too.
-    async fn browser_asks(
-        &self,
-        (method, host, path): Ask<'_>,
-        body: &Value,
-        named: &[(&str, &str)],
-    ) -> (u16, Value) {
-        let stream = TcpStream::connect(self.addr).await.unwrap();
-        let origin = format!("http://{host}");
-        let mut with = vec![
-            ("origin", origin.as_str()),
-            ("cookie", self.cookie.as_str()),
-            ("x-viewer", "window-1"),
-        ];
-        with.extend(named);
-        let body = Full::new(Bytes::from(body.to_string()));
-        let got = crate::doors::send(stream, (method, host, path), &with, body).await;
-        let status = got.status().as_u16();
-        let bytes = got.into_body().collect().await.unwrap().to_bytes();
-        let said = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
-        (status, said)
-    }
-}
-
-/// Every press there is, on each site that has it.
-pub(super) fn presses() -> Vec<(&'static str, String, Value)> {
-    let api = format!("/api/{FACTORY}");
-    let act = format!("{api}/ticket/432/act");
-    let log = json!({"kind": "log", "text": "Noted."});
-    let pin = json!({"kind": "pin", "pin": {"issue": 432}, "at": 0});
-    vec![
-        (LANDING, act.clone(), log.clone()),
-        (LANDING, act.clone(), json!({"kind": "top"})),
-        (LANDING, act.clone(), json!({"kind": "start"})),
-        (CHAT, act, log),
-        (CHAT, format!("{api}/say"), json!({"text": "hello"})),
-        (CHAT, format!("{api}/waits"), json!({"issue": 431})),
-        (CHAT, format!("{api}/queue"), pin),
-        (CHAT, format!("{api}/control"), json!({})),
-        (
-            LANDING,
-            format!("/factory/{FACTORY}/milestones"),
-            json!({"kind": "assign", "issue": 432, "milestone": 2}),
-        ),
-    ]
-}
-
-/// An empty number of an account says no more than none does: beside another
-/// login, a press and a read are refused all the same.
-#[tokio::test]
-async fn another_login_is_refused_where_the_account_is_empty() {
-    let r = rig().await;
-    let presses = presses().into_iter().map(|p| ("POST", p.0, p.1, p.2));
-    let reads = [(LANDING, "/usage.json"), (CHAT, "/api/factories")];
-    let reads = reads.map(|(host, path)| ("GET", host, path.to_owned(), Value::Null));
-    for (method, host, path, body) in presses.chain(reads) {
-        let ask = (method, host, path.as_str());
-        for named in [
-            &[(LOGIN_HEADER, "teammate")][..],
-            &[(LOGIN_HEADER, "teammate"), (ACCOUNT_HEADER, "")],
-        ] {
-            let (status, said) = r.browser_asks(ask, &body, named).await;
-            let title = said["title"].as_str().unwrap_or_default();
-            assert_eq!(status, 409, "{ask:?} {named:?}: {said}");
-            assert!(title.contains("signed in as jules now"), "{title}");
-        }
-    }
-    assert!(r.tracker.world.wrote().is_empty());
-    assert!(r.heard().is_empty());
-}
 
 /// An annex's call has its person in the annex's session: the headers are not
 /// compared there, whoever's cookie rides along, and the annex's sign-in is
@@ -164,12 +90,12 @@ pub(super) fn sources(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) 
     }
 }
 
-/// The headers are read in one place, the check that refuses, and no program
-/// here writes them: so they are in no log line and no record, and go on to no
-/// annex, code host or gateway. xtask is left out: it lists the names of
+/// No program here reads the headers or writes them, for they end at the
+/// Interface's: so they are in no log line and no record, and go on to no annex,
+/// code host or gateway. xtask is left out: it lists the names of
 /// these headers and serves nobody.
 #[test]
-fn the_named_person_is_read_in_one_place() {
+fn the_named_person_is_read_nowhere() {
     let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let mut found = Vec::new();
     for krate in std::fs::read_dir(&crates).unwrap() {
@@ -198,13 +124,9 @@ fn the_named_person_is_read_in_one_place() {
         }
     }
     found.sort();
-    let want = [
-        format!("settings/src/view/annex.rs: pub const LOGIN_HEADER: &str = \"{LOGIN_HEADER}\";"),
-        format!("workshop/src/web.rs: const ACCOUNT_HEADER: &str = \"{ACCOUNT_HEADER}\";"),
-        "workshop/src/web.rs: let account = req.headers().get(ACCOUNT_HEADER);".to_owned(),
-        "workshop/src/web.rs: let named = req.headers().get(settings::view::annex::LOGIN_HEADER);"
-            .to_owned(),
-    ];
+    let want = [format!(
+        "settings/src/view/annex.rs: pub const LOGIN_HEADER: &str = \"{LOGIN_HEADER}\";"
+    )];
     assert_eq!(found, want);
 }
 

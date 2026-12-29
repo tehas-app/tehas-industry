@@ -1,7 +1,6 @@
 //! The relay as the Interface's program asks for it on its own socket
-//! (`crate::inside`): the same checks, the same ask of the annex and the same
-//! reading of its answer as at the people's address, for the person of a
-//! handle ([`crate::people`]). Here the call may name the factory its view was
+//! (`crate::inside`): for the person of a handle
+//! ([`crate::people`]). The call may name the factory its view was
 //! opened for, which is checked and told to the annex, and an open stream is
 //! looked after until its end ([`pass`]).
 //!

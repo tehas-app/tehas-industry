@@ -1,7 +1,7 @@
 //! The two headers of the program's socket, a person's handle and a window,
 //! count there alone, and not with a call that the program passes on. Sent by
 //! an annex they change no answer and nothing that is kept, and no annex is
-//! sent them. Two tests ask the old web server the same of a browser still.
+//! sent them.
 
 use super::named::sources;
 use super::*;
@@ -13,7 +13,6 @@ use workshop_auth::presence::Window;
 
 const PERSON: &str = "x-industry-person";
 const VIEWER: &str = "x-industry-viewer";
-const CHAT: &str = "chat.example.org";
 const SITE: &str = "acme-web.example.org";
 /// The handles that are good on the socket: of jules, who may do everything
 /// here, and of teammate, who is signed in and no more.
@@ -58,13 +57,6 @@ impl Ask {
             host,
             path: path.to_owned(),
             ..Ask::default()
-        }
-    }
-
-    fn stream(host: &'static str, path: &str, events: usize) -> Ask {
-        Ask {
-            events,
-            ..Ask::get(host, path)
         }
     }
 
@@ -138,8 +130,6 @@ fn status(said: &str) -> u16 {
 /// Who is asked.
 #[derive(Clone, Copy, Debug)]
 enum At {
-    /// The old web server.
-    Old,
     /// The program's socket.
     Socket,
     /// The port for the annexes and the senders.
@@ -150,10 +140,6 @@ impl Rig {
     /// The whole answer to `ask`, sent with `more`.
     async fn told(&self, at: At, ask: &Ask, more: &str) -> String {
         match at {
-            At::Old => {
-                let stream = TcpStream::connect(self.addr).await.unwrap();
-                ask.said(stream, more).await
-            }
             At::Socket => ask.said(self.doors.socket_line().await, more).await,
             At::Port => ask.said(self.doors.port_line().await, more).await,
         }
@@ -173,14 +159,6 @@ impl Rig {
         let uid = nix::unistd::getuid().as_raw();
         doors::program(&self.app, &path, uid, doors::LISTEN, handles);
         path
-    }
-
-    /// The cookie header of teammate.
-    fn teammate_cookie(&self) -> String {
-        let p = teammate();
-        self.tracker.sign_in(&p);
-        let id = self.auth.session_for(p, now()).unwrap();
-        format!("industry_session={id}")
     }
 
     /// Waits until no window is in the presence.
@@ -249,183 +227,6 @@ async fn the_two_headers_count_on_the_socket() {
         let p = tab.presence.lock().unwrap();
         assert_eq!(p.here(now()), 1);
         assert!(p.name(Window::of(NAMED, Some(&r.jules)).as_str()).is_some());
-    })
-    .await;
-}
-
-/// The reads and the streams of the people's address: nobody signed in and
-/// somebody signed in are told what they are told without the headers.
-#[tokio::test]
-async fn a_browser_reads_the_same_with_the_two_headers() {
-    within(async {
-        let r = rig().await;
-        r.socket();
-        r.app.note(FACTORY, "one");
-        let mut asks: Vec<Ask> = [
-            "/",
-            "/factory/acme-web",
-            "/factory/acme-web/usage.json",
-            "/factory/acme-web/milestones.json",
-            "/factory/acme-web/releases.json",
-            "/f/acme-web/t/432",
-            "/api/acme-web/ticket/432",
-        ]
-        .map(|p| Ask::get(LANDING, p))
-        .into();
-        asks.extend(
-            [
-                "/api/factories",
-                "/api/acme-web/lines",
-                "/api/acme-web/queue",
-                "/api/acme-web/waits",
-                "/api/acme-web/ticket/432",
-                "/acme-web/ticket/432",
-                // With no window of its own it is refused as before.
-                "/api/acme-web/events",
-            ]
-            .map(|p| Ask::get(CHAT, p)),
-        );
-        let events = format!("/api/acme-web/events?viewer={OWN}&tail=5");
-        let parts = workshop::PARTS.len();
-        let streams = [
-            Ask::stream(CHAT, &events, 5),
-            Ask::stream(CHAT, "/api/acme-web/ticket/432/events", parts),
-            Ask::stream(LANDING, "/api/acme-web/ticket/432/events", parts),
-            Ask::stream(LANDING, "/live", 1),
-            Ask::stream(LANDING, "/factory/acme-web/live", 1),
-        ];
-        let line = json!({"at": "2026-11-01T12:00:35Z", "live_at": "2026-11-01T12:00:35Z",
-            "in_flight": [], "seconds": null});
-        let line = serde_json::from_value(line).unwrap();
-        r.app.board().set_live(line, now());
-        asks.extend(streams);
-        let teammate = r.teammate_cookie();
-        let mut read = 0;
-        for (who, cookie, handle) in [
-            ("nobody", "", JULES),
-            ("teammate", teammate.as_str(), JULES),
-            ("jules", r.cookie.as_str(), TEAMMATE),
-        ] {
-            for ask in &asks {
-                let mut ask = ask.clone();
-                if !cookie.is_empty() {
-                    ask = ask.with("Cookie", cookie);
-                }
-                // Refused, a stream has no events to wait for.
-                if status(&r.told(At::Old, &ask, "").await) != 200 {
-                    ask.events = 0;
-                }
-                let said = r.alike(At::Old, &ask, who, handle).await;
-                if who == "jules" && (ask.events > 0 || !ask.path.ends_with("/events")) {
-                    assert_eq!(status(&said), 200, "{ask:?}: {said}");
-                    read += 1;
-                }
-                if who == "nobody" && ask.path.contains("/ticket/") {
-                    assert_ne!(status(&said), 200, "{ask:?}: {said}");
-                }
-            }
-        }
-        assert_eq!(read, asks.len() - 1);
-        no_window(&r);
-    })
-    .await;
-}
-
-/// What a press left behind: who wrote what on which ticket, whose presses
-/// and lines are kept, the order, and what the millwright heard.
-fn left(r: &Rig) -> String {
-    let wrote = r.tracker.world.wrote();
-    let wrote = wrote
-        .iter()
-        .map(|w| (w.by.login.as_str().to_owned(), format!("{:?}", w.what)));
-    let wrote: Vec<_> = wrote.collect();
-    let presses = r.store.presses(FACTORY, 432).unwrap();
-    let presses: Vec<_> = presses.into_iter().map(|p| (p.login, p.text)).collect();
-    let lines = r.store.since(FACTORY, 0, 100).unwrap();
-    let lines: Vec<_> = lines.into_iter().map(|l| (l.1.from, l.1.text)).collect();
-    format!(
-        "{:#?}",
-        (
-            r.tracker.writes(),
-            wrote,
-            presses,
-            lines,
-            r.store.order(FACTORY).unwrap().priority,
-            r.heard(),
-        )
-    )
-}
-
-/// Every press of a browser, on a workshop of its own for each form: it is
-/// taken from who is signed in or refused, and never as the person of the
-/// handle or from the window of the header.
-#[tokio::test]
-async fn a_browser_s_press_is_the_same_with_the_two_headers() {
-    within(async {
-        for (who, handle) in [("nobody", JULES), ("teammate", JULES), ("jules", TEAMMATE)] {
-            let mut all = Vec::new();
-            let [once, other, twice] = forms(handle);
-            for form in [String::new(), once, other, twice] {
-                let r = rig().await;
-                r.socket();
-                let cookie = match who {
-                    "teammate" => r.teammate_cookie(),
-                    "jules" => r.cookie.clone(),
-                    _ => String::new(),
-                };
-                let mut said = Vec::new();
-                let mut presses = super::named::presses();
-                presses.push((
-                    LANDING,
-                    format!("/factory/{FACTORY}/milestones"),
-                    json!({"action": "pull", "epic": 405, "into": "current"}),
-                ));
-                for (host, path, body) in presses {
-                    for window in [None, Some(OWN)] {
-                        // A press with no window is asked too.
-                        let mut ask = Ask::post(host, &path, &body)
-                            .with("Origin", &format!("http://{host}"))
-                            .with("Content-Type", "application/json");
-                        if !cookie.is_empty() {
-                            ask = ask.with("Cookie", &cookie);
-                        }
-                        if let Some(w) = window {
-                            ask = ask.with("X-Viewer", w);
-                        }
-                        let got = r.told(At::Old, &ask, &form).await;
-                        let title = got.split_once("\n\n").unwrap().1;
-                        // The sign-in page is no JSON.
-                        let title = match serde_json::from_str::<Value>(title) {
-                            Ok(v) => v["title"].as_str().unwrap_or_default().to_owned(),
-                            Err(_) => "a page".to_owned(),
-                        };
-                        said.push((path.clone(), window, status(&got), title));
-                    }
-                }
-                let taken = said
-                    .iter()
-                    .filter(|s| s.2 == 200 && s.3 != "a page")
-                    .count();
-                // There are presses taken to compare, of both who sign in.
-                let least = match who {
-                    "jules" => 10,
-                    "teammate" => 4,
-                    _ => 0,
-                };
-                assert!(taken >= least, "{who}, {taken} taken: {said:#?}");
-                no_window(&r);
-                all.push((said, left(&r)));
-            }
-            let names = ["once", "in other letters", "twice"];
-            for (form, got) in names.iter().zip(&all[1..]) {
-                assert_eq!(got.0, all[0].0, "{who}, {form}");
-                assert_eq!(got.1, all[0].1, "{who}, {form}");
-            }
-            for login in ["jules", "teammate"] {
-                let written = all[0].1.contains(&format!("\"{login}\""));
-                assert_eq!(written, who == login, "{who}, {login}: {}", all[0].1);
-            }
-        }
     })
     .await;
 }
@@ -629,7 +430,7 @@ fn the_workshop_s_handles_are_its_own_people_s() {
 /// The code that holds the word where it could be shown, each from its first
 /// line to its last: where it is read, compared and handed on, and the request
 /// while its header is there.
-const HOLDS_THE_WORD: [(&str, &str, &str); 8] = [
+const HOLDS_THE_WORD: [(&str, &str, &str); 6] = [
     (
         "main.rs",
         "let word = settings::bridge::CALLER_WORD;",
@@ -642,12 +443,6 @@ const HOLDS_THE_WORD: [(&str, &str, &str); 8] = [
     ),
     ("web.rs", "pub fn behind(", "\n    }\n"),
     ("web.rs", "pub(crate) fn behind_whom(", "\n    }\n"),
-    (
-        "web.rs",
-        "let (mut parts, body) = req.into_parts();\n                    parts.extensions.insert(Peer);",
-        "let areq",
-    ),
-    ("web/caller.rs", "", "#[cfg(test)]"),
     ("inside/mod.rs", "async fn h_hello(", "\n}\n"),
     ("inside/mod.rs", "fn named(", "\n}\n"),
 ];
@@ -701,7 +496,6 @@ fn the_name_of_the_proxy_s_word_is_read_in_few_places() {
     let want = [
         "inside/public.rs: for name in [COOKIE.as_str(), CALLER_HEADER, CALLER_WORD] {",
         "main.rs: let word = settings::bridge::CALLER_WORD;",
-        "web/caller.rs: let word = one(headers, CALLER_WORD);",
     ];
     assert_eq!(found, want);
 }
@@ -739,10 +533,8 @@ fn the_proxy_s_word_goes_into_hello_alone() {
         "inside/people.rs: let word = word.expose();",
         "main.rs: app.behind(ip, word);",
         "web.rs: let _ = self.behind.set(caller::Proxy { ip, word });",
-        "web.rs: let from = caller::of(peer.ip(), &mut parts.headers, app.behind.get());",
         "web.rs: pub(crate) fn behind_whom(&self) -> Option<(Ipv4Addr, &redact::Secret)> {",
         "web.rs: self.behind.get().map(|proxy| (proxy.ip, &proxy.word))",
-        "web/caller.rs: if peer != ip || !word.is_some_and(|w| same(w.as_bytes(), proxy.word.expose().as_bytes())) {",
     ];
     assert_eq!(found, want);
 }
@@ -774,7 +566,7 @@ fn the_two_headers_are_named_by_the_socket_alone() {
     found.sort();
     let who = "workshop/src/inside/who.rs";
     let want = [
-        format!("{who}: const PERSON: &str = \"{PERSON}\";"),
+        format!("{who}: pub(super) const PERSON: &str = \"{PERSON}\";"),
         format!("{who}: pub(super) const VIEWER: &str = \"{VIEWER}\";"),
     ];
     assert_eq!(found, want);
