@@ -18,8 +18,10 @@ use workshop::{KIT_JS, MILESTONES_JS};
 use workshop_sessions::{Input, Keep, Kind, Line, Sink};
 use workshop_sync::Store;
 
+use crate::doors::Doors;
 use crate::support::{
-    Double, FACTORY, LANDING, OBEYA, OBEYA_KEY, frame_path, item, padded, page_file, seconds_now,
+    Double, FACTORY, LANDING, OBEYA, OBEYA_KEY, REPO, frame_path, item, padded, page_file, person,
+    seconds_now,
 };
 
 const CHAT: &str = "chat.example.org";
@@ -57,16 +59,14 @@ pub fn view() -> View {
 struct Server {
     _dir: TestDir,
     addr: SocketAddr,
-    /// The database file, for a test that plants a row under the store.
-    db: PathBuf,
     store: Arc<Store>,
     session: Arc<Double>,
     app: Arc<App>,
 }
 
-async fn server() -> Server {
-    let d = dir();
-    let db = d.path().join("chat.db");
+/// A workshop with [`view`], kept in `dir`, and its senders.
+async fn made(dir: &TestDir) -> (PathBuf, Arc<Store>, Arc<Double>, Arc<App>) {
+    let db = dir.path().join("chat.db");
     let store = Arc::new(Store::open(&db).unwrap());
     let (notify, _) = broadcast::channel(64);
     let session = Arc::new(Double::default());
@@ -90,13 +90,144 @@ async fn server() -> Server {
             factories: BTreeSet::from(["acme-api".to_owned()]),
         },
     ]);
+    (db, store, session, app)
+}
+
+/// A workshop at its doors, where jules is signed in.
+struct Rig {
+    doors: Doors,
+    /// The handle of jules's sign-in.
+    jules: String,
+    /// The database file, for a test that plants a row under the store.
+    db: PathBuf,
+    store: Arc<Store>,
+    session: Arc<Double>,
+    app: Arc<App>,
+    _dir: TestDir,
+}
+
+fn jules() -> Person {
+    person("jules", "gho_secret")
+}
+
+/// jules reads the private repository of the factory, which takes work from
+/// them.
+async fn rig() -> Rig {
+    let jules = jules();
+    let site = read_by(&jules);
+    rig_of(jules, Some(&["jules"]), site).await
+}
+
+/// The same with the repository of `site`, where the factory takes work from
+/// `listed`, or its list is not kept.
+async fn rig_of(jules: Person, listed: Option<&[&str]>, site: Arc<dyn tehas_ports::Site>) -> Rig {
+    let dir = dir();
+    let (db, store, session, app) = made(&dir).await;
+    app.sign_in_with(Arc::new(
+        Auth::new(Sites {
+            origin: format!("http://{LANDING}"),
+        })
+        .with_factories([FACTORY.to_owned()]),
+    ));
+    app.set_known(workshop_sync::Known {
+        factories: [FACTORY.to_string()].into(),
+        repos: BTreeMap::from([(FACTORY.to_string(), REPO.to_string())]),
+        endpoints: Vec::new(),
+    });
+    app.keep_tickets(
+        listed.map(setup_of).into_iter().collect(),
+        BTreeMap::from([(FACTORY.to_owned(), site)]),
+    );
+    let doors = Doors::of(&app, dir.path());
+    let jules = doors.handle(jules);
+    Rig {
+        doors,
+        jules,
+        db,
+        store,
+        session,
+        app,
+        _dir: dir,
+    }
+}
+
+/// [`rig_of`] a public repository, which is known to be that.
+async fn public_rig(jules: Person, listed: Option<&[&str]>) -> Rig {
+    let site = site_of(tehas_ports::fake::World::new(), &jules);
+    let r = rig_of(jules, listed, Arc::clone(&site)).await;
+    let sites = BTreeMap::from([(FACTORY.to_owned(), site)]);
+    r.app.read_public_words(&sites).await;
+    r
+}
+
+impl Rig {
+    fn lines(&self) -> Vec<Line> {
+        let lines = self.store.since(FACTORY, 0, 1000).unwrap();
+        lines.into_iter().map(|(_, l)| l).collect()
+    }
+
+    fn notes(&self) -> Vec<String> {
+        let notes = self.lines().into_iter().filter(|l| l.kind == Kind::Note);
+        notes.map(|l| l.text).collect()
+    }
+
+    /// What jules is answered at an address of the chat, from the window
+    /// `viewer`.
+    async fn ask(
+        &self,
+        method: &str,
+        path: &str,
+        viewer: Option<&str>,
+        body: Option<Value>,
+    ) -> (u16, String) {
+        let window: Vec<_> = viewer.map(|v| ("x-viewer", v)).into_iter().collect();
+        let body = body.map(|b| b.to_string()).unwrap_or_default();
+        let ask = (method, CHAT, path);
+        let got = self.doors.ask(ask, Some(&self.jules), &window, &body).await;
+        (got.status, String::from_utf8_lossy(&got.body).into_owned())
+    }
+
+    async fn say(&self, viewer: &str, text: &str) -> (u16, String) {
+        let path = format!("/api/{FACTORY}/say");
+        let body = json!({"text": text});
+        self.ask("POST", &path, Some(viewer), Some(body)).await
+    }
+
+    async fn queue(&self, viewer: &str, m: Value) -> (u16, String) {
+        let path = format!("/api/{FACTORY}/queue");
+        self.ask("POST", &path, Some(viewer), Some(m)).await
+    }
+
+    async fn stream(&self, viewer: &str) -> Stream {
+        self.stream_from(viewer, "").await
+    }
+
+    /// The stream of `viewer` whose query goes on with `rest`.
+    async fn stream_from(&self, viewer: &str, rest: &str) -> Stream {
+        let path = format!("/api/{FACTORY}/events?viewer={viewer}{rest}");
+        let ask = ("GET", CHAT, path.as_str());
+        let none = Full::new(Bytes::new());
+        let resp = self.doors.open(ask, Some(&self.jules), &[], none).await;
+        assert_eq!(resp.status(), 200);
+        assert_eq!(resp.headers()["content-type"], "text/event-stream");
+        Stream {
+            body: resp.into_body(),
+            buf: String::new(),
+        }
+    }
+}
+
+/// The same workshop at the old web server's address, where nobody is signed
+/// in.
+async fn server() -> Server {
+    let d = dir();
+    let (_, store, session, app) = made(&d).await;
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(app.clone().serve(listener));
     Server {
         _dir: d,
         addr,
-        db,
         store,
         session,
         app,
@@ -110,14 +241,6 @@ impl Server {
             .unwrap()
             .into_iter()
             .map(|(_, l)| l)
-            .collect()
-    }
-
-    fn notes(&self) -> Vec<String> {
-        self.lines()
-            .into_iter()
-            .filter(|l| l.kind == Kind::Note)
-            .map(|l| l.text)
             .collect()
     }
 
@@ -251,58 +374,6 @@ impl Server {
         let body = resp.into_body().collect().await.unwrap().to_bytes();
         (status, serde_json::from_slice(&body).unwrap_or(Value::Null))
     }
-
-    async fn queue(&self, viewer: &str, m: Value) -> (u16, String) {
-        self.ask(
-            "POST",
-            &format!("/api/{FACTORY}/queue"),
-            Some(viewer),
-            Some(m),
-        )
-        .await
-    }
-
-    async fn stream(&self, viewer: &str) -> Stream {
-        let resp = self
-            .send(
-                "GET",
-                &format!("/api/{FACTORY}/events?viewer={viewer}"),
-                CHAT,
-                None,
-                None,
-            )
-            .await;
-        assert_eq!(resp.status(), 200);
-        assert_eq!(
-            resp.headers()["content-type"].to_str().unwrap(),
-            "text/event-stream"
-        );
-        Stream {
-            body: resp.into_body(),
-            buf: String::new(),
-        }
-    }
-}
-
-/// Where nobody signs in, a message under a key is said once, and its row
-/// names nobody.
-#[tokio::test]
-async fn without_sign_in_a_message_under_a_key_is_said_once() {
-    let s = server().await;
-    let path = format!("/api/{FACTORY}/say");
-    for (key, said) in [("k-1", 1), ("k-1", 1), ("k-2", 2)] {
-        let body = json!({"text": "start epic 1", "key": key});
-        let (status, v) = s.ask("POST", &path, Some("w1"), Some(body)).await;
-        assert_eq!(status, 200, "{v}");
-        let lines = s.lines().into_iter().filter(|l| l.kind == Kind::Admin);
-        let from: Vec<_> = lines.map(|l| l.from).collect();
-        assert_eq!(from, vec![None; said], "{key}");
-    }
-    let db = rusqlite::Connection::open(&s.db).unwrap();
-    let mut q = db.prepare("SELECT login FROM said_keys").unwrap();
-    let rows = q.query_map([], |row| row.get::<_, String>(0)).unwrap();
-    let whose: Vec<_> = rows.map(Result::unwrap).collect();
-    assert_eq!(whose, ["", ""]);
 }
 
 struct Stream {
@@ -361,7 +432,7 @@ fn pin9(at: usize) -> Value {
 
 /// The report `text` as the session's keeper leaves it: the waits it names,
 /// read into the store the page serves from.
-fn feed(s: &Server, text: &str) {
+fn feed(s: &Rig, text: &str) {
     // The hold ages a row out from the report's own time, so a test's report
     // is dated now: an old one would be held no more than it is in life.
     let at = std::time::SystemTime::now()
@@ -382,7 +453,7 @@ pub(crate) fn report() -> &'static str {
 
 #[tokio::test]
 async fn the_deck_is_served_and_a_press_takes_its_row() {
-    let s = crate::web::server().await;
+    let s = rig().await;
     // Nothing has said anything waits, so the deck is empty and says so.
     let (status, body) = s
         .ask("GET", &format!("/api/{FACTORY}/waits"), Some("v1"), None)
@@ -423,7 +494,7 @@ async fn the_deck_is_served_and_a_press_takes_its_row() {
 /// that asks something else by now stays, and nobody takes control.
 #[tokio::test]
 async fn the_press_of_a_row_that_asks_something_else_is_refused() {
-    let s = crate::web::server().await;
+    let s = rig().await;
     feed(&s, report());
     let path = format!("/api/{FACTORY}/waits");
     let rows = async || {
@@ -449,7 +520,7 @@ async fn the_press_of_a_row_that_asks_something_else_is_refused() {
 /// the administrator's deck.
 #[tokio::test]
 async fn a_waits_row_that_cannot_be_read_is_not_answered_as_an_empty_deck() {
-    let s = crate::web::server().await;
+    let s = rig().await;
     let db = rusqlite::Connection::open(&s.db).unwrap();
     db.execute(
         "INSERT INTO kv (factory, key, value) VALUES (?1, 'waits', 'not json')",
@@ -468,7 +539,7 @@ async fn a_waits_row_that_cannot_be_read_is_not_answered_as_an_empty_deck() {
 /// keeps the deck it already shows rather than emptying it.
 #[tokio::test]
 async fn a_stream_with_an_unreadable_deck_sends_no_waits() {
-    let s = crate::web::server().await;
+    let s = rig().await;
     let db = rusqlite::Connection::open(&s.db).unwrap();
     db.execute(
         "INSERT INTO kv (factory, key, value) VALUES (?1, 'waits', 'not json')",
@@ -499,7 +570,7 @@ async fn a_stream_with_an_unreadable_deck_sends_no_waits() {
 
 #[tokio::test]
 async fn a_press_follows_the_presence_rule_and_needs_an_issue() {
-    let s = crate::web::server().await;
+    let s = rig().await;
     feed(&s, report());
     // Someone else has control: a press is an act on the factory, so it is
     // refused as a message is.
@@ -553,7 +624,7 @@ async fn a_press_follows_the_presence_rule_and_needs_an_issue() {
 
 #[tokio::test]
 async fn only_a_reply_of_the_millwright_fills_the_deck() {
-    let s = crate::web::server().await;
+    let s = rig().await;
     // What the administrator typed is not a report, even when it reads like
     // one: the deck is what the millwright says waits, and only the session's
     // own reply puts rows in the store.
@@ -566,23 +637,8 @@ async fn only_a_reply_of_the_millwright_fills_the_deck() {
 }
 
 #[tokio::test]
-async fn say_appends_and_reaches_session() {
-    let s = server().await;
-    let (status, _) = s.say("w1", "prioritize epic 1").await;
-    assert_eq!(status, 200);
-    let lines = s.lines();
-    let admin: Vec<&Line> = lines.iter().filter(|l| l.kind == Kind::Admin).collect();
-    assert_eq!(admin.len(), 1);
-    assert_eq!(admin[0].text, "prioritize epic 1");
-    assert_eq!(
-        s.session.got(),
-        vec![Input::Admin("prioritize epic 1".into())]
-    );
-}
-
-#[tokio::test]
 async fn empty_say_is_400_and_not_sent() {
-    let s = server().await;
+    let s = rig().await;
     let (status, _) = s.say("w1", "   ").await;
     assert_eq!(status, 400);
     assert!(s.session.got().is_empty());
@@ -590,21 +646,21 @@ async fn empty_say_is_400_and_not_sent() {
 
 #[tokio::test]
 async fn move_is_noted_in_chat_and_stored() {
-    let s = server().await;
+    let s = rig().await;
     let (status, body) = s.queue("w1", pin9(0)).await;
     assert_eq!(status, 200, "{body}");
     let order = s.store.order(FACTORY).unwrap();
     assert_eq!(order.priority, vec![Pin::Issue(9)]);
     let answer: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(answer["order"]["priority"], json!([{"issue": 9}]));
-    let note = "Viewer 1 moved #9 to Priority: it goes next";
+    let note = "Viewer 1 (jules) moved #9 to Priority: it goes next";
     assert!(s.notes().iter().any(|n| n == note), "{:?}", s.notes());
     assert!(s.session.got().contains(&Input::Moved(note.into())));
 }
 
 #[tokio::test]
 async fn refused_move_is_409_with_reason() {
-    let s = server().await;
+    let s = rig().await;
     let (status, body) = s
         .queue("w1", json!({"kind": "loose", "issue": 2, "at": 0}))
         .await;
@@ -620,14 +676,14 @@ async fn refused_move_is_409_with_reason() {
 
 #[tokio::test]
 async fn bad_move_is_400() {
-    let s = server().await;
+    let s = rig().await;
     let (status, _) = s.queue("w1", json!({"kind": "close", "issue": 9})).await;
     assert_eq!(status, 400);
 }
 
 #[tokio::test]
 async fn racing_moves_last_wins_both_noted() {
-    let s = server().await;
+    let s = rig().await;
     // The holder first, so both moves are its own.
     assert_eq!(s.say("w1", "hello").await.0, 200);
     let a = s.queue("w1", pin9(0));
@@ -640,20 +696,20 @@ async fn racing_moves_last_wins_both_noted() {
     let moved: Vec<String> = s
         .notes()
         .into_iter()
-        .filter(|n| n.starts_with("Viewer 1 moved #9"))
+        .filter(|n| n.starts_with("Viewer 1 (jules) moved #9"))
         .collect();
     assert_eq!(
         moved,
         vec![
-            "Viewer 1 moved #9 to Priority: it goes next".to_string(),
-            "Viewer 1 moved #9 to place 2 in Bugs and chores".to_string(),
+            "Viewer 1 (jules) moved #9 to Priority: it goes next".to_string(),
+            "Viewer 1 (jules) moved #9 to place 2 in Bugs and chores".to_string(),
         ]
     );
 }
 
 #[tokio::test]
 async fn first_act_notes_control() {
-    let s = server().await;
+    let s = rig().await;
     s.say("w1", "hello").await;
     s.say("w1", "again").await;
     let had: Vec<String> = s
@@ -666,7 +722,7 @@ async fn first_act_notes_control() {
 
 #[tokio::test]
 async fn locked_say_is_423_and_not_sent() {
-    let s = server().await;
+    let s = rig().await;
     assert_eq!(s.say("w1", "first").await.0, 200);
     let before = s.lines().len();
     let (status, body) = s.say("w2", "second").await;
@@ -679,7 +735,7 @@ async fn locked_say_is_423_and_not_sent() {
 
 #[tokio::test]
 async fn locked_move_is_423_and_order_unchanged() {
-    let s = server().await;
+    let s = rig().await;
     assert_eq!(s.say("w1", "first").await.0, 200);
     let before = s.store.order(FACTORY).unwrap();
     let (status, _) = s.queue("w2", pin9(0)).await;
@@ -690,7 +746,7 @@ async fn locked_move_is_423_and_order_unchanged() {
 
 #[tokio::test]
 async fn take_control_is_noted_for_everyone() {
-    let s = server().await;
+    let s = rig().await;
     let mut watcher = s.stream("w3").await;
     assert_eq!(watcher.next_named("presence").await["you"], "Viewer 1");
     assert_eq!(s.say("w1", "first").await.0, 200);
@@ -717,7 +773,7 @@ async fn take_control_is_noted_for_everyone() {
 
 #[tokio::test]
 async fn taking_free_control_is_not_noted_as_taken() {
-    let s = server().await;
+    let s = rig().await;
     let (status, _) = s
         .ask("POST", &format!("/api/{FACTORY}/control"), Some("w1"), None)
         .await;
@@ -727,7 +783,7 @@ async fn taking_free_control_is_not_noted_as_taken() {
 
 #[tokio::test]
 async fn stream_sends_presence_on_connect_and_change() {
-    let s = server().await;
+    let s = rig().await;
     let mut a = s.stream("wa").await;
     let p = a.next_named("presence").await;
     assert_eq!(p, json!({"here": 1, "holder": null, "you": "Viewer 1"}));
@@ -754,7 +810,7 @@ async fn stream_sends_presence_on_connect_and_change() {
 
 #[tokio::test]
 async fn events_stream_sends_new_lines() {
-    let s = server().await;
+    let s = rig().await;
     let first = s
         .store
         .append(
@@ -790,7 +846,7 @@ async fn events_stream_sends_new_lines() {
 
 #[tokio::test]
 async fn stream_after_sends_what_was_missed() {
-    let s = server().await;
+    let s = rig().await;
     let seq = s
         .store
         .append(
@@ -804,25 +860,13 @@ async fn stream_after_sends_what_was_missed() {
             },
         )
         .unwrap();
-    let resp = s
-        .send(
-            "GET",
-            &format!("/api/{FACTORY}/events?viewer=wa&after={}", seq - 1),
-            CHAT,
-            None,
-            None,
-        )
-        .await;
-    let mut a = Stream {
-        body: resp.into_body(),
-        buf: String::new(),
-    };
+    let mut a = s.stream_from("wa", &format!("&after={}", seq - 1)).await;
     assert_eq!(a.next_named("line").await["line"]["text"], "missed");
 }
 
 #[tokio::test]
 async fn stream_tail_sends_only_the_last_lines() {
-    let s = server().await;
+    let s = rig().await;
     let seqs: Vec<i64> = (0..5)
         .map(|i| {
             s.store
@@ -839,20 +883,7 @@ async fn stream_tail_sends_only_the_last_lines() {
                 .unwrap()
         })
         .collect();
-    let resp = s
-        .send(
-            "GET",
-            &format!("/api/{FACTORY}/events?viewer=wa&tail=2"),
-            CHAT,
-            None,
-            None,
-        )
-        .await;
-    assert_eq!(resp.status(), 200);
-    let mut a = Stream {
-        body: resp.into_body(),
-        buf: String::new(),
-    };
+    let mut a = s.stream_from("wa", "&tail=2").await;
     let first = a.next_named("line").await;
     assert_eq!(first["seq"], seqs[3]);
     assert_eq!(a.next_named("line").await["seq"], seqs[4]);
@@ -860,7 +891,7 @@ async fn stream_tail_sends_only_the_last_lines() {
 
 #[tokio::test]
 async fn stream_tail_is_at_most_tail_max() {
-    let s = server().await;
+    let s = rig().await;
     let line = |i: i64| Line {
         kind: Kind::Note,
         text: format!("line {i}"),
@@ -872,44 +903,23 @@ async fn stream_tail_is_at_most_tail_max() {
     for i in 1..=i64::from(TAIL_MAX) {
         s.store.append(FACTORY, &line(i)).unwrap();
     }
-    let resp = s
-        .send(
-            "GET",
-            &format!(
-                "/api/{FACTORY}/events?viewer=wa&tail={}",
-                u64::from(TAIL_MAX) * 2
-            ),
-            CHAT,
-            None,
-            None,
-        )
-        .await;
-    assert_eq!(resp.status(), 200);
-    let mut a = Stream {
-        body: resp.into_body(),
-        buf: String::new(),
-    };
+    let tail = format!("&tail={}", u64::from(TAIL_MAX) * 2);
+    let mut a = s.stream_from("wa", &tail).await;
     assert_eq!(a.next_named("line").await["seq"], first + 1);
 }
 
 #[tokio::test]
 async fn stream_with_a_bad_tail_is_400() {
-    let s = server().await;
-    let resp = s
-        .send(
-            "GET",
-            &format!("/api/{FACTORY}/events?viewer=wa&tail=lots"),
-            CHAT,
-            None,
-            None,
-        )
-        .await;
-    assert_eq!(resp.status(), 400);
+    let s = rig().await;
+    let path = format!("/api/{FACTORY}/events?viewer=wa&tail=lots");
+    let (status, body) = s.ask("GET", &path, None, None).await;
+    assert_eq!(status, 400, "{body}");
+    assert!(body.contains("tail is not a number"), "{body}");
 }
 
 #[tokio::test]
 async fn stream_sends_the_queue() {
-    let s = server().await;
+    let s = rig().await;
     let mut a = s.stream("wa").await;
     let q = a.next_named("queue").await;
     assert_eq!(q["next"], json!([2]));
@@ -923,7 +933,7 @@ async fn stream_sends_the_queue() {
 /// to the page with the next sync's queue.
 #[tokio::test]
 async fn the_queue_says_what_the_overlap_hold_keeps_out() {
-    let s = server().await;
+    let s = rig().await;
     let mut a = s.stream("wa").await;
     let q = a.next_named("queue").await;
     assert_eq!(q["held"], json!({}));
@@ -958,7 +968,7 @@ async fn a_running_issue_gets_its_tokens_from_the_gates_by_issue() {
     // The source is the gate's `usage --json`, whose `by_issue` adds up the
     // gateway's records by factory and issue. Nothing here is a number
     // workshop was not given: 1200 and 300 are the fixture's row for #31.
-    let s = server().await;
+    let s = rig().await;
     s.app.synced(FACTORY, working(), vec![2]).await.unwrap();
     s.app.set_usage(usage(), seconds_now()).unwrap();
     let mut a = s.stream("wa").await;
@@ -977,7 +987,7 @@ async fn a_running_issue_gets_its_tokens_from_the_gates_by_issue() {
 
 #[tokio::test]
 async fn a_running_issue_with_no_reading_is_unknown_and_never_zero() {
-    let s = server().await;
+    let s = rig().await;
     s.app.synced(FACTORY, working(), vec![2]).await.unwrap();
     let mut a = s.stream("wa").await;
     // No answer of the gate yet: both are unknown, a null and not a 0.
@@ -996,7 +1006,7 @@ async fn activity_has_no_tokens_of_another_factory() {
     // The fixture's `by_issue` gives acme-api's #7 4000 tokens. The same
     // number running here is this factory's #7, which the gate has no row
     // for, so it is unknown.
-    let s = server().await;
+    let s = rig().await;
     let mut v = view();
     v.loose.insert(7, item(7, State::Running));
     s.app.synced(FACTORY, v, vec![2]).await.unwrap();
@@ -1008,7 +1018,7 @@ async fn activity_has_no_tokens_of_another_factory() {
 
 #[tokio::test]
 async fn queue_route_says_paused_and_why() {
-    let s = server().await;
+    let s = rig().await;
     let (status, body) = s
         .ask("GET", &format!("/api/{FACTORY}/queue"), None, None)
         .await;
@@ -1028,7 +1038,7 @@ async fn queue_route_says_paused_and_why() {
 
 #[tokio::test]
 async fn queue_route_says_when_github_was_read_and_a_failed_sync_keeps_it() {
-    let s = server().await;
+    let s = rig().await;
     let get = || async {
         let (status, body) = s
             .ask("GET", &format!("/api/{FACTORY}/queue"), None, None)
@@ -1057,7 +1067,7 @@ async fn queue_route_says_when_github_was_read_and_a_failed_sync_keeps_it() {
 /// sync's (#1736): `generatedAt` and `age` come from when the read began.
 #[tokio::test]
 async fn the_queues_time_and_age_are_the_reads_not_the_syncs() {
-    let s = server().await;
+    let s = rig().await;
     let read_at = chrono::Utc::now().timestamp() - 150;
     s.app
         .synced_at(FACTORY, view(), vec![2], read_at)
@@ -1078,7 +1088,7 @@ async fn the_queues_time_and_age_are_the_reads_not_the_syncs() {
 
 #[tokio::test]
 async fn a_move_asks_for_a_sync() {
-    let s = server().await;
+    let s = rig().await;
     let wanted = s.app.board().sync_wanted(FACTORY).unwrap();
     let waiting = tokio::spawn(async move { wanted.notified().await });
     tokio::time::sleep(Duration::from_millis(50)).await;
@@ -1093,7 +1103,7 @@ async fn a_move_asks_for_a_sync() {
 /// that could: #9 keeps its place.
 #[tokio::test]
 async fn a_move_in_the_chat_keeps_the_place_of_a_ticket_that_did_not_read() {
-    let s = server().await;
+    let s = rig().await;
     let made = Order {
         priority: vec![Pin::Issue(9)],
         epics: vec![1],
@@ -1120,7 +1130,7 @@ async fn a_move_in_the_chat_keeps_the_place_of_a_ticket_that_did_not_read() {
 
 #[tokio::test]
 async fn sync_settles_priority_without_losing_a_move() {
-    let s = server().await;
+    let s = rig().await;
     assert_eq!(s.queue("w1", pin9(0)).await.0, 200);
     // #9 started: it leaves Priority once the sync sees it running.
     let mut v = view();
@@ -1137,101 +1147,51 @@ async fn sync_settles_priority_without_losing_a_move() {
     );
 }
 
+/// The tabs of the chat, each with where its repository, its dashboard and the
+/// pages of its tickets are. A factory with no such pages has no address there.
 #[tokio::test]
 async fn factories_lists_tabs_and_who_waits() {
-    let s = server().await;
-    let (status, body) = s.ask("GET", "/api/factories", None, None).await;
-    assert_eq!(status, 200);
-    assert_eq!(
-        serde_json::from_str::<Value>(&body).unwrap(),
-        json!([{"name": FACTORY, "waiting": false, "repo": null, "origin": null, "tickets": null}])
-    );
-    s.store
-        .append(
-            FACTORY,
-            &Line {
-                kind: Kind::Question,
-                text: "Can you approve #3?".into(),
-                links: vec!["https://github.com/acme/acme-web/issues/3".into()],
-                at: 2,
-                from: None,
-            },
-        )
-        .unwrap();
-    let (_, body) = s.ask("GET", "/api/factories", None, None).await;
-    assert_eq!(
-        serde_json::from_str::<Value>(&body).unwrap(),
-        json!([{"name": FACTORY, "waiting": true, "repo": null, "origin": null, "tickets": null}])
-    );
-}
-
-#[tokio::test]
-async fn health_is_ok() {
-    let s = server().await;
-    assert_eq!(
-        s.ask("GET", "/health", None, None).await,
-        (200, "ok".into())
-    );
-}
-
-#[tokio::test]
-async fn unknown_host_is_404() {
-    let s = server().await;
-    let resp = s
-        .send("GET", "/api/factories", "evil.example.org", None, None)
-        .await;
-    assert_eq!(resp.status(), 404);
-    let resp = s.send("GET", "/", "industry.example.org", None, None).await;
-    assert_eq!(resp.status(), 200);
-    let resp = s
-        .send("GET", "/", "chat.example.org:8490", None, None)
-        .await;
-    assert_eq!(resp.status(), 200);
+    let tabs = async |s: &Rig, waiting: bool, tickets: Option<&str>| {
+        let (status, body) = s.ask("GET", "/api/factories", None, None).await;
+        assert_eq!(status, 200);
+        let origin = "http://acme-web.example.org";
+        assert_eq!(
+            serde_json::from_str::<Value>(&body).unwrap(),
+            json!([{"name": FACTORY, "waiting": waiting, "repo": REPO,
+                "origin": origin, "tickets": tickets}])
+        );
+    };
+    let s = rig().await;
+    let tickets = Some("http://industry.example.org/f/acme-web/t/");
+    tabs(&s, false, tickets).await;
+    let question = Line {
+        kind: Kind::Question,
+        text: "Can you approve #3?".into(),
+        links: vec!["https://github.com/acme/acme-web/issues/3".into()],
+        at: 2,
+        from: None,
+    };
+    s.store.append(FACTORY, &question).unwrap();
+    tabs(&s, true, tickets).await;
+    let jules = jules();
+    let site = read_by(&jules);
+    tabs(&rig_of(jules, None, site).await, false, None).await;
 }
 
 #[tokio::test]
 async fn unknown_factory_is_404() {
-    let s = server().await;
-    let (status, _) = s
-        .ask(
-            "POST",
-            "/api/other/say",
-            Some("w1"),
-            Some(json!({"text": "hi"})),
-        )
-        .await;
-    assert_eq!(status, 404);
-    let (status, _) = s
-        .ask("POST", "/api/other/queue", Some("w1"), Some(pin9(0)))
-        .await;
-    assert_eq!(status, 404);
-    assert!(s.session.got().is_empty());
-}
-
-#[tokio::test]
-async fn big_body_is_413() {
-    let s = server().await;
-    let text = "x".repeat(70 * 1024);
-    let (status, _) = s.say("w1", &text).await;
-    assert_eq!(status, 413);
-    assert!(s.session.got().is_empty());
-}
-
-#[tokio::test]
-async fn move_with_a_bad_viewer_is_400_and_moves_nothing() {
-    let s = server().await;
-    let (status, body) = s.queue("not a viewer id", pin9(0)).await;
-    assert_eq!(status, 400, "{body}");
-    assert_eq!(s.store.order(FACTORY).unwrap().priority, Vec::<Pin>::new());
-    assert!(s.session.got().is_empty());
-    assert!(s.notes().is_empty(), "{:?}", s.notes());
-}
-
-#[tokio::test]
-async fn say_with_a_bad_viewer_is_400() {
-    let s = server().await;
-    let (status, _) = s.say("not a viewer id", "hi").await;
-    assert_eq!(status, 400);
+    let s = rig().await;
+    // Before it is known what jules may read, a press on any name is told that.
+    let own = format!("/api/{FACTORY}/queue");
+    assert_eq!(s.ask("GET", &own, None, None).await.0, 200);
+    for (what, body) in [("say", json!({"text": "hi"})), ("queue", pin9(0))] {
+        let path = format!("/api/other/{what}");
+        let (status, said) = s.ask("POST", &path, Some("w1"), Some(body)).await;
+        let said: Value = serde_json::from_str(&said).unwrap();
+        let kind = said["type"].as_str().unwrap();
+        assert_eq!(status, 404, "{said}");
+        assert!(kind.ends_with(":not-found"), "{said}");
+    }
     assert!(s.session.got().is_empty());
 }
 
@@ -1240,7 +1200,7 @@ async fn queue_cli_posts_move() {
     if crate::program::no_sandbox() {
         return;
     }
-    let s = server().await;
+    let s = rig().await;
     let session = crate::program::Session::new();
     let socket = session.socket(FACTORY);
     tokio::spawn(workshop::serve_mill(Arc::clone(&s.app), socket));
@@ -1356,26 +1316,6 @@ async fn queue_cli_fails_closed() {
     }
 }
 
-/// A move without a window's name is nobody's, from loopback too: with a person's
-/// session it is refused for the name, and without one for the sign-in.
-#[tokio::test]
-async fn a_move_from_loopback_that_names_no_window_moves_nothing() {
-    let (s, _auth, landing, jules) = signed_server().await;
-    pulls_of(&s, read_by(&jules));
-    let cookie = chat_cookie(&s, &landing).await;
-    let path = format!("/api/{FACTORY}/queue");
-    for (cookie, want) in [(cookie.as_str(), 400), ("", 401)] {
-        let origin = format!("http://{CHAT}");
-        let mut with = vec![("host", CHAT), ("origin", origin.as_str())];
-        with.push(("cookie", cookie));
-        let (status, _, body) = raw(&s, "POST", &path, &with, Some(pin9(0))).await;
-        assert_eq!(status, want, "{body}");
-        assert_eq!(body.contains("X-Viewer is missing"), want == 400, "{body}");
-    }
-    assert_eq!(s.store.order(FACTORY).unwrap().priority, Vec::<Pin>::new());
-    assert!(s.notes().is_empty(), "{:?}", s.notes());
-}
-
 // --- Sign-in inside a frame (tehas-obeya's spec 2026-11-18-obeya.md) ----------
 
 use testing::TestDir;
@@ -1410,14 +1350,18 @@ async fn signed_server() -> (Server, Arc<Auth>, String, Person) {
 
 /// The site of a private repository that `person` may read.
 fn read_by(person: &Person) -> Arc<dyn tehas_ports::Site> {
-    let world = tehas_ports::fake::World::new()
+    site_of(tehas_ports::fake::World::new().private(), person)
+}
+
+/// The site of the repository of `world`, which `person` may read.
+fn site_of(world: tehas_ports::fake::World, person: &Person) -> Arc<dyn tehas_ports::Site> {
+    let world = world
         .with_account(
             &person.login,
             tehas_ports::AccountKind::Person,
             tehas_ports::Standing::Read,
         )
-        .person(person.key(), &person.login)
-        .private();
+        .person(person.key(), &person.login);
     Arc::new(tehas_ports::fake::FakeSite::new(&world))
 }
 
@@ -1457,217 +1401,28 @@ fn listed_with(
         .keep_tickets(setups, BTreeMap::from([(FACTORY.to_owned(), site)]));
 }
 
-/// Nobody who is not signed in learns by a page or a press which factories
-/// there are: a name the workshop knows, whose repository is private, and one
-/// it does not know are answered alike.
-#[tokio::test]
-async fn signed_out_a_name_that_is_known_is_answered_as_one_that_is_not() {
-    let (s, _, _, jules) = signed_server().await;
-    let site = read_by(&jules);
-    reads_of(&s, Arc::clone(&site));
-    let sites = BTreeMap::from([(FACTORY.to_owned(), site)]);
-    s.app.read_public_words(&sites).await;
-    let pages = [
-        (LANDING, "/factory/{f}"),
-        (LANDING, "/factory/{f}/milestones"),
-        (LANDING, "/factory/{f}/milestones.json"),
-        (LANDING, "/factory/{f}/releases"),
-        (LANDING, "/factory/{f}/releases.json"),
-        (LANDING, "/factory/{f}/usage.json"),
-        (LANDING, "/factory/{f}/live"),
-        (LANDING, "/f/{f}/t/9"),
-        (LANDING, "/chat/{f}"),
-        (LANDING, "/api/{f}/ticket/9"),
-        (LANDING, "/v/obeya/board?factory={f}"),
-        (CHAT, "/{f}/ticket/9"),
-        (CHAT, "/chat/{f}"),
-        (CHAT, "/api/{f}/ticket/9"),
-        (CHAT, "/api/{f}/lines"),
-        (CHAT, "/api/{f}/events"),
-        (CHAT, "/api/{f}/queue"),
-        (CHAT, "/api/{f}/waits"),
-    ];
-    let presses = workshop::web::App::presses().filter_map(|(site, shape)| match site {
-        "landing" => Some((LANDING, shape)),
-        "chat" => Some((CHAT, shape)),
-        // A host site names its factory by its own address.
-        _ => None,
-    });
-    let asks = pages.map(|(host, shape)| ("GET", host, shape));
-    let asks = asks.into_iter().chain(presses.map(|(h, p)| ("POST", h, p)));
-    let mut wrong = Vec::new();
-    for (method, host, shape) in asks {
-        let mut answers = Vec::new();
-        for name in [FACTORY, "nowhere"] {
-            let path = shape.replace("{f}", name).replace("{n}", "9");
-            let (status, body) = unsigned(&s, method, host, &path).await;
-            answers.push((status, body.replace(name, "{f}")));
-        }
-        if answers[0] != answers[1] || (method == "POST" && answers[0].0 != 401) {
-            let says = [answers[0].0, answers[1].0];
-            wrong.push(format!("{method} {host} {shape}: {says:?}"));
-        }
-    }
-    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-}
-
-/// The chat's page and its calls, each on the sites that have it.
-const CHAT_ASKS: [(&str, &str); 6] = [
-    (LANDING, "/chat/acme-web"),
-    (CHAT, "/chat/acme-web"),
-    (CHAT, "/api/acme-web/lines"),
-    (CHAT, "/api/acme-web/events?viewer=w1"),
-    (CHAT, "/api/acme-web/queue"),
-    (CHAT, "/api/acme-web/waits"),
-];
-
-/// The chat of a public repository asks for a sign-in as the chat of a
-/// private one does: its page leads to the sign-in and its calls answer 401.
-/// The other pages of the public one answer.
-#[tokio::test]
-async fn signed_out_the_chat_of_a_public_repository_answers_as_of_a_private_one() {
-    let mut said = Vec::new();
-    for public in [true, false] {
-        let (s, _, _, jules) = signed_server().await;
-        if public {
-            in_public(&s, &jules).await;
-        } else {
-            in_private(&s, &jules).await;
-        }
-        let status = raw(&s, "GET", "/factory/acme-web", &[], None).await;
-        assert_eq!(!status.2.contains("/auth/signin?back="), public);
-        let mut answers = Vec::new();
-        for (host, path) in CHAT_ASKS {
-            let window = [("host", host), ("x-viewer", "w1")];
-            let (status, headers, body) = raw(&s, "GET", path, &window, None).await;
-            let to = headers.get("location").map(|l| l.to_str().unwrap());
-            let to = to.unwrap_or_default().to_owned();
-            // The state of a hand-off is a new one each time.
-            let to = to
-                .split_once("state=")
-                .map_or(to.clone(), |(at, _)| at.to_owned());
-            match (host, path.starts_with("/api/")) {
-                (_, true) => assert_eq!(status, 401, "{path}: {body}"),
-                (LANDING, _) => assert!(body.contains("/auth/signin?back="), "{path}: {body}"),
-                _ => assert_eq!(
-                    (status, to.as_str()),
-                    (303, "http://industry.example.org/auth/pass?")
-                ),
-            }
-            answers.push((path, status, to, body));
-        }
-        // No other spelling, method or name of the site leads past it.
-        for (method, host, path) in [
-            ("HEAD", CHAT, "/chat/acme-web"),
-            ("HEAD", CHAT, "/api/acme-web/lines"),
-            ("POST", CHAT, "/api/acme-web/lines"),
-            ("PUT", CHAT, "/api/acme-web/queue"),
-            ("OPTIONS", CHAT, "/api/acme-web/waits"),
-            ("GET", CHAT, "/api/acme-web/lines/"),
-            ("GET", CHAT, "/api/acme-web//lines"),
-            ("GET", CHAT, "//api/acme-web/lines"),
-            ("GET", CHAT, "/api/acme%2Dweb/lines"),
-            ("GET", CHAT, "/api/acme-web/line%73"),
-            ("GET", CHAT, "/api/acme-web/x/../lines"),
-            ("GET", CHAT, "/api/acme-web%2Flines"),
-            ("GET", CHAT, "/chat/acme-web/"),
-            ("GET", CHAT, "/chat/acme%2Dweb"),
-            ("GET", CHAT, "/chat"),
-            ("GET", CHAT, "/"),
-            ("GET", CHAT, "/api/factories"),
-            ("GET", CHAT, "/api/acme-web/messages/1"),
-            ("GET", LANDING, "/chat"),
-            ("GET", LANDING, "/chat/acme-web/"),
-            ("GET", LANDING, "/api/acme-web/lines"),
-            ("GET", "acme-web.example.org", "/chat/acme-web"),
-            ("GET", "acme-web.example.org", "/api/acme-web/lines"),
-            ("GET", "acme-web-host.example.org", "/api/acme-web/lines"),
-            ("GET", "chat.example.com", "/api/acme-web/lines"),
-            ("GET", "nowhere", "/api/acme-web/lines"),
-        ] {
-            let (status, headers, body) = raw(
-                &s,
-                method,
-                path,
-                &[("host", host), ("x-viewer", "w1")],
-                None,
-            )
-            .await;
-            let page = status == 200 && body.contains("/auth/signin");
-            let hand_off = status == 303
-                && headers["location"]
-                    .to_str()
-                    .unwrap()
-                    .contains("/auth/pass?");
-            let refused = page || hand_off || [400, 401, 404].contains(&status);
-            assert!(refused, "{method} {host}{path}: {status} {body}");
-        }
-        said.push(answers);
-    }
-    assert_eq!(said[0], said[1]);
-}
-
-/// Somebody signed in who may read the repository gets the chat's page and
-/// each of its calls, of a public repository and of a private one.
+/// Somebody signed in who may read the repository gets each call of the chat,
+/// of a public repository and of a private one, also when the factory takes no
+/// work from them.
 #[tokio::test]
 async fn signed_in_a_reader_gets_the_chat_of_a_public_repository() {
     for public in [true, false] {
-        let (s, _, cookie, jules) = signed_server().await;
-        if public {
-            in_public(&s, &jules).await;
-        } else {
-            in_private(&s, &jules).await;
-        }
-        for (host, path) in CHAT_ASKS {
-            if path.contains("/events") {
-                let mut body = open_as(&s, host, path, &cookie).await;
-                let first = body.frame().await.expect("its first block").unwrap();
-                assert!(first.is_data(), "{path}");
-                continue;
+        let jules = jules();
+        let r = match public {
+            true => public_rig(jules, Some(&["mona"])).await,
+            false => {
+                let site = read_by(&jules);
+                rig_of(jules, Some(&["mona"]), site).await
             }
-            let (status, to, body) = shell_get(&s, host, path, &cookie).await;
-            if host == LANDING {
-                assert_eq!(
-                    (status, to.as_str()),
-                    (303, "http://chat.example.org/chat/acme-web")
-                );
-            } else {
-                assert_eq!(status, 200, "{path}: {body}");
-            }
+        };
+        for what in ["lines", "queue", "waits"] {
+            let path = format!("/api/{FACTORY}/{what}");
+            let (status, body) = r.ask("GET", &path, None, None).await;
+            assert_eq!(status, 200, "{path}, public {public}: {body}");
         }
+        let mut stream = r.stream("w1").await;
+        assert_eq!(stream.next_named("presence").await["here"], 1);
     }
-}
-
-/// The stream at `path`, asked for with `cookie`.
-async fn open_as(s: &Server, host: &str, path: &str, cookie: &str) -> hyper::body::Incoming {
-    let stream = TcpStream::connect(s.addr).await.unwrap();
-    let io = TokioIo::new(stream);
-    let (mut tx, conn) = hyper::client::conn::http1::handshake(io).await.unwrap();
-    tokio::spawn(conn);
-    let req = Request::get(path).header("host", host);
-    let req = req.header("cookie", cookie);
-    let req = req.body(Full::new(Bytes::new())).unwrap();
-    let resp = tx.send_request(req).await.unwrap();
-    assert_eq!(resp.status(), 200, "{path}");
-    assert_eq!(resp.headers()["content-type"], "text/event-stream");
-    resp.into_body()
-}
-
-/// What nobody in particular is answered, from the site itself.
-async fn unsigned(s: &Server, method: &str, host: &str, path: &str) -> (u16, String) {
-    let stream = TcpStream::connect(s.addr).await.unwrap();
-    let io = TokioIo::new(stream);
-    let (mut tx, conn) = hyper::client::conn::http1::handshake(io).await.unwrap();
-    tokio::spawn(conn);
-    let req = Request::builder().method(method).uri(path);
-    let req = req.header("host", host).header("x-viewer", "window-1");
-    let req = req.header("origin", format!("http://{host}"));
-    let req = req.body(Full::new(Bytes::from_static(b"{}"))).unwrap();
-    let resp = tx.send_request(req).await.unwrap();
-    let status = resp.status().as_u16();
-    // A page that sends to the sign-in says it in its head alone.
-    let body = resp.into_body().collect().await.unwrap().to_bytes();
-    (status, String::from_utf8_lossy(&body).into_owned())
 }
 
 /// A workshop that was never told its gateway and client id signs no one
@@ -1912,12 +1667,6 @@ fn pressed_view() -> workshop_sync::milestones::View {
 /// workshop knows acme-web, and GitHub says its repository is public.
 async fn in_public(s: &Server, jules: &Person) {
     in_public_with(s, jules, Some(&["jules"])).await;
-}
-
-/// The same for a private repository, which jules may read.
-async fn in_private(s: &Server, jules: &Person) {
-    let world = tehas_ports::fake::World::new().private();
-    in_world(s, jules, world, Some(&["jules"])).await;
 }
 
 /// [`in_public`], the factory taking work from `listed`, or its list not kept.

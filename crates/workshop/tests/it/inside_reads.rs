@@ -415,6 +415,14 @@ async fn every_call_of_a_factory_wants_a_person_or_is_named() {
     assert!(walked >= 14, "only {walked} were walked");
 }
 
+/// What nobody signed in is answered of `f`, whole but for its date.
+async fn whole(r: &Rig, f: &str, rest: &str) -> (u16, hyper::HeaderMap, Bytes) {
+    let path = format!("/v1/f/{f}/{rest}");
+    let (status, mut headers, body) = r.w.call_with_headers("GET", &path).await;
+    headers.remove("date");
+    (status, headers, body)
+}
+
 /// Nobody signed in reads what a public repository shows anyone, which its
 /// chat is not, and of a private one no more than of a name that is no factory.
 ///
@@ -430,6 +438,18 @@ async fn nobody_reads_a_public_repository_alone() {
         let (_, _, body) = r.w.call_with_headers("GET", &path).await;
         assert!(json(&body)["view"].is_object(), "{rest}: {body:?}");
     }
+    let shut = [
+        "ticket/9",
+        "ticket/9/events",
+        "lines",
+        "events",
+        "queue",
+        "waits",
+    ];
+    let mut of_the_public = Vec::new();
+    for rest in shut {
+        of_the_public.push(whole(&r, FACTORY, rest).await);
+    }
     for f in [OFF, "no-such"] {
         let want = all_but("401 sign-in", &[]);
         assert_eq!(every(&r, f, &Call::none()).await, want, "{f}");
@@ -439,13 +459,9 @@ async fn nobody_reads_a_public_repository_alone() {
         let want = all_but("401 sign-in", &[]);
         assert_eq!(every(&r, f, &Call::none()).await, want, "{f}");
     }
-    // The whole answer is the same, but for its date.
-    let whole = async |f: &str, rest: &str| {
-        let path = format!("/v1/f/{f}/{rest}");
-        let (status, mut headers, body) = r.w.call_with_headers("GET", &path).await;
-        headers.remove("date");
-        (status, headers, body)
-    };
+    for (rest, public) in shut.into_iter().zip(of_the_public) {
+        assert_eq!(whole(&r, FACTORY, rest).await, public, "{rest}");
+    }
     for rest in [
         "milestones",
         "releases",
@@ -457,8 +473,8 @@ async fn nobody_reads_a_public_repository_alone() {
         "waits",
         "held",
     ] {
-        let none = whole("no-such", rest).await;
-        assert_eq!(whole(FACTORY, rest).await, none, "{rest}");
+        let none = whole(&r, "no-such", rest).await;
+        assert_eq!(whole(&r, FACTORY, rest).await, none, "{rest}");
     }
 }
 
