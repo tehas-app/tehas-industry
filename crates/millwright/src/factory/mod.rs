@@ -1514,13 +1514,16 @@ impl<'a> Tehas<'a> {
 }
 
 /// The gate lines of the issue's newest run, on the host.
-const FAILING: &str = r#"w=~/tehas/work/*-@N@; r=$(ls -t ~/tehas/logs/work-@N@-*.jsonl 2>/dev/null | head -1); echo "run ${r:-none}"; [ -n "$r" ] || exit 0; out=$(grep -rhoE 'FAILED: [^\\"]{0,200}|FAIL  [^\\"]{0,120}' $w/.pi/work-state "$r" "$r.err" 2>/dev/null | sed -E 's/\\n.*//; s/ +(ok|skip|FAIL) {2,}.*//' | grep -v 'marker found)' | sort | uniq -c | sort -rn | head -15); echo "${out:-none: for a baseline-red park, run the gate on the base in a scratch checkout (README)}""#;
+const FAILING: &str = r#"w=~/tehas/work/*-@N@; r=$(ls -t ~/tehas/logs/work-@N@-*.jsonl 2>/dev/null | head -1); echo "run ${r:-none}"; [ -n "$r" ] || exit 0; out=$(grep -rhoE 'FAILED: [^\\"]{0,200}|FAIL  [^\\"]{0,120}' $w/.pi/work-state $w/.pi/lean-state "$r" "$r.err" 2>/dev/null | sed -E 's/\\n.*//; s/ +(ok|skip|FAIL) {2,}.*//' | grep -v 'marker found)' | sort | uniq -c | sort -rn | head -15); echo "${out:-none: for a baseline-red park, run the gate on the base in a scratch checkout (README)}""#;
 
-/// The run's branch against main, in its kept workspace.
-const BRANCH: &str = r#"cd ~/tehas/work/*-@N@ 2>/dev/null && b=$(git branch --list 'feature/issue-@N@-*' | sed 's/^[*+ ]*//' | head -1) && [ -n "$b" ] && echo "$b" && git diff --stat main..."$b" | tail -8 && git status --short | head -5"#;
+/// The run's branch against main, in its kept workspace: the one that the lean driver's
+/// worktree is on, by git's own record of it, since the worktree's link names the
+/// container's path. A run of the driver before 2.4 has its branch by the name alone.
+const BRANCH: &str = r#"cd ~/tehas/work/*-@N@ 2>/dev/null && b=$(sed -n 's,^ref: refs/heads/,,p' .git/worktrees/lean-@N@/HEAD 2>/dev/null || :) && b=${b:-$(git branch --list 'feature/issue-@N@-*' | sed 's/^[*+ ]*//' | head -1)} && [ -n "$b" ] && echo "$b" && git diff --stat main..."$b" | tail -8 && git status --short | head -5"#;
 
-/// Uncommitted work in the kept worktree, read with a scratch index.
-const UNCOMMITTED: &str = r#"w=$(ls -d ~/tehas/work/*-@N@ 2>/dev/null | head -1); t=$(ls -d $w/.worktrees/issue-@N@-* 2>/dev/null | head -1); [ -n "$t" ] || { echo none; exit 0; }; i=$(mktemp); cd "$t" && GIT_INDEX_FILE=$i git --git-dir=$w/.git --work-tree=. read-tree main && GIT_INDEX_FILE=$i git --git-dir=$w/.git --work-tree=. diff --stat main -- . ':!console/target*' ':!target' | tail -8; rm -f $i"#;
+/// Uncommitted work in the kept worktree, the lean driver's before an older one's, read with a
+/// scratch index.
+const UNCOMMITTED: &str = r#"w=$(ls -d ~/tehas/work/*-@N@ 2>/dev/null | head -1); t=$(ls -d $w/.worktrees/lean-@N@ $w/.worktrees/issue-@N@-* 2>/dev/null | sort -r | head -1); [ -n "$t" ] || { echo none; exit 0; }; i=$(mktemp); cd "$t" && GIT_INDEX_FILE=$i git --git-dir=$w/.git --work-tree=. read-tree main && GIT_INDEX_FILE=$i git --git-dir=$w/.git --work-tree=. diff --stat main -- . ':!console/target*' ':!target' | tail -8; rm -f $i"#;
 
 /// The dispatcher and refresh logs, replayed from the mark and then
 /// followed.
