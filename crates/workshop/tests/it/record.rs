@@ -145,6 +145,11 @@ async fn the_app_takes_the_allowance_from_the_status_and_the_slots_from_the_sync
     assert_eq!(q.counts.needs_approval, 3);
     assert_eq!(q.oldest_approval, Some(16 * 86_400));
     assert_eq!(r.shift, None);
+
+    // A count of a status that does not say all that runs is written as not sure.
+    app.board().line_read(FACTORY, created(&issues), (1, false));
+    let q = app.line_record(FACTORY, NOW, 1800, 3, None).queue.unwrap();
+    assert_eq!((q.slots.busy, q.slots.busy_unsure), (1, true));
 }
 
 fn snapshot(v: Value) -> View {

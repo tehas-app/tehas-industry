@@ -424,3 +424,34 @@ fn bump(b: &BumpRead) -> Bump<'_> {
         mergeable_state: b.mergeable_state.as_deref(),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Whoever has no account reads the count of cycles with its doubt, or without one.
+    #[test]
+    fn a_count_that_is_not_sure_is_told_so_to_nobody_too() {
+        for busy_unsure in [false, true] {
+            let given = Record {
+                factory: "acme-web".to_owned(),
+                at: 1000,
+                fresh_for: 600,
+                queue: Some(Queue {
+                    read_at: 970,
+                    slots: Slots {
+                        lanes: 4,
+                        allowed: Some(3),
+                        busy: 2,
+                        busy_unsure,
+                    },
+                    counts: Counts::default(),
+                    oldest_approval: None,
+                }),
+                shift: None,
+                holds: None,
+            };
+            assert_eq!(record(given.clone()), given);
+        }
+    }
+}
