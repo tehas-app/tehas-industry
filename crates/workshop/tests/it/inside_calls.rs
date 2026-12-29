@@ -20,8 +20,8 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{UnixListener, UnixStream};
 
+use crate::doors::send;
 use crate::inside::{FACTORY_SITE, Workshop};
-use crate::inside_public::send;
 use crate::support::FACTORY;
 
 /// The Interface's tag that [`every_call`] was written from. When the pin

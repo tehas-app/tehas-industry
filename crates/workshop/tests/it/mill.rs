@@ -17,12 +17,13 @@ use testing::TestDir;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream, UnixStream};
 use tokio::sync::broadcast;
+use workshop::mill_socket;
 use workshop::web::{App, BODY_MAX};
-use workshop::{MillSocket, ProgramSocket, mill_socket, serve_mill, serve_program};
 use workshop_auth::{Auth, Person, Sites};
 use workshop_sessions::{Kind, Sink};
 use workshop_sync::Store;
 
+use crate::doors;
 use crate::support::{Double, FACTORY, LANDING, item};
 
 const CHAT: &str = "chat.example.org";
@@ -56,30 +57,15 @@ impl Workshop {
             view.loose.insert(n, item(n, State::CanStart));
         }
         app.synced(FACTORY, view, vec![9]).await.unwrap();
-        let bind = |name| std::os::unix::net::UnixListener::bind(dir.path().join(name)).unwrap();
         if let Some(uid) = program {
-            let listener = bind("ui.sock");
-            let socket = ProgramSocket { listener, uid };
-            let listen = ([127, 0, 0, 1], 1).into();
-            tokio::spawn(serve_program(
-                Arc::clone(&app),
-                socket,
-                listen,
-                Arc::new(|handle| {
-                    (handle == HANDLE).then(|| Person::new("person-1".into(), "made-up".into()))
-                }),
-            ));
+            let handles = Arc::new(|handle: &str| {
+                (handle == HANDLE).then(|| Person::new("person-1".into(), "made-up".into()))
+            });
+            let at = dir.path().join("ui.sock");
+            doors::program(&app, &at, uid, doors::LISTEN, handles);
         }
         if let Some(uid) = agent {
-            let listener = bind("mill.sock");
-            tokio::spawn(serve_mill(
-                Arc::clone(&app),
-                MillSocket {
-                    name: mill_socket(FACTORY),
-                    listener,
-                    uid,
-                },
-            ));
+            doors::mill(&app, &dir.path().join("mill.sock"), FACTORY, uid);
         }
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let people = listener.local_addr().unwrap();
@@ -101,14 +87,7 @@ impl Workshop {
     /// A socket for `factory`'s sessions, which this user may ask on.
     fn socket_of(&self, factory: &str) -> String {
         let name = mill_socket(factory);
-        let listener = std::os::unix::net::UnixListener::bind(self.at(&name)).unwrap();
-        let uid = own_uid();
-        let socket = MillSocket {
-            name: name.clone(),
-            listener,
-            uid,
-        };
-        tokio::spawn(serve_mill(Arc::clone(&self.app), socket));
+        doors::mill(&self.app, &self.at(&name), factory, own_uid());
         name
     }
 

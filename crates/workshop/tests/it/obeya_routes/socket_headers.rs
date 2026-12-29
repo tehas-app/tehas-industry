@@ -4,10 +4,10 @@
 
 use super::named::sources;
 use super::*;
+use crate::doors;
 use interface_inside::{Call, Inside, PersonHandle};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use workshop::web::ViewListAnnexes;
-use workshop::{ProgramSocket, serve_program};
 use workshop_auth::presence::Window;
 
 const PERSON: &str = "x-industry-person";
@@ -136,21 +136,16 @@ impl Rig {
     /// The program's socket of this same workshop, where the two handles are
     /// good.
     fn socket(&self) -> std::path::PathBuf {
-        let path = self.dir.path().join("ui.sock");
-        let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
-        let uid = std::os::unix::fs::MetadataExt::uid(&std::fs::metadata(&path).unwrap());
+        let path = self.dir.path().join("headers.sock");
         let (jules, teammate) = (self.jules.clone(), teammate());
         self.tracker.sign_in(&teammate);
-        tokio::spawn(serve_program(
-            Arc::clone(&self.app),
-            ProgramSocket { listener, uid },
-            SocketAddr::from(([127, 0, 0, 1], 9)),
-            Arc::new(move |handle| match handle {
-                JULES => Some(jules.clone()),
-                TEAMMATE => Some(teammate.clone()),
-                _ => None,
-            }),
-        ));
+        let handles = Arc::new(move |handle: &str| match handle {
+            JULES => Some(jules.clone()),
+            TEAMMATE => Some(teammate.clone()),
+            _ => None,
+        });
+        let uid = nix::unistd::getuid().as_raw();
+        doors::program(&self.app, &path, uid, doors::LISTEN, handles);
         path
     }
 
@@ -417,7 +412,7 @@ async fn an_annex_and_a_factory_s_site_are_told_the_same() {
         let r = rig().await;
         r.socket();
         let session = r.session().await;
-        let mate = r.session_of(&r.teammate_cookie()).await;
+        let mate = r.signed_in("teammate", "tok-teammate").await;
         for path in [
             "/host/bridge.json",
             "/host/ticket/432",

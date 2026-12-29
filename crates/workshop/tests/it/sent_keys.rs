@@ -1,33 +1,42 @@
 //! A sender gives its message a key, so a message posted again is in the
 //! chat once (#3354).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::Arc;
 
-use bytes::Bytes;
-use http_body_util::{BodyExt, Full};
-use hyper::Request;
-use hyper_util::rt::TokioIo;
+use http_body_util::{BodyExt, Empty};
 use mcp::chat::{Chat, ChatError};
 use serde_json::{Value, json};
+use tehas_ports::fake::{FakeSite, World};
+use tehas_ports::{AccountKind, Site, Standing};
 use testing::TestDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
 use workshop::web::{App, MESSAGE_MAX, MESSAGES_PER_HOUR, Sender};
+use workshop_auth::{Auth, Person, Sites};
 use workshop_sessions::{Keep, Kind, Sink};
-use workshop_sync::{SENT_KEPT, Store};
+use workshop_sync::{Known, SENT_KEPT, Store};
 
-use crate::support::{Double, FACTORY};
+use crate::doors::{self, Doors};
+use crate::support::{Double, FACTORY, LANDING};
+
+const CHAT: &str = "chat.example.org";
 
 /// Two senders to the same factory.
 const ONE: &str = "key-of-one";
 const TWO: &str = "key-of-two";
 
 struct Server {
-    addr: SocketAddr,
+    /// Its socket's folder: a store's folder has two workshops, one after
+    /// the other.
+    _socket: TestDir,
+    app: Arc<App>,
+    doors: Doors,
+    /// The handle of somebody who may read the chat.
+    reader: String,
     store: Arc<Store>,
     session: Arc<Double>,
     /// What the open pages of the chat are told: the factory and the line.
@@ -52,11 +61,31 @@ async fn server(dir: &Path) -> Server {
         factories: BTreeSet::from([FACTORY.to_owned()]),
     };
     app.senders_with(vec![sender("one", ONE), sender("two", TWO)]);
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(app.serve(listener));
+    app.sign_in_with(Arc::new(Auth::new(Sites {
+        origin: format!("http://{LANDING}"),
+    })));
+    app.set_known(Known {
+        factories: [FACTORY.to_owned()].into(),
+        repos: BTreeMap::from([(FACTORY.to_owned(), "acme/web".to_owned())]),
+        endpoints: Vec::new(),
+    });
+    let person = Person::new("jules".into(), "gho_jules".into());
+    let world = World::new()
+        .with_account(&person.login, AccountKind::Person, Standing::Read)
+        .person(person.key(), &person.login);
+    let site = Arc::new(FakeSite::new(&world)) as Arc<dyn Site>;
+    app.keep_tickets(
+        vec![crate::landing_reads::setup_of(FACTORY, "acme/web")],
+        BTreeMap::from([(FACTORY.to_owned(), site)]),
+    );
+    let socket = TestDir::new("sent-keys-socket");
+    let doors = Doors::of(&app, socket.path());
+    let reader = doors.handle(person);
     Server {
-        addr,
+        _socket: socket,
+        app,
+        doors,
+        reader,
         store,
         session,
         pages,
@@ -65,34 +94,30 @@ async fn server(dir: &Path) -> Server {
 
 impl Server {
     async fn post(&self, sender: &str, body: &Value) -> (u16, Value) {
-        let body = Bytes::from(body.to_string());
-        self.ask("POST", "messages", sender, body).await
+        self.ask("POST", "messages", sender, &body.to_string())
+            .await
     }
 
     async fn get(&self, sender: &str, path: &str) -> (u16, Value) {
-        self.ask("GET", path, sender, Bytes::new()).await
+        self.ask("GET", path, sender, "").await
     }
 
-    async fn ask(&self, method: &str, path: &str, sender: &str, body: Bytes) -> (u16, Value) {
-        let stream = TcpStream::connect(self.addr).await.unwrap();
-        let (mut tx, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
-            .await
-            .unwrap();
-        tokio::spawn(conn);
-        let req = Request::builder()
-            .method(method)
-            .uri(format!("/api/{FACTORY}/{path}"))
-            .header("host", "chat.example.org")
-            .header("authorization", format!("Bearer {sender}"))
-            .body(Full::new(body))
-            .unwrap();
-        let resp = tx.send_request(req).await.unwrap();
-        let status = resp.status().as_u16();
-        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
-        (
-            status,
-            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
-        )
+    async fn ask(&self, method: &str, path: &str, sender: &str, body: &str) -> (u16, Value) {
+        let path = format!("/api/{FACTORY}/{path}");
+        let bearer = format!("Bearer {sender}");
+        let with = [("authorization", bearer.as_str())];
+        let ask = (method, CHAT, path.as_str());
+        let got = self.doors.ask(ask, None, &with, body).await;
+        (got.status, got.json())
+    }
+
+    /// The chat's lines, as its reader gets them.
+    async fn lines(&self) -> Value {
+        let path = format!("/api/{FACTORY}/lines");
+        let ask = ("GET", CHAT, path.as_str());
+        let got = self.doors.ask(ask, Some(&self.reader), &[], "").await;
+        assert_eq!(got.status, 200, "{got:?}");
+        got.json()
     }
 
     async fn message(&self, sender: &str, key: &str, text: &str) -> (u16, Value) {
@@ -163,7 +188,7 @@ async fn way_that_breaks_once(to: SocketAddr) -> SocketAddr {
                 assert_ne!(from.read_buf(&mut asked).await.unwrap(), 0);
             }
             let asked = String::from_utf8(asked).unwrap();
-            let site = asked.replace(&at.to_string(), "chat.example.org");
+            let site = asked.replace(&at.to_string(), CHAT);
             on.write_all(site.as_bytes()).await.unwrap();
             assert_eq!(on.peek(&mut [0; 1]).await.unwrap(), 1);
             if !breaks {
@@ -180,7 +205,7 @@ async fn way_that_breaks_once(to: SocketAddr) -> SocketAddr {
 async fn a_sender_that_got_no_answer_tries_again() {
     let d = dir();
     let s = server(d.path()).await;
-    let at = way_that_breaks_once(s.addr).await;
+    let at = way_that_breaks_once(doors::port(&s.app)).await;
     let chat = Chat::new(&format!("http://{at}"), ONE.into()).unwrap();
     let lost = chat.send_once(FACTORY, "k-1", "hold #12").await;
     assert!(matches!(lost, Err(ChatError::Failed(_))), "{lost:?}");
@@ -404,19 +429,19 @@ async fn a_message_that_a_restart_left_says_so() {
         (left, json!("not-answered")),
         (new, Value::Null),
     ];
-    assert_eq!(states(&s.get(ONE, "lines").await.1), want);
+    assert_eq!(states(&s.lines().await), want);
 
     // And the page that is open has the same.
-    let mut page = TcpStream::connect(s.addr).await.unwrap();
-    let ask = format!(
-        "GET /api/{FACTORY}/events?viewer=w1&after=0 HTTP/1.1\r\nhost: chat.example.org\r\n\r\n"
-    );
-    page.write_all(ask.as_bytes()).await.unwrap();
+    let path = format!("/api/{FACTORY}/events?viewer=w1&after=0");
+    let ask = ("GET", CHAT, path.as_str());
+    let page = s.doors.open(ask, Some(&s.reader), &[], Empty::new()).await;
+    assert_eq!(page.status(), 200, "no stream");
+    let mut page = page.into_body();
     let mut read = Vec::new();
     let last = format!("\"seq\":{new}");
     while !String::from_utf8_lossy(&read).contains(&last) {
-        assert_ne!(page.read_buf(&mut read).await.unwrap(), 0);
-        assert!(read.starts_with(b"HTTP/1.1 200"), "no stream");
+        let piece = page.frame().await.expect("the stream ended").unwrap();
+        read.extend_from_slice(piece.data_ref().unwrap());
     }
     let read = String::from_utf8_lossy(&read).into_owned();
     let of = |id: i64| {

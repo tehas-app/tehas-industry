@@ -14,19 +14,17 @@ use std::time::Duration;
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
 use hyper::body::{Frame, Incoming};
-use hyper::client::conn::http1::SendRequest;
 use hyper::header::HeaderMap;
-use hyper::{Request, Response};
-use hyper_util::rt::TokioIo;
 use serde_json::{Value, json};
 use tehas_ports::fake::{FakeSite, World};
 use tehas_ports::{AccountKind, Site, Standing};
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpStream, UnixListener, UnixStream};
 use workshop::web::{BODY_MAX, Sender};
 use workshop::{AnnexAccess, AnnexSocket, serve_annexes};
 use workshop_auth::challenge;
 
+use crate::doors::{Ask, send};
 use crate::inside::{FACTORY_SITE, PERSON, Program, Workshop};
 use crate::route_snapshots::raw;
 use crate::support::{
@@ -124,57 +122,6 @@ pub(crate) async fn workshop() -> (Workshop, String) {
     (w, cookie)
 }
 
-/// One request on `stream`, answered as far as its head.
-pub(crate) async fn send<S, B>(
-    stream: S,
-    ask: Ask<'_>,
-    headers: &[(&str, &str)],
-    body: B,
-) -> Response<Incoming>
-where
-    S: AsyncRead + AsyncWrite + Send + Unpin + 'static,
-    B: hyper::body::Body<Data = Bytes> + Send + Unpin + 'static,
-    B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
-{
-    send_on(line_on(stream).await, ask, headers, body).await
-}
-
-/// `stream` as a line that requests with a body `B` go over.
-pub(crate) async fn line_on<S, B>(stream: S) -> SendRequest<B>
-where
-    S: AsyncRead + AsyncWrite + Send + Unpin + 'static,
-    B: hyper::body::Body<Data = Bytes> + Send + Unpin + 'static,
-    B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
-{
-    let shaken = hyper::client::conn::http1::handshake(TokioIo::new(stream));
-    let (line, conn) = shaken.await.unwrap();
-    tokio::spawn(conn);
-    line
-}
-
-/// One request on `line`, answered as far as its head.
-pub(crate) async fn send_on<B>(
-    mut line: SendRequest<B>,
-    (method, host, path): Ask<'_>,
-    headers: &[(&str, &str)],
-    body: B,
-) -> Response<Incoming>
-where
-    B: hyper::body::Body<Data = Bytes> + Send + 'static,
-{
-    let mut req = Request::builder()
-        .method(method)
-        .uri(path)
-        .header("host", host);
-    for (k, v) in headers {
-        req = req.header(*k, *v);
-    }
-    let answer = line.send_request(req.body(body).unwrap());
-    // Longer than any press may take, for a test that moves the clock.
-    let answer = tokio::time::timeout(Duration::from_secs(150), answer).await;
-    answer.expect("no answer").unwrap()
-}
-
 /// The host bridge's answer says in its `time` when it was made, to the second,
 /// so two of them may differ by the clock alone. The time is read here and must
 /// be now's; a mark takes its place, and every other byte stays as it came.
@@ -232,8 +179,6 @@ impl Said {
             && self.headers.len() == 1
     }
 }
-
-pub(crate) type Ask<'a> = (&'a str, &'a str, &'a str);
 
 /// `ask` as the program passes it on, on the socket.
 pub(crate) async fn passed(

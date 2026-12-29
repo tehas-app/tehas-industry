@@ -3,21 +3,15 @@
 //! by its own key, grants and sessions, and which doors the start opens.
 
 use std::collections::BTreeMap;
-use std::net::SocketAddr;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::sync::Arc;
 
-use bytes::Bytes;
-use http_body_util::{BodyExt, Full};
-use hyper::Request;
-use hyper_util::rt::TokioIo;
 use net::now;
 use serde_json::{Value, json};
 use tehas_ports::fake::{FakeSite, World};
 use tehas_ports::{AccountKind, Site, Standing};
 use testing::TestDir;
-use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
 use workshop::AnnexAccess;
 use workshop::web::App;
@@ -26,10 +20,9 @@ use workshop_sessions::Sink;
 use workshop_sync::obeya::{Admit, AnnexKeys, Asks, Grant, Grants, ObeyaAccess};
 use workshop_sync::{Known, Store};
 
+use crate::doors::{Answer, Doors};
 use crate::samples;
-use crate::support::{
-    FACTORY, LANDING, OBEYA, OBEYA_KEY, OFF, Quiet, REPO, code_in, frame_path, obeya_keys,
-};
+use crate::support::{FACTORY, LANDING, OBEYA, OBEYA_KEY, OFF, Quiet, REPO, obeya_keys};
 
 const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
 /// Each annex of the rig: its name, its origin and its key. `memo` is on for
@@ -43,9 +36,10 @@ const REFUSED: &str = "The annex's key is missing or wrong.";
 
 struct Rig {
     _dir: TestDir,
-    addr: SocketAddr,
+    doors: Doors,
     app: Arc<App>,
-    cookie: String,
+    /// The handle of jules's sign-in.
+    handle: String,
 }
 
 /// The workshop with the doors of [`ANNEXES`], and of Obeya when `obeya`,
@@ -56,10 +50,9 @@ async fn rig_with(obeya: bool, grants: &[&str]) -> Rig {
     let (notify, _) = broadcast::channel(8);
     let sink: Arc<dyn Sink> = Arc::new(Quiet);
     let app = App::new(store, notify, vec![(FACTORY.to_owned(), sink)]);
-    let auth = Arc::new(Auth::new(Sites {
+    app.sign_in_with(Arc::new(Auth::new(Sites {
         origin: format!("http://{LANDING}"),
-    }));
-    app.sign_in_with(Arc::clone(&auth));
+    })));
     let mut keys = AnnexKeys::new();
     if obeya {
         app.obeya_with(
@@ -104,15 +97,13 @@ async fn rig_with(obeya: bool, grants: &[&str]) -> Rig {
         ]),
         endpoints: Vec::new(),
     });
-    let id = auth.session_for(jules, now()).unwrap();
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(Arc::clone(&app).serve(listener));
+    let doors = Doors::of(&app, dir.path());
+    let handle = doors.handle(jules);
     Rig {
         _dir: dir,
-        addr,
+        doors,
         app,
-        cookie: format!("industry_session={id}"),
+        handle,
     }
 }
 
@@ -128,30 +119,15 @@ impl Rig {
         headers: &[(&str, &str)],
         body: &Value,
     ) -> (u16, String) {
-        let stream = TcpStream::connect(self.addr).await.unwrap();
-        let (mut tx, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
-            .await
-            .unwrap();
-        tokio::spawn(conn);
-        let mut req = Request::builder()
-            .method(method)
-            .uri(path)
-            .header("host", LANDING);
-        for (k, v) in headers {
-            req = req.header(*k, *v);
-        }
-        let req = req.body(Full::new(Bytes::from(body.to_string()))).unwrap();
-        let resp = tx.send_request(req).await.unwrap();
-        let status = resp.status().as_u16();
-        // Every door's answer says the served APIs, and no other page's.
-        let apis = resp.headers().get("x-industry-apis");
-        assert_eq!(
+        let ask = (method, LANDING, path);
+        let got = self.doors.ask(ask, None, headers, &body.to_string()).await;
+        // Every door's answer says the served APIs.
+        let apis = got.headers.get("x-industry-apis");
+        assert!(
             apis.is_some_and(|v| v.to_str().unwrap().contains("door=")),
-            path.starts_with("/annex/"),
             "{method} {path}"
         );
-        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
-        (status, String::from_utf8_lossy(&bytes).into_owned())
+        (got.status, String::from_utf8_lossy(&got.body).into_owned())
     }
 
     /// `route` at the door of `at`, asked as the annex `name` with `key`.
@@ -181,15 +157,21 @@ impl Rig {
             .await
     }
 
-    /// A code the frame page gives the page at `name`'s origin, as jules.
+    /// The program's call for a code of the page at `origin`, as jules. It says
+    /// no served APIs: that is for the doors.
+    async fn frame(&self, origin: &str) -> Answer {
+        let asked = challenge(VERIFIER);
+        let got = self.doors.frame_asked(&self.handle, origin, &asked).await;
+        assert!(!got.headers.contains_key("x-industry-apis"), "{got:?}");
+        got
+    }
+
+    /// A code for the page at `name`'s origin, as jules.
     async fn code(&self, name: &str) -> String {
         let origin = ANNEXES.iter().find(|a| a.0 == name).unwrap().1;
-        let path = frame_path(origin, &challenge(VERIFIER));
-        let cookie = [("cookie", self.cookie.as_str())];
-        let (status, page) = self.send("GET", &path, &cookie, &Value::Null).await;
-        assert_eq!(status, 200, "{page}");
-        assert!(page.contains(&format!("}},\"{origin}\")")), "{page}");
-        code_in(&page)
+        let got = self.frame(origin).await;
+        assert_eq!(got.status, 200, "{got:?}");
+        got.json()["code"].as_str().unwrap().to_owned()
     }
 
     async fn take(&self, name: &str, code: &str) -> (u16, String) {
@@ -732,7 +714,7 @@ fn a_key_two_annexes_share_opens_neither_and_never_shuts_obeyas() {
 
 /// The asking origin is compared whole, as it is written, with each annex's:
 /// one that goes on after it, stops short of it, or differs in scheme or case
-/// is refused, and no code is posted there.
+/// is refused, and there is no code for it.
 #[tokio::test]
 async fn an_origin_that_begins_as_an_annexes_is_refused() {
     let r = rig().await;
@@ -747,10 +729,9 @@ async fn an_origin_that_begins_as_an_annexes_is_refused() {
             origin.to_uppercase(),
             origin[..origin.len() - 1].to_owned(),
         ] {
-            let path = frame_path(&other, &challenge(VERIFIER));
-            let cookie = [("cookie", r.cookie.as_str())];
-            let (status, body) = r.send("GET", &path, &cookie, &Value::Null).await;
-            assert_eq!(status, 400, "{name}: {other}: {body}");
+            let got = r.frame(&other).await;
+            assert_eq!(got.status, 400, "{name}: {other}: {got:?}");
+            assert!(got.json().get("code").is_none(), "{other}: {got:?}");
         }
     }
 }

@@ -1,128 +1,36 @@
 //! A press whose body is long in coming: what let it in is asked again once the
-//! body is whole, at the people's address and at the port for the annexes.
+//! body is whole.
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use workshop::{AnnexSocket, serve_annexes_for};
 
 use super::*;
 
-/// The ways a press of an annex comes to the workshop.
-#[derive(Clone, Copy, Debug)]
-pub(super) enum Way {
-    /// The people's address.
-    People,
-    /// The port for the annexes and the senders.
-    Port,
-}
-
-const WAYS: [Way; 2] = [Way::People, Way::Port];
-
 impl Rig {
-    /// A new connection by `way`. The port is made for this one.
-    pub(super) async fn way(&self, way: Way) -> TcpStream {
-        let at = match way {
-            Way::People => self.addr,
-            Way::Port => {
-                let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-                let at = listener.local_addr().unwrap();
-                let (app, socket) = (Arc::clone(&self.app), AnnexSocket { listener });
-                tokio::spawn(serve_annexes_for(app, socket, 1024, |_| true));
-                at
-            }
-        };
-        TcpStream::connect(at).await.unwrap()
-    }
-}
-
-/// How a press of an annex comes, and by whose sign-in its frame was opened.
-#[derive(Clone, Copy, Debug)]
-pub(super) struct From {
-    pub(super) way: Way,
-    /// The frame is of a person of the Interface's program, else of one of the
-    /// workshop's own pages.
-    program: bool,
-}
-
-/// Every pair there is: the program's people come with the port alone.
-pub(super) const FROM: [From; 3] = [
-    From {
-        way: Way::People,
-        program: false,
-    },
-    From {
-        way: Way::Port,
-        program: false,
-    },
-    From {
-        way: Way::Port,
-        program: true,
-    },
-];
-
-impl From {
-    /// The sign-in the rig's frame is of: a cookie, or a handle.
-    pub(super) fn own(self, r: &Rig) -> String {
-        match self.program {
-            true => r.handle("jules", "id-jules", true),
-            false => r.cookie.clone(),
-        }
-    }
-
-    /// The session of a frame of that sign-in.
-    pub(super) async fn session(self, r: &Rig, own: &str) -> String {
-        match self.program {
-            true => r.framed(own).await,
-            false => r.session_of(own).await,
-        }
-    }
-
-    /// Opens one more sign-in of the same person, and says which.
-    pub(super) fn opens(self, r: &Rig) -> impl Fn() -> String + Clone + Send + Sync + 'static {
-        let (auth, people) = (Arc::clone(&r.auth), r.app.people());
+    /// Opens one more sign-in of jules, and gives its handle.
+    pub(super) fn opens(&self) -> impl Fn() -> String + Clone + Send + Sync + 'static {
+        let people = self.app.people();
         move || {
-            let token = "gho_later".to_owned();
-            if self.program {
-                let ends = now() + 3600;
-                let person = Person::signed_in("jules".into(), "id-jules".into(), token, ends);
-                let handle = people.open(person, frames::this_moment()).unwrap();
-                return handle.expose().to_owned();
-            }
-            let id = auth.session_for(person("jules", &token), now());
-            format!("industry_session={}", id.unwrap())
+            let person = person("jules", "gho_later");
+            let handle = people.open(person, frames::this_moment()).unwrap();
+            handle.expose().to_owned()
         }
     }
 
     /// The same of one whom the code host knows.
-    pub(super) fn opens_known(self, r: &Rig) -> impl FnOnce() -> String + Send + 'static {
-        let (auth, people) = (Arc::clone(&r.auth), r.app.people());
-        let (login, ends) = ("jules".to_owned(), now() + 3600);
-        let person = match self.program {
-            true => Person::signed_in(login, "id-jules".into(), TOKEN.into(), ends),
-            false => person(&login, TOKEN),
-        };
-        r.tracker.sign_in(&person);
-        move || match self.program {
-            true => {
-                let handle = people.open(person, frames::this_moment()).unwrap();
-                handle.expose().to_owned()
-            }
-            false => {
-                let id = auth.session_for(person, now()).unwrap();
-                format!("industry_session={id}")
-            }
+    pub(super) fn opens_known(&self) -> impl FnOnce() -> String + Send + 'static {
+        let people = self.app.people();
+        let person = person("jules", TOKEN);
+        self.tracker.sign_in(&person);
+        move || {
+            let handle = people.open(person, frames::this_moment()).unwrap();
+            handle.expose().to_owned()
         }
     }
 
-    /// Whether `sign_in` is still good.
-    pub(super) fn lives(self, r: &Rig, sign_in: &str) -> bool {
-        match self.program {
-            true => r
-                .app
-                .people()
-                .person(sign_in, frames::this_moment())
-                .is_some(),
-            false => r.auth.person(Some(sign_in), now()).is_some(),
-        }
+    /// Whether the sign-in of `handle` is still good.
+    pub(super) fn lives(&self, handle: &str) -> bool {
+        let people = self.app.people();
+        people.person(handle, frames::this_moment()).is_some()
     }
 }
 
@@ -182,46 +90,14 @@ async fn good(r: &Rig, session: &str, rest: &str) -> Value {
 
 /// `body` pressed at `rest`, the head first and the body once `between` ran, when
 /// the door has let the press by. The status of the answer.
-async fn late(
-    r: &Rig,
-    way: Way,
-    session: &str,
-    (rest, body): (&str, &Value),
-    between: impl FnOnce(),
-) -> u16 {
+async fn late(r: &Rig, session: &str, (rest, body): (&str, &Value), between: impl FnOnce()) -> u16 {
     let path = format!("/annex/obeya/f/{FACTORY}/{rest}");
-    let headers = [
-        ("x-industry-annex", "obeya"),
-        ("x-industry-annex-key", OBEYA_KEY),
-        ("x-industry-session", session),
-    ];
+    let headers = as_obeya(session);
     let at = (LANDING, path.as_str());
-    let stream = r.way(way).await;
+    let stream = r.doors.port_line().await;
     let body = body.to_string();
     let answer = crate::support::post_late(stream, at, &headers, &body, between);
     answer.await.0
-}
-
-/// The status of a read of the factory's `rest` by `way`.
-pub(super) async fn read(r: &Rig, way: Way, session: &str, rest: &str) -> u16 {
-    ask(r, way, session, &format!("f/{FACTORY}/{rest}")).await
-}
-
-/// The status of a read of `rest`, a path under the annex's door, by `way`.
-pub(super) async fn ask(r: &Rig, way: Way, session: &str, rest: &str) -> u16 {
-    let mut stream = r.way(way).await;
-    let head = format!(
-        "GET /annex/obeya/{rest} HTTP/1.1\r\nhost: {LANDING}\r\n\
-         x-industry-annex: obeya\r\nx-industry-annex-key: {OBEYA_KEY}\r\n\
-         x-industry-session: {session}\r\nconnection: close\r\n\r\n"
-    );
-    stream.write_all(head.as_bytes()).await.unwrap();
-    let mut got = String::new();
-    let end = stream.read_to_string(&mut got);
-    let soon = Duration::from_secs(10);
-    tokio::time::timeout(soon, end).await.unwrap().unwrap();
-    let status = got.split(' ').nth(1).expect("a status line");
-    status.parse().unwrap()
 }
 
 /// What a press may change here.
@@ -242,8 +118,7 @@ fn all(r: &Rig) -> (queue::Order, Vec<String>, String) {
 #[tokio::test]
 async fn a_press_is_asked_again_when_its_body_is_whole() {
     let mut wrong = Vec::new();
-    let each = WAYS.into_iter().flat_map(|w| PRESSES.map(|p| (w, p)));
-    for (way, rest) in each {
+    for rest in PRESSES {
         for want in [401, 403, 200] {
             let r = rig_of(true, true).await;
             r.tracker.track("jules");
@@ -252,7 +127,7 @@ async fn a_press_is_asked_again_when_its_body_is_whole() {
             let before = all(&r);
             let ends = || match want {
                 401 => {
-                    r.auth.sign_out(Some(&r.cookie), now());
+                    r.app.people().end(&r.mine);
                 }
                 403 => {
                     r.tracker.person.hide(true);
@@ -260,10 +135,10 @@ async fn a_press_is_asked_again_when_its_body_is_whole() {
                 }
                 _ => {}
             };
-            let got = late(&r, way, &session, (rest, &body), ends).await;
+            let got = late(&r, &session, (rest, &body), ends).await;
             let done = all(&r) != before;
             if got != want || done != (want == 200) {
-                wrong.push(format!("{way:?} {rest}: {got} for {want}, done: {done}"));
+                wrong.push(format!("{rest}: {got} for {want}, done: {done}"));
             }
         }
     }
@@ -275,8 +150,7 @@ async fn a_press_is_asked_again_when_its_body_is_whole() {
 #[tokio::test]
 async fn a_press_that_may_not_be_made_waits_for_no_body() {
     let moves = ["queue", "releases/apply", "releases/move"];
-    let each = WAYS.into_iter().flat_map(|w| [(w, true), (w, false)]);
-    for (way, hidden) in each {
+    for hidden in [true, false] {
         let r = rig().await;
         r.tracker.writer("teammate");
         let session = r.signed_in("teammate", TOKEN).await;
@@ -285,7 +159,7 @@ async fn a_press_that_may_not_be_made_waits_for_no_body() {
             if !hidden && !moves.contains(&rest) {
                 continue;
             }
-            let mut stream = r.way(way).await;
+            let mut stream = r.doors.port_line().await;
             let head = format!(
                 "POST /annex/obeya/f/{FACTORY}/{rest} HTTP/1.1\r\nhost: {LANDING}\r\n\
                  x-industry-annex: obeya\r\nx-industry-annex-key: {OBEYA_KEY}\r\n\
@@ -295,11 +169,8 @@ async fn a_press_that_may_not_be_made_waits_for_no_body() {
             let mut got = [0; 12];
             let read = stream.read_exact(&mut got);
             let read = tokio::time::timeout(Duration::from_secs(5), read).await;
-            assert!(
-                read.is_ok(),
-                "{way:?} {rest}: nothing came, hidden: {hidden}"
-            );
-            assert_eq!(&got, b"HTTP/1.1 403", "{way:?} {rest}, hidden: {hidden}");
+            assert!(read.is_ok(), "{rest}: nothing came, hidden: {hidden}");
+            assert_eq!(&got, b"HTTP/1.1 403", "{rest}, hidden: {hidden}");
         }
     }
 }
@@ -312,9 +183,8 @@ async fn a_press_whose_body_stays_away_is_let_go() {
     let session = r.session().await;
     let before = all(&r);
     let mut waiting = Vec::new();
-    let each = WAYS.into_iter().flat_map(|w| PRESSES.map(|rest| (w, rest)));
-    for (way, rest) in each.filter(|(_, rest)| *rest != "report") {
-        let mut stream = r.way(way).await;
+    for rest in PRESSES.into_iter().filter(|rest| *rest != "report") {
+        let mut stream = r.doors.port_line().await;
         let head = format!(
             "POST /annex/obeya/f/{FACTORY}/{rest} HTTP/1.1\r\nhost: {LANDING}\r\n\
              x-industry-annex: obeya\r\nx-industry-annex-key: {OBEYA_KEY}\r\n\
@@ -325,15 +195,15 @@ async fn a_press_whose_body_stays_away_is_let_go() {
             let mut got = String::new();
             let end = stream.read_to_string(&mut got);
             let end = tokio::time::timeout(Duration::from_secs(15), end).await;
-            (way, rest, end.is_ok(), got)
+            (rest, end.is_ok(), got)
         }));
     }
     let mut wrong = Vec::new();
     for w in waiting {
-        let (way, rest, ended, got) = w.await.unwrap();
+        let (rest, ended, got) = w.await.unwrap();
         if !ended || !got.starts_with("HTTP/1.1 400 ") || !got.contains("whole in time") {
             let line = got.lines().next().unwrap_or("nothing");
-            wrong.push(format!("{way:?} {rest}: {line}, ended: {ended}"));
+            wrong.push(format!("{rest}: {line}, ended: {ended}"));
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
@@ -354,7 +224,7 @@ async fn a_report_that_goes_on_coming_has_ten_minutes() {
     );
     tokio::time::pause();
     let began = tokio::time::Instant::now();
-    let stream = TcpStream::connect(r.addr).await.unwrap();
+    let stream = r.doors.port_line().await;
     let (mut from, mut to) = stream.into_split();
     to.write_all(head.as_bytes()).await.unwrap();
     let sends = tokio::spawn(async move {
@@ -378,13 +248,11 @@ async fn a_report_that_goes_on_coming_has_ten_minutes() {
 /// One that is still good when its body is whole is made.
 #[tokio::test]
 async fn a_press_whose_body_comes_late_is_made() {
-    for way in WAYS {
-        let r = rig().await;
-        let session = r.session().await;
-        let rest = "queue";
-        let body = good(&r, &session, rest).await;
-        let got = late(&r, way, &session, (rest, &body), || ()).await;
-        assert_eq!(got, 200, "{way:?}");
-        assert_eq!(r.heard().len(), 1, "{way:?}");
-    }
+    let r = rig().await;
+    let session = r.session().await;
+    let rest = "queue";
+    let body = good(&r, &session, rest).await;
+    let got = late(&r, &session, (rest, &body), || ()).await;
+    assert_eq!(got, 200);
+    assert_eq!(r.heard().len(), 1);
 }

@@ -47,11 +47,12 @@ use workshop::Moment;
 use workshop::web::BODY_MAX;
 use workshop_auth::{Person, challenge};
 
+use crate::doors::send;
 use crate::inside::{State, Workshop, own_uid};
 use crate::inside_held as held;
 use crate::inside_people::{Row, STATE, door, landing};
 use crate::inside_presses as presses;
-use crate::inside_public::{VERIFIER, send, workshop};
+use crate::inside_public::{VERIFIER, workshop};
 use crate::inside_reads::{READER, SECOND, STRANGER, rig, rig_of, set_live};
 use crate::inside_relay::{self, Annex, Does, PIECE, SOON};
 use crate::support::{FACTORY, OBEYA, OFF};

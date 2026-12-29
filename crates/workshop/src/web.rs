@@ -7749,6 +7749,19 @@ where
     B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
 {
     let too_big = || refuse(StatusCode::PAYLOAD_TOO_LARGE, TOO_BIG);
+    let late = || {
+        // Not 408: a browser sends such a press again by itself, and
+        // the person waits for each. The connection closes with it,
+        // so what still comes of the body is never read as a request.
+        let mut late = refuse(
+            StatusCode::BAD_REQUEST,
+            "This did not arrive whole in time, and nothing was done with it. \
+             Send it again.",
+        );
+        let close = HeaderValue::from_static("close");
+        late.headers_mut().insert(header::CONNECTION, close);
+        late
+    };
     let declared = req
         .headers()
         .get(header::CONTENT_LENGTH)
@@ -7772,27 +7785,25 @@ where
             Ok(Some(Err(e))) if e.is::<http_body_util::LengthLimitError>() => {
                 return Err(too_big());
             }
+            // The annexes' port has a limit of its own for a body that rests.
+            Ok(Some(Err(e))) if timed_out(&*e) => return Err(late()),
             Ok(Some(Err(_))) => {
                 return Err(refuse(
                     StatusCode::BAD_REQUEST,
                     "the request could not be read",
                 ));
             }
-            Err(_) => {
-                // Not 408: a browser sends such a press again by itself, and
-                // the person waits for each. The connection closes with it,
-                // so what still comes of the body is never read as a request.
-                let mut late = refuse(
-                    StatusCode::BAD_REQUEST,
-                    "This did not arrive whole in time, and nothing was done with it. \
-                     Send it again.",
-                );
-                let close = HeaderValue::from_static("close");
-                late.headers_mut().insert(header::CONNECTION, close);
-                return Err(late);
-            }
+            Err(_) => return Err(late()),
         }
     }
+}
+
+/// Whether a body ended with `e` because its next piece did not come in time.
+fn timed_out(e: &(dyn std::error::Error + 'static)) -> bool {
+    std::iter::successors(Some(e), |e| e.source()).any(|e| {
+        e.downcast_ref::<std::io::Error>()
+            .is_some_and(|e| e.kind() == std::io::ErrorKind::TimedOut)
+    })
 }
 
 /// How long a request's body may rest between two pieces.
