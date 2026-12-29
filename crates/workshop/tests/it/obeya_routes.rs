@@ -1409,9 +1409,10 @@ async fn rig_reporting(
         notify,
         vec![(FACTORY.to_string(), sink)],
     );
-    let auth = Arc::new(Auth::new(Sites {
+    let sites = Sites {
         origin: format!("http://{LANDING}"),
-    }));
+    };
+    let auth = Arc::new(Auth::new(sites).with_factories([FACTORY.to_owned()]));
     app.sign_in_with(Arc::clone(&auth));
     app.obeya_with(
         ObeyaAccess::new(OBEYA.into(), OBEYA_KEY.into()).with_factories([FACTORY.to_string()]),
