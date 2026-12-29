@@ -1617,15 +1617,17 @@ async fn a_pull_is_of_a_person_on_the_list_who_may_write() {
 }
 
 /// While the factory's list is not known, a pull is refused with that, never
-/// as one the person may not make, and nothing is written.
+/// as one the person may not make, and nothing is written. So it is a 503, by
+/// which the page knows that the press did nothing.
 #[tokio::test]
 async fn a_pull_says_when_the_list_could_not_be_read() {
     let (r, world) = world_rig(false, None, Reads::Beside, sound).await;
     for pull in pulls() {
         let got = r.milestone(pull).await;
-        assert_eq!(got.status, 502, "{got:?}");
-        assert!(said(&got).contains("could not be read"), "{got:?}");
-        assert!(!said(&got).contains("Only the people"), "{got:?}");
+        assert_eq!(got.status, 503, "{got:?}");
+        let says = "The list of people this factory takes work from could not be read. \
+                    Nothing was moved.";
+        assert_eq!(said(&got), says, "{got:?}");
         assert!(world.wrote().is_empty());
     }
 }

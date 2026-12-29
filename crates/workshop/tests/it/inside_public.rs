@@ -1,8 +1,8 @@
 //! `ANY /v1/public/...` on the program's socket (`src/inside/public.rs`), and
 //! the port for the annexes and the senders (`src/inside/door.rs`): the
-//! public addresses each has are answered as at the people's address, by the
-//! same checks, and nothing else is reached that way. The real program stands
-//! in front of the socket where the test is of both.
+//! public addresses each has are answered there, each by its own check, and
+//! nothing else is reached that way. The real program stands in front of the
+//! socket where the test is of both.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -22,15 +22,10 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpStream, UnixListener, UnixStream};
 use workshop::web::{BODY_MAX, Sender};
 use workshop::{AnnexAccess, AnnexSocket, serve_annexes};
-use workshop_auth::challenge;
 
 use crate::doors::{Ask, send};
 use crate::inside::{FACTORY_SITE, PERSON, Program, Workshop};
-use crate::route_snapshots::raw;
-use crate::support::{
-    FACTORY, LANDING, OBEYA, OBEYA_KEY, REPO, code_in, frame_path, obeya_keys, person_grants,
-    seconds_now,
-};
+use crate::support::{FACTORY, LANDING, OBEYA_KEY, REPO, obeya_keys, person_grants, seconds_now};
 
 const CHAT: &str = "chat.example.org";
 const HOST_SITE: &str = "acme-web-host.example.org";
@@ -70,8 +65,12 @@ const KEPT: [(&str, &str); 5] = [
 /// is for people alone.
 const NOT_FOR_PROGRAMS: &str = "interface.tehas/problems/not-for-programs";
 
-/// The header each answer of the port has, and the people's address has under
-/// Obeya's door.
+/// What the port says to a call of an annex, and of a sender, with no good key.
+const NO_KEY: &str = "Obeya's key is missing or wrong";
+const NO_KEY_OF_ANOTHER: &str = "The annex's key is missing or wrong.";
+const NO_SENDER: &str = "a sender's key is needed";
+
+/// The header each answer of the port has.
 const APIS: &str = "x-industry-apis";
 
 /// Whether the route of `path` is one of the annexes' and the senders' port,
@@ -165,10 +164,11 @@ impl Said {
         }
     }
 
-    /// The answer without [`APIS`], which the port says of every call.
-    fn less_apis(mut self) -> Said {
-        self.headers.retain(|(name, _)| name != APIS);
-        self
+    /// The status, and the title of a refusal or nothing.
+    fn told(&self) -> (u16, String) {
+        let v: Value = serde_json::from_slice(&self.body).unwrap_or_default();
+        let title = v["title"].as_str().unwrap_or_default();
+        (self.status, title.to_owned())
     }
 
     fn is_no_call(&self) -> bool {
@@ -208,20 +208,16 @@ pub(crate) async fn keyed(
     headers: &[(&str, &str)],
     body: &str,
 ) -> Said {
-    let got = at(w.annexes, ask, headers, body).await;
+    let mut got = at(w.annexes, ask, headers, body).await;
     let apis: Vec<_> = got.headers.iter().filter(|(k, _)| k == APIS).collect();
     assert_eq!(apis.len(), 1, "{ask:?}: {got:?}");
     let said = String::from_utf8_lossy(&apis[0].1).into_owned();
     assert!(said.starts_with("obeya="), "{ask:?}: {said}");
-    got.less_apis()
+    got.headers.retain(|(name, _)| name != APIS);
+    got
 }
 
-/// `ask` at the people's address, to compare with [`keyed`].
-async fn direct(w: &Workshop, ask: Ask<'_>, headers: &[(&str, &str)], body: &str) -> Said {
-    at(w.addr, ask, headers, body).await.less_apis()
-}
-
-/// `ask` at the people's address, the workshop's or the program's.
+/// `ask` at `addr`, the port or the program's own.
 async fn at(
     addr: std::net::SocketAddr,
     (method, host, path): Ask<'_>,
@@ -298,11 +294,11 @@ fn tapped(to: &Path) -> (PathBuf, Arc<Mutex<Vec<u8>>>) {
 }
 
 /// The lists are one: the public routes of the web server's table, and the
-/// ones open on the socket and on the port, of which none is open on both. A
-/// route is answered there to the byte as at the people's address, asked with
-/// nothing, so each one's own check is met, and with Obeya's key, which takes
-/// its routes past that check; one that is not there is no call. The program
-/// passes on what the socket has.
+/// ones open on the socket and on the port, of which none is open on both. On
+/// the port each meets its own check: asked with nothing it wants a key, and
+/// Obeya's takes the annex's routes past that and no message. One that is not
+/// there is no call. The program passes on what the socket has, and gives its
+/// answer to the byte.
 #[tokio::test]
 async fn every_public_route_is_passed_on_or_says_why_not() {
     let (mut w, _) = workshop().await;
@@ -324,9 +320,19 @@ async fn every_public_route_is_passed_on_or_says_why_not() {
         let own = keyed(&w, ask, &[], "").await;
         assert_eq!(own.is_no_call(), !door, "{line}: on the port: {own:?}");
         if door {
-            assert_eq!(own, direct(&w, ask, &[], "").await, "{line}");
-            let known = direct(&w, ask, &KEY, "").await;
-            assert_eq!(keyed(&w, ask, &KEY, "").await, known, "{line}: a key");
+            let of_a_sender = path.starts_with("/api/");
+            let (shut, without) = match of_a_sender {
+                true => (NO_SENDER, NO_SENDER),
+                false => (NO_KEY, "sign in first"),
+            };
+            assert_eq!(own.told(), (401, shut.to_owned()), "{line}");
+            let known = keyed(&w, ask, &KEY, "").await.told();
+            let want = match line.as_str() {
+                "GET /annex/obeya/serves" => (200, ""),
+                "POST /annex/obeya/take" => (400, "the body is not JSON"),
+                _ => (401, without),
+            };
+            assert_eq!(known, (want.0, want.1.to_owned()), "{line}: a key");
             for key in [&[][..], &KEY] {
                 sent.lock().unwrap().clear();
                 let through = at(program.addr, ask, key, "").await;
@@ -344,25 +350,32 @@ async fn every_public_route_is_passed_on_or_says_why_not() {
         let went = String::from_utf8_lossy(&bytes).contains(&head);
         assert_eq!(went, !kept, "{line}: what the program sends");
         if !kept {
-            let own = at(w.addr, ask, &[], "").await;
-            assert_eq!(got, own, "{line}");
-            assert_eq!(through, own, "{line}: through the program");
-            let own = at(w.addr, ask, &KEY, "").await;
-            assert_eq!(passed(&w, ask, &KEY, "").await, own, "{line}: a key");
+            let leads = got.headers.iter().find(|(k, _)| k == "location");
+            let leads = leads.map(|(_, v)| String::from_utf8_lossy(v));
+            let want = match path.as_str() {
+                "/host/bridge.json" => (200, None),
+                _ => (303, Some("https://industry.example.org/f/acme-web/t/9")),
+            };
+            assert_eq!((got.status, leads.as_deref()), want, "{line}");
+            assert_eq!(through, got, "{line}: through the program");
+            // It is for everybody, so a key is nothing to it.
+            assert_eq!(passed(&w, ask, &KEY, "").await, got, "{line}: a key");
         }
     }
     program.stop().await;
 }
 
 /// Pages, presses, the sign-in, streams, files, the relay and the socket's
-/// own calls: none is reached, on any site, with a person's good session, a
-/// handle of the program's, or a word that the caller is somebody.
+/// own calls, in each spelling: none is reached, on any site, with a person's
+/// good session, a good handle of the program's, or a word that the caller is
+/// somebody.
 #[tokio::test]
 async fn nothing_that_wants_a_person_is_reached() {
     let (w, cookie) = workshop().await;
+    let handle = good_handle(&w, &cookie).await;
     let who = [
         ("cookie", cookie.as_str()),
-        ("x-industry-person", PERSON),
+        ("x-industry-person", handle.as_str()),
         ("x-viewer", "millwright"),
         ("x-forwarded-for", "127.0.0.1"),
         ("x-industry-relay", "call"),
@@ -371,8 +384,6 @@ async fn nothing_that_wants_a_person_is_reached() {
         ("x-forwarded-proto", "https"),
         ("origin", "https://industry.example.org"),
     ];
-    let signed_in = at(w.addr, ("GET", LANDING, "/usage.json"), &who[..1], "").await;
-    assert_eq!(signed_in.status, 200, "the session is a good one");
     let paths = [
         "/",
         "/usage.json",
@@ -412,6 +423,19 @@ async fn nothing_that_wants_a_person_is_reached() {
         "/annex/obeya",
         "//annex/obeya/serves",
         "/v1/hello",
+        "/v1/people/reads/acme-web",
+        "/v1/people/reads/acme-web/",
+        "/v1/people/reads/acme-web?f=acme-web",
+        "//v1/people/reads/acme-web",
+        "/v1//people/reads/acme-web",
+        "/V1/People/reads/acme-web",
+        "/%761/people/reads/acme-web",
+        "/v1%2Fpeople%2Freads%2Facme-web",
+        "/x/../v1/people/reads/acme-web",
+        "/v1/public/../people/reads/acme-web",
+        "/v1/public/v1/people/reads/acme-web",
+        "/people/reads/acme-web",
+        "/f/acme-web/v1/people/reads/acme-web",
         "/v1/public/annex/obeya/serves",
         "/plugin/room/dist/view/index.html",
     ];
@@ -435,6 +459,23 @@ async fn nothing_that_wants_a_person_is_reached() {
             }
         }
     }
+    let whole = "http://ui.sock/v1/people/reads/acme-web";
+    let own = keyed(&w, ("GET", LANDING, whole), &who, "").await;
+    assert!(own.is_no_call(), "{whole}: {own:?}");
+}
+
+/// A new handle of [`PERSON`], once it and their session `cookie` are seen to
+/// be good.
+async fn good_handle(w: &Workshop, cookie: &str) -> String {
+    let origin = format!("https://{LANDING}");
+    let auth = w.auth.as_ref().unwrap();
+    let person = auth.person_at(&origin, Some(cookie), net::now());
+    assert_eq!(person.unwrap().login, PERSON, "the session");
+    let doors = w.doors();
+    let handle = doors.handle(w.person.clone().unwrap());
+    let lines = doors.get("/v1/f/acme-web/lines", Some(&handle)).await;
+    assert_eq!(lines.status, 200, "the handle: {lines:?}");
+    handle
 }
 
 /// Every road of the web sign-in, as the web server's own table has them.
@@ -580,16 +621,26 @@ async fn every_annex_s_door_is_on_the_port() {
         let got = keyed(&w, ask, &key, "").await;
         assert_eq!(got.status, want, "{path}: {got:?}");
         assert_eq!(got.body == served, want == 200, "{path}: {got:?}");
-        assert_eq!(got, direct(&w, ask, &key, "").await, "{path}");
+        if want == 401 {
+            let of_obeya = name == "obeya";
+            let shut = if of_obeya { NO_KEY } else { NO_KEY_OF_ANOTHER };
+            assert_eq!(got.told().1, shut, "{path}");
+        }
     }
 }
 
-/// A path that climbs or hides a part is refused as at the people's address,
-/// and reaches no other route.
+/// A path that climbs or hides a part is refused for that, whoever asks, and
+/// reaches no other route.
 #[tokio::test]
 async fn a_path_that_is_not_plain_is_refused() {
     let (w, cookie) = workshop().await;
-    let with = [KEY[0], KEY[1], ("cookie", cookie.as_str())];
+    let handle = good_handle(&w, &cookie).await;
+    let with = [
+        KEY[0],
+        KEY[1],
+        ("cookie", cookie.as_str()),
+        ("x-industry-person", handle.as_str()),
+    ];
     for (host, path) in [
         (LANDING, "/annex/obeya/../../usage.json"),
         (LANDING, "/annex/obeya/%2e%2e/serves"),
@@ -600,10 +651,9 @@ async fn a_path_that_is_not_plain_is_refused() {
     ] {
         let ask = ("GET", host, path);
         let got = open_at(&w, ask, &with, "").await;
-        assert_eq!(got.status, 400, "{path}: {got:?}");
-        // At the people's address the cookie would sign somebody in, whose
-        // answers are marked as theirs.
-        assert_eq!(got, direct(&w, ask, &KEY, "").await, "{path}");
+        let odd = (400, "the path is not a plain one".to_owned());
+        assert_eq!(got.told(), odd, "{path}: {got:?}");
+        assert_eq!(got, open_at(&w, ask, &KEY, "").await, "{path}");
     }
 }
 
@@ -612,21 +662,24 @@ async fn a_path_that_is_not_plain_is_refused() {
 #[tokio::test]
 async fn an_odd_path_reaches_no_route() {
     let (w, _) = workshop().await;
-    for rest in [
-        "%252e%252e/obeya/serves",
-        "..%5cobeya%5cserves",
-        "..\\obeya\\serves",
-        "..;/obeya/serves",
-        ".%2e/obeya/serves",
-        "serves%2f",
-        "serves;",
-        "%73erves",
+    let session = frame_session(&w).await;
+    let with = [KEY[0], KEY[1], ("x-industry-session", session.as_str())];
+    let (odd, none) = ((400, "the path is not a plain one"), (404, ""));
+    for (rest, want) in [
+        ("serves", (200, "")),
+        ("%252e%252e/obeya/serves", odd),
+        ("..%5cobeya%5cserves", none),
+        ("..\\obeya\\serves", none),
+        ("..;/obeya/serves", none),
+        (".%2e/obeya/serves", odd),
+        ("serves%2f", odd),
+        ("serves;", none),
+        ("%73erves", none),
     ] {
         let path = format!("/annex/obeya/{rest}");
         let ask = ("GET", LANDING, path.as_str());
-        let got = keyed(&w, ask, &KEY, "").await;
-        assert!(matches!(got.status, 400 | 401 | 404), "{path}: {got:?}");
-        assert_eq!(got, direct(&w, ask, &KEY, "").await, "{path}");
+        let got = keyed(&w, ask, &with, "").await;
+        assert_eq!(got.told(), (want.0, want.1.to_owned()), "{path}: {got:?}");
     }
 }
 
@@ -635,8 +688,8 @@ async fn an_odd_path_reaches_no_route() {
 /// the key, and with a session.
 #[tokio::test]
 async fn an_annex_s_door_answers_with_data_alone() {
-    let (w, cookie) = workshop().await;
-    let session = frame_session(&w, &cookie, w.addr).await;
+    let (w, _) = workshop().await;
+    let session = frame_session(&w).await;
     let with = [KEY[0], KEY[1], ("x-industry-session", session.as_str())];
     let (mut good, mut streams) = (0, 0);
     for (line, method, host, path) in public_routes() {
@@ -664,8 +717,8 @@ async fn an_annex_s_door_answers_with_data_alone() {
     assert!(good > 3 && streams == 1, "{good} good, {streams} streams");
 }
 
-/// The senders' key, the factory it is for and the size of a body are held
-/// as at the people's address, and a message that passes is kept once.
+/// The senders' key, the factory it is for and the size of a body are each
+/// held, and a message that passes is kept once: none that is refused is.
 #[tokio::test]
 async fn a_senders_message_meets_every_check() {
     let (w, cookie) = workshop().await;
@@ -673,51 +726,93 @@ async fn a_senders_message_meets_every_check() {
     let good = ("authorization", bearer.as_str());
     let post = ("POST", CHAT, "/api/acme-web/messages");
     let text = r#"{"text":"hold #9"}"#;
+    let kept = || w.store.since(FACTORY, 0, 100).unwrap().len();
     let large = json!({"text": "x".repeat(BODY_MAX)}).to_string();
     for (ask, key, body, want) in [
-        (post, None, text, 401),
-        (post, Some(("authorization", "Bearer other")), text, 401),
+        (post, None, text, (401, NO_SENDER)),
+        (
+            post,
+            Some(("authorization", "Bearer other")),
+            text,
+            (401, NO_SENDER),
+        ),
         (
             ("POST", CHAT, "/api/acme-api/messages"),
             Some(good),
             text,
-            403,
+            (403, "this sender may not message this factory"),
         ),
-        (post, Some(good), "{}", 400),
-        (post, Some(good), &large, 413),
+        (post, Some(good), "{}", (400, "the message has no text")),
+        (post, Some(good), &large, (413, "the request is too big")),
     ] {
         let with: Vec<_> = key.into_iter().collect();
         let got = keyed(&w, ask, &with, body).await;
-        assert_eq!(got.status, want, "{got:?}");
-        assert_eq!(got, direct(&w, ask, &with, body).await, "{want}");
+        assert_eq!(got.told(), (want.0, want.1.to_owned()), "{got:?}");
     }
-    // A session is no sender's key.
-    let person = [("cookie", cookie.as_str()), ("x-industry-person", PERSON)];
-    assert_eq!(keyed(&w, post, &person, text).await.status, 401);
+    // Neither a session nor a handle is a sender's key.
+    let handle = good_handle(&w, &cookie).await;
+    let person = [
+        ("cookie", cookie.as_str()),
+        ("x-industry-person", handle.as_str()),
+    ];
+    let got = keyed(&w, post, &person, text).await;
+    assert_eq!(got.told(), (401, NO_SENDER.to_owned()));
+    assert_eq!(kept(), 0);
     let got = keyed(&w, post, &[good], text).await;
     assert_eq!(got.status, 202, "{got:?}");
     let v: Value = serde_json::from_slice(&got.body).unwrap();
     let answer = format!("/api/acme-web/messages/{}", v["id"]);
     let got = keyed(&w, ("GET", CHAT, &answer), &[good], "").await;
     assert_eq!(&got.body[..], br#"{"state":"waiting"}"#);
+    assert_eq!(kept(), 1);
 }
 
-/// A cookie that comes on the port signs nobody in, also where the
-/// people's address looks at who is signed in: a press made as somebody else
-/// is refused there, and here there is nobody to be another than.
+/// A call, the key it is asked with, and the status of its answer.
+type Asked = (Ask<'static>, &'static [(&'static str, &'static str)], u16);
+
+/// Calls of the port and of what is passed on, as each is answered where nobody
+/// is signed in.
+fn of_nobody() -> [Asked; 9] {
+    [
+        (("GET", LANDING, "/annex/obeya/who"), &KEY, 401),
+        (
+            ("GET", LANDING, "/annex/obeya/f/acme-web/tickets"),
+            &KEY,
+            401,
+        ),
+        (("GET", LANDING, "/annex/obeya/serves"), &KEY, 200),
+        (("GET", LANDING, "/annex/obeya/serves"), &[], 401),
+        (("GET", FACTORY_SITE, "/host/bridge.json"), &[], 200),
+        (("GET", CHAT, "/api/acme-web/messages/1"), &[], 401),
+        (("GET", CHAT, "/api/acme-web/queue"), &[], 404),
+        (("GET", CHAT, "/api/factories"), &[], 404),
+        (("GET", LANDING, "/usage.json"), &[], 404),
+    ]
+}
+
+/// A cookie that comes on the port or with a call that is passed on signs
+/// nobody in: each answer is the one without it. A press said to be another's,
+/// which is refused of somebody signed in, has nobody here to be another than.
 #[tokio::test]
 async fn a_cookie_signs_nobody_in() {
     let (w, cookie) = workshop().await;
+    good_handle(&w, &cookie).await;
+    let signed = ("cookie", cookie.as_str());
+    for (ask, with, want) in of_nobody() {
+        let without = open_at(&w, ask, with, "").await;
+        assert_eq!(without.status, want, "{ask:?}: {without:?}");
+        let with = [with, &[signed]].concat();
+        assert_eq!(open_at(&w, ask, &with, "").await, without, "{ask:?}");
+    }
     let bearer = format!("Bearer {SENDER_KEY}");
     let with = [
         ("authorization", bearer.as_str()),
-        ("cookie", cookie.as_str()),
+        signed,
         ("x-industry-login", "person-2"),
     ];
     let post = ("POST", CHAT, "/api/acme-web/messages");
-    let text = r#"{"text":"hold #9"}"#;
-    assert_eq!(at(w.addr, post, &with, text).await.status, 409);
-    assert_eq!(keyed(&w, post, &with, text).await.status, 202);
+    let got = keyed(&w, post, &with, r#"{"text":"hold #9"}"#).await;
+    assert_eq!(got.status, 202, "{got:?}");
 }
 
 /// The program names the person of its own calls with a handle. On a call it
@@ -763,21 +858,7 @@ async fn a_good_handle_names_nobody_on_a_call_that_is_passed_on() {
 
     let bearer = format!("Bearer {SENDER_KEY}");
     let sender = ("authorization", bearer.as_str());
-    for (ask, with, want) in [
-        (("GET", LANDING, "/annex/obeya/who"), &KEY[..], 401),
-        (
-            ("GET", LANDING, "/annex/obeya/f/acme-web/tickets"),
-            &KEY,
-            401,
-        ),
-        (("GET", LANDING, "/annex/obeya/serves"), &KEY, 200),
-        (("GET", LANDING, "/annex/obeya/serves"), &[], 401),
-        (("GET", FACTORY_SITE, "/host/bridge.json"), &[], 200),
-        (("GET", CHAT, "/api/acme-web/messages/1"), &[], 401),
-        (("GET", CHAT, "/api/acme-web/queue"), &[], 404),
-        (("GET", CHAT, "/api/factories"), &[], 404),
-        (("GET", LANDING, "/usage.json"), &[], 404),
-    ] {
+    for (ask, with, want) in of_nobody() {
         let without = open_at(&w, ask, with, "").await;
         assert_eq!(without.status, want, "{ask:?}: {without:?}");
         for named in [&handle[..], &two] {
@@ -862,29 +943,19 @@ async fn a_body_over_the_limit_is_refused_before_its_end() {
     drop(tx);
 }
 
-/// The session of a frame of Obeya's, as its plant gets one: the page's code
-/// traded at `addr` with its key.
-async fn frame_session(w: &Workshop, cookie: &str, addr: std::net::SocketAddr) -> String {
-    let page = frame_path(OBEYA, &challenge(VERIFIER));
-    let signed = [("cookie", cookie)];
-    let (status, _, page) = raw(w.addr, "GET", LANDING, &page, &signed, None).await;
-    assert_eq!(status, 200);
-    let code = code_in(&String::from_utf8_lossy(&page));
-    let traded = json!({"code": code, "verifier": VERIFIER}).to_string();
-    let take = ("POST", LANDING, "/annex/obeya/take");
-    let got = at(addr, take, &KEY, &traded).await;
-    assert_eq!(got.status, 200, "{got:?}");
-    let v: Value = serde_json::from_slice(&got.body).unwrap();
-    v["session"].as_str().unwrap().to_owned()
+/// The session of a frame of Obeya's for [`PERSON`].
+async fn frame_session(w: &Workshop) -> String {
+    let handle = w.doors().handle(w.person.clone().unwrap());
+    w.framed(&handle).await
 }
 
 /// What a call asks after its path, its method and what the workshop could
-/// not read go over whole: each answer is the people's address's own, and
-/// not one that any call would get.
+/// not read go over whole: each answer is that call's own, and not one that
+/// any call would get. What was not read is said, and not shown as nothing.
 #[tokio::test]
 async fn a_query_a_method_and_a_failure_go_over_as_they_are() {
-    let (w, cookie) = workshop().await;
-    let session = frame_session(&w, &cookie, w.addr).await;
+    let (w, _) = workshop().await;
+    let session = frame_session(&w).await;
     let with = [KEY[0], KEY[1], ("x-industry-session", session.as_str())];
     for (method, path, want, says) in [
         ("GET", "who?factory=acme-web", 200, "\"allowed\":true"),
@@ -917,7 +988,6 @@ async fn a_query_a_method_and_a_failure_go_over_as_they_are() {
         let body = String::from_utf8_lossy(&got.body);
         assert_eq!(got.status, want, "{method} {path}: {body}");
         assert!(body.contains(says), "{method} {path}: {body}");
-        assert_eq!(got, direct(&w, ask, &with, "").await, "{method} {path}");
     }
 }
 
@@ -926,8 +996,8 @@ async fn a_query_a_method_and_a_failure_go_over_as_they_are() {
 /// event by event while it stays open.
 #[tokio::test]
 async fn an_annex_s_stream_comes_event_by_event() {
-    let (w, cookie) = workshop().await;
-    let session = frame_session(&w, &cookie, w.annexes).await;
+    let (w, _) = workshop().await;
+    let session = frame_session(&w).await;
     let with = [KEY[0], KEY[1], ("x-industry-session", session.as_str())];
     let who = at(w.annexes, ("GET", LANDING, "/annex/obeya/who"), &with, "").await;
     let whose = br#"{"account":"7","code_host":"github.com","login":"person-1"}"#;
@@ -1055,7 +1125,7 @@ async fn unfinished(w: &Workshop, key: &[(&str, &str); 2]) -> TcpStream {
 /// is free once its call and its connection end.
 #[tokio::test]
 async fn no_annex_takes_the_places_of_others() {
-    let (w, cookie) = workshop().await;
+    let (w, _) = workshop().await;
     let mut memo = Vec::new();
     for _ in 0..ONE_ANNEX {
         memo.push(unfinished(&w, &MEMO_KEY).await);
@@ -1064,7 +1134,7 @@ async fn no_annex_takes_the_places_of_others() {
     assert_eq!(called(&w, &serves(&KEY)).await.0, Some(200));
     assert_eq!(called(&w, &message()).await.0, Some(404));
 
-    let session = frame_session(&w, &cookie, w.addr).await;
+    let session = frame_session(&w).await;
     let with = [KEY[0], KEY[1], ("x-industry-session", session.as_str())];
     let events = format!("/annex/obeya/f/{FACTORY}/events");
     let mut obeya = Vec::new();

@@ -99,10 +99,15 @@ impl Doors {
             LISTEN,
             handles,
         );
+        Doors::at(app, socket, port(app))
+    }
+
+    /// The doors of an `app` that has both open already.
+    pub(crate) fn at(app: &Arc<App>, socket: PathBuf, port: SocketAddr) -> Doors {
         Doors {
             app: Arc::clone(app),
             socket,
-            port: port(app),
+            port,
         }
     }
 

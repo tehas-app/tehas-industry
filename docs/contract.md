@@ -434,8 +434,9 @@ changes the release of a ticket or an epic (`POST releases/move` and `POST
 releases/apply`) are of a person who may write to the repository and whom the
 factory takes work from. One who is not on the list gets the 403 above; one
 who may not write gets 409 `conflict`, `Your account cannot write to this
-repository.`. A list or a right that could not be read is a 502 that says so,
-for `POST queue` too, which asks the list alone. The right is asked once for
+repository.`. A list or a right that could not be read is a 502 that says so
+for Obeya, for `POST queue` too, which asks the list alone, and a 503 that says
+so on the Milestones page. The right is asked once for
 all the tickets of a move, before the first is written. Nothing is written in
 any of these, and only a refused sign-in of the person's own ends it, with 401
 `sign in first`. A new ticket that is filed under an epic still goes into the

@@ -2,7 +2,6 @@
 //! asked with the pinned Interface's own client.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::SeqCst};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
@@ -18,7 +17,6 @@ use tehas_ports::{
     Standing, Token, WebLink,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpStream;
 use workshop::Moment;
 use workshop::web::{CredentialOpener, HomeRow};
 use workshop_auth::{Person, TRADES_MAX};
@@ -412,83 +410,6 @@ async fn each_factory_has_its_own_answer() {
     );
     let want = [Reads::Yes, Reads::No, Reads::Yes, Reads::No];
     assert_eq!([a, b, c, d], want);
-}
-
-/// The answer to one request, written as it is, without the headers that are
-/// of the moment.
-async fn plain(addr: SocketAddr, ask: &str) -> String {
-    let mut s = TcpStream::connect(addr).await.unwrap();
-    s.write_all(ask.as_bytes()).await.unwrap();
-    let mut got = Vec::new();
-    let end = tokio::time::timeout(Duration::from_secs(10), s.read_to_end(&mut got)).await;
-    end.expect("an answer that ends").unwrap();
-    let got = String::from_utf8_lossy(&got);
-    let moment = |l: &&str| {
-        let l = l.to_ascii_lowercase();
-        !["date:", "etag:", "set-cookie:", "location:"]
-            .iter()
-            .any(|h| l.starts_with(h))
-    };
-    got.lines().filter(moment).collect::<Vec<_>>().join("\n")
-}
-
-/// A workshop that was handed no socket answers the call to nobody. At the
-/// people's address it reads as a call that there is not, in each spelling, on
-/// each site, and whoever asks.
-#[tokio::test]
-async fn without_its_socket_the_call_is_nowhere() {
-    let (w, cookie) = Workshop::unhanded().await;
-    let far = 4_000_000_000;
-    let person = Person::signed_in("person-3".into(), "9".into(), "made-up".into(), far);
-    let handle = w.app.people().open(person, Moment::now()).unwrap();
-    let handle = format!("x-industry-person: {}\r\n", handle.expose());
-    let cookie = format!("cookie: {cookie}\r\n");
-    let both = format!("{cookie}{handle}");
-    let spelled: [fn(&str) -> String; 14] = [
-        |word| format!("/v1/people/{word}/{FACTORY}"),
-        |word| format!("/v1/people/{word}/{FACTORY}/"),
-        |word| format!("/v1/people/{word}/{FACTORY}?f={FACTORY}"),
-        |word| format!("//v1/people/{word}/{FACTORY}"),
-        |word| format!("/v1//people/{word}/{FACTORY}"),
-        |word| format!("/V1/People/{word}/{FACTORY}"),
-        |word| format!("/%761/people/{word}/{FACTORY}"),
-        |word| format!("/v1%2Fpeople%2F{word}%2F{FACTORY}"),
-        |word| format!("/x/../v1/people/{word}/{FACTORY}"),
-        |word| format!("/v1/public/../people/{word}/{FACTORY}"),
-        |word| format!("/v1/public/v1/people/{word}/{FACTORY}"),
-        |word| format!("/people/{word}/{FACTORY}"),
-        |word| format!("/f/{FACTORY}/v1/people/{word}/{FACTORY}"),
-        |word| format!("http://ui.sock/v1/people/{word}/{FACTORY}"),
-    ];
-    for host in [
-        LANDING,
-        "chat.example.org",
-        FACTORY_SITE,
-        "acme-web-host.example.org",
-        "ui.sock",
-    ] {
-        for with in ["", &cookie, &handle, &both] {
-            for path in spelled {
-                for method in ["GET", "HEAD", "POST"] {
-                    let ask = |word: &str| {
-                        let path = path(word);
-                        format!(
-                            "{method} {path} HTTP/1.1\r\nhost: {host}\r\n{with}\
-                             content-length: 0\r\nconnection: close\r\n\r\n"
-                        )
-                    };
-                    let said = plain(w.addr, &ask("reads")).await;
-                    let none = plain(w.addr, &ask("words")).await;
-                    let asked = format!("{method} {} on {host}", path("reads"));
-                    assert!(said.starts_with("HTTP/1.1 "), "{asked}");
-                    assert!(!said.contains(r#"{"reads""#), "{asked}: {said}");
-                    assert_eq!(said.replace("reads", "words"), none, "{asked}");
-                }
-            }
-        }
-    }
-    // Nothing listens where its socket would be.
-    assert!(!w.socket.exists());
 }
 
 /// What the home row's adapter answers a trade.

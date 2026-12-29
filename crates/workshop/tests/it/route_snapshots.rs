@@ -1051,14 +1051,6 @@ async fn dump_the_route_table() {
     }
 }
 
-/// The host and the path of each page and each answer of the landing's and
-/// the chat's site that a GET is for.
-pub(crate) fn own_gets() -> BTreeSet<(&'static str, String)> {
-    let gets = cases().into_iter().filter(|c| c.method == "GET");
-    let own = gets.filter(|c| [INDUSTRY, CHAT].contains(&c.host) && !c.path.starts_with("/auth"));
-    own.map(|c| (c.host, c.path)).collect()
-}
-
 /// One case per dispatch arm a rig can reach, plus the gate, the hand-off
 /// and the shared facets.
 fn cases() -> Vec<Case> {
