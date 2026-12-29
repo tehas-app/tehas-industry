@@ -161,11 +161,15 @@ impl Doors {
 
     /// The answer to `ask` as a call that the program passes on, whatever its
     /// address: for what the socket itself refuses there.
-    pub(crate) async fn passed_on(&self, (method, host, path): Ask<'_>) -> Answer {
+    pub(crate) async fn passed_on(
+        &self,
+        (method, host, path): Ask<'_>,
+        headers: &[(&str, &str)],
+    ) -> Answer {
         let stream = self.socket_line().await;
         let path = format!("/v1/public{path}");
         let none = Full::new(Bytes::new());
-        whole(send(stream, (method, host, &path), &[], none).await).await
+        whole(send(stream, (method, host, &path), headers, none).await).await
     }
 
     /// The answer to `ask` at the port for the annexes and the senders, whatever

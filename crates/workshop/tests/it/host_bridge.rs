@@ -341,7 +341,7 @@ async fn a_factory_site_serves_only_host_paths() {
         "/acme-web/ticket/1",
         "/host",
     ] {
-        let got = doors.passed_on(("GET", &host, path)).await;
+        let got = doors.passed_on(("GET", &host, path), &[]).await;
         assert_eq!(got.status, 404, "{path}: {got:?}");
     }
 }
