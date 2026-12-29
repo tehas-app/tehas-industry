@@ -112,6 +112,22 @@ The steps are for a host on industry v2.3.2 whose factories run tehas v2.3.2. A 
 - A factory of 2.4 starts no issue without a pi-spec v1 block. The millwright's skill for writing issues does not say so yet. The factory's manual shows the block.
 - The millwright can take unrelated stops of 2.4 cycles for the same one. Read the park comment before you act on its word.
 
+## v2.3.3 (2026-12-29)
+
+A patch of 2.3. v2.3.3 is a security fix: take every host to it. `industry-millwright factory park-evidence <issue>` does not show the run's branch or its uncommitted work any more. Nothing else in industry's programs changes.
+
+These versions belong together: industry v2.3.3, tehas v2.3.2, the GitHub plugin v2.1.0, which comes with tehas, and the Interface v2.3.1, which comes with industry. Obeya v2.1.0 is made for it.
+
+### Changes
+
+- `industry-millwright factory park-evidence <issue>` says in the place of the run's branch and its uncommitted work that they are not read, and the millwright's skill no longer reads them on the factory's host. To see them, take the branch out of the kept workspace as the factory's manual says, under Troubleshooting, "Taking work out of a kept workspace". Over MCP the command never showed them.
+
+### Adopter action
+
+- Upgrade industry: `sudo industry upgrade --version v2.3.3`. The factories stay on tehas v2.3.2.
+- Where a person works with the millwright's skill and `industry-millwright` on another computer, take both from v2.3.3 there too.
+- How to see that it worked: `industry version` prints `v2.3.3`.
+
 ## v2.3.2 (2026-12-29)
 
 A patch of 2.3. Industry carries tehas v2.3.2, so that its factories can go to it. tehas v2.3.2 is a security fix: take every factory to it. Nothing else in industry's programs changes. What is new in tehas v2.3.2 stands in [its own changelog](https://github.com/tehas-app/tehas-factory/blob/v2.3.2/CHANGELOG.md), under v2.3.2.

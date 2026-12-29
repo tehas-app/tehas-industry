@@ -5282,6 +5282,14 @@ before its release, and a later patch is newer.
 
 No `factory-api` item and no name of the surface changes.
 
+### What 2.3.3 changes
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| `industry-millwright factory park-evidence <issue>` over ssh ends with one section, `== the run's branch and its uncommitted work`, in the place of `== the run's branch against main` and `== uncommitted work in the kept worktree`. It says that they are not read and names the page of the factory's manual on taking work out of a kept workspace. Its exit is that of the failing checks, which was the last section's. Over MCP the verb never gave them | output removed | The millwright's agent. The skill no longer sends it to them |
+
+No `factory-api` item and no name of the surface changes.
+
 ## Changed in 2.4
 
 What industry 2.4 changes in this contract, with the readers of each change.
