@@ -157,6 +157,9 @@ pub struct Facts<'a> {
     /// The status was read but its planning turns were not: `turn` is then
     /// none because nothing could be said, not because no turn runs.
     pub turns_unread: bool,
+    /// The factory could not list all of its running cycles: `run` is then
+    /// none though it may run.
+    pub runs_unread: bool,
     /// The line lacks what the factory was not asked for: there was no place
     /// for the read.
     pub not_asked: bool,
@@ -648,11 +651,20 @@ fn question(r: &Read<'_>) -> Line {
     }
 }
 
+/// What the box says of a run that is in no list, where the list is not whole.
+const RUNS_UNREAD: &str = "The factory could not read all of its running cycles.";
+
 fn production(r: &Read<'_>) -> Line {
     let Some(run) = r.f.run else {
+        let mut row = vec![what(AT_WORK)];
+        let mut under = Fact::default();
+        if r.f.runs_unread {
+            row.push(text(RUNS_UNREAD));
+            under = fact("not read");
+        }
         return Line {
-            stages: r.stages(PROD, Mark::Now, Fact::default()),
-            detail: Detail::on(PROD, vec![vec![what(AT_WORK)]]),
+            stages: r.stages(PROD, Mark::Now, under),
+            detail: Detail::on(PROD, vec![row]),
         };
     };
     let title = run

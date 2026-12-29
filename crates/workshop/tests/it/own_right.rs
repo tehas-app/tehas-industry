@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -54,6 +54,8 @@ const QUESTION: &str = include_str!("../../../../vendor/tehas/api/question.sampl
 struct Held {
     open: watch::Sender<bool>,
     asked: AtomicUsize,
+    /// It could not read all of its cycles, and lists none.
+    loses: AtomicBool,
 }
 
 impl Held {
@@ -86,7 +88,7 @@ impl Floor for Held {
             self.turn(place).await;
             let at = chrono::DateTime::from_timestamp(net::now(), 0).unwrap();
             let at = at.to_rfc3339();
-            let said = json!({
+            let mut said = json!({
                 "api": 1, "time": at, "age": 1, "stale": false, "state": "pass",
                 "reasons": [], "paused": {"local": false, "label": false},
                 "limit": {"state": "none"}, "planning": [],
@@ -94,6 +96,10 @@ impl Floor for Held {
                     "step": "lens-review", "stepNumber": 9, "stepTotal": 11, "round": 2,
                     "roundLimit": 3, "stepSince": at}}],
             });
+            if self.loses.load(Ordering::SeqCst) {
+                said["running"] = json!([]);
+                said["runningKnown"] = json!(false);
+            }
             Status::parse(&said.to_string()).map_err(|e| e.to_string())
         })
     }
@@ -210,6 +216,7 @@ async fn rig() -> Rig {
     let floor = Arc::new(Held {
         open: watch::Sender::new(false),
         asked: AtomicUsize::new(0),
+        loses: AtomicBool::new(false),
     });
     w.app.keep_tickets(
         vec![Setup {
@@ -360,6 +367,22 @@ async fn until(mut got: hyper::Response<Incoming>, word: &str) -> hyper::Respons
     let came = tokio::time::timeout(SOON, come).await;
     assert!(came.is_ok(), "no {word} came");
     got
+}
+
+/// Said of a run that the factory left out of its list, so the page does not look as if none ran.
+#[tokio::test]
+async fn a_run_that_the_factory_could_not_read_is_said_as_not_read() {
+    const NOT_READ: &str = "The factory could not read all of its running cycles.";
+    for loses in [true, false] {
+        let r = rig().await;
+        r.floor.open.send_replace(true);
+        r.floor.loses.store(loses, Ordering::SeqCst);
+        let got = r.ask(READER, Way::Program, "ticket/9").await;
+        let body = got.into_body().collect().await.unwrap().to_bytes();
+        let body = String::from_utf8_lossy(&body);
+        assert_eq!(body.contains(NOT_READ), loses, "{body}");
+        assert_eq!(body.contains(LINE), !loses, "{body}");
+    }
 }
 
 #[tokio::test]
