@@ -1272,3 +1272,28 @@ fn the_mark_survives_a_restart_and_starts_at_now() {
     write_mark(&path, T - 300).unwrap();
     assert_eq!(read_mark(&path, T + 3600), T - 300);
 }
+
+/// A line of the gate's live stream that does not read whole is none: one with
+/// nothing in it, a row that is not three hundred seconds, an end that is no time.
+#[test]
+fn a_live_line_that_does_not_read_is_refused() {
+    let line = |end: &str, seconds: usize| {
+        let row = serde_json::json!({"factory": "f", "person": "-", "pool": "main",
+            "model": "m", "tokens": vec![7; seconds]});
+        serde_json::json!({"at": "2026-11-01T12:00:07Z", "live_at": "2026-11-01T12:00:07Z",
+            "seconds": {"end": end, "rows": [row]}})
+    };
+    let end = "2026-11-01T12:00:06Z";
+    let whole = line(end, 300).to_string();
+    let read = workshop_sync::read_live(&whole).unwrap();
+    assert_eq!(read.seconds.unwrap().rows[0].tokens, [7; 300]);
+    for bad in [
+        "{}".to_owned(),
+        whole[1..].to_owned(),
+        line(end, 299).to_string(),
+        line(end, 301).to_string(),
+        line("noon", 300).to_string(),
+    ] {
+        assert!(workshop_sync::read_live(&bad).is_err(), "{bad}");
+    }
+}

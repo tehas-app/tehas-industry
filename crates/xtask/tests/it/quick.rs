@@ -61,10 +61,10 @@ fn a_change_outside_one_crate_runs_every_test() {
     }
 }
 
-/// A page is drawn by the Interface's crates through one module, so either
-/// moving may move a page: the frozen pages run for both.
+/// A ticket's parts are drawn by the Interface's crates through one module, so
+/// either moving may move a part: the frozen parts run for both.
 #[test]
-fn a_new_interface_and_its_seam_run_the_frozen_pages() {
+fn a_new_interface_and_its_seam_run_the_frozen_parts() {
     let root = xtask::root();
     let seam = "crates/workshop/src/ui.rs";
     assert!(root.join(seam).is_file());
