@@ -58,9 +58,9 @@ for them.
   because Obeya reads them today, each under its own rule: a ticket's
   `phase` in Obeya's answers ("Obeya's answers"), and the route `GET
   /annex/obeya/f/<factory>/skills` ("What is building").
-- A public name is one line of `api/surface-2.3.txt`, the list of the
-  release the tree is on; `api/surface-2.2.txt` is 2.2's list, written by
-  the 2.2 line alone, and `api/surface-2.1.txt` is 2.1's list, kept as that
+- A public name is one line of `api/surface-2.4.txt`, the list of the
+  release the tree is on; `api/surface-2.3.txt` is 2.3's list and
+  `api/surface-2.2.txt` 2.2's, each written by its own line alone, and `api/surface-2.1.txt` is 2.1's list, kept as that
   release has it and never written again. A name that is not there is
   internal or building, and may change in any release.
   `api/surface-2.0.txt` is the list industry 2.0 released, kept as that
@@ -166,11 +166,11 @@ supersedes say so where they stand, with this date.
 
 ## How the list is kept
 
-`api/surface-2.3.txt` holds one name per line, its kind first, sorted. It is
+`api/surface-2.4.txt` holds one name per line, its kind first, sorted. It is
 written by `cargo xtask surface` from the code, never by hand
 (`crates/xtask/src/surface/`). `cargo xtask surface check` says whether it
-is current. `api/surface-2.2.txt` is 2.2's list, written by the 2.2 line
-alone. `api/surface-2.1.txt` is 2.1's list, kept as that release has
+is current. `api/surface-2.3.txt` is 2.3's list and `api/surface-2.2.txt`
+2.2's, each written by its own line alone. `api/surface-2.1.txt` is 2.1's list, kept as that release has
 it and never written again. `api/surface-2.0.txt` is industry 2.0's list as
 v2.0.2 released it, and is never written again. `api/surface-2.1-departures.txt`
 names, by hand, each 2.0 name that 2.1 removes: the name as the 2.0 list

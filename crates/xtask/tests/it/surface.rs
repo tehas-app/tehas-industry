@@ -15,8 +15,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
 use xtask::surface::{
-    FILE_2_1, FILE_2_2, FILE_2_3, FROZEN_2_X, NOT_PUBLIC, Surface, Why, file, frozen, generate,
-    glob, names, released_minor, text, usage_commands, with_frozen,
+    FILE_2_1, FILE_2_2, FILE_2_3, FILE_2_4, FROZEN_2_X, NOT_PUBLIC, Surface, Why, file, frozen,
+    generate, glob, names, released_minor, text, usage_commands, with_frozen,
 };
 use xtask::{root, sha256_hex};
 
@@ -258,11 +258,12 @@ fn the_list_is_what_the_generator_writes() {
 /// rather than write a list no law reads.
 #[test]
 fn the_tree_names_the_list_the_tool_writes() {
-    assert_eq!(line(), "2.3", "this tree is on the 2.3 line");
-    assert_eq!(listed_file(), FILE_2_3);
+    assert_eq!(line(), "2.4", "this tree is on the 2.4 line");
+    assert_eq!(listed_file(), FILE_2_4);
     assert_eq!(file("2.1"), Some(FILE_2_1));
     assert_eq!(file("2.2"), Some(FILE_2_2));
     assert_eq!(file("2.3"), Some(FILE_2_3));
+    assert_eq!(file("2.4"), Some(FILE_2_4));
     assert_eq!(file("3.0"), None, "no list for a line it does not know");
 }
 
