@@ -131,6 +131,15 @@ impl Doors {
         whole(self.open(ask, who, headers, body).await).await
     }
 
+    /// The answer to `ask` as a call that the program passes on, whatever its
+    /// address: for what the socket itself refuses there.
+    pub(crate) async fn passed_on(&self, (method, host, path): Ask<'_>) -> Answer {
+        let stream = UnixStream::connect(&self.socket).await.unwrap();
+        let path = format!("/v1/public{path}");
+        let none = Full::new(Bytes::new());
+        whole(send(stream, (method, host, &path), &[], none).await).await
+    }
+
     /// [`Doors::ask`] as far as the answer's head, for a stream.
     pub(crate) async fn open<B>(
         &self,

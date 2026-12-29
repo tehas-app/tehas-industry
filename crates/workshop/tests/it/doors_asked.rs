@@ -72,6 +72,22 @@ async fn a_call_that_leaves_out_a_required_value_is_refused() {
     }
 }
 
+/// A call that is passed on whatever its address is answered by the socket
+/// itself, which has the host bridge alone.
+#[tokio::test]
+async fn any_address_is_passed_on_and_the_bridge_alone_answers() {
+    let (_dir, _w, doors, _) = doors().await;
+    for (host, path, want) in [
+        (FACTORY_SITE, "/host/bridge.json", 200),
+        (LANDING, "/host/bridge.json", 404),
+        (FACTORY_SITE, "/", 404),
+        (LANDING, "/annex/obeya/serves", 404),
+    ] {
+        let got = doors.passed_on(("GET", host, path)).await;
+        assert_eq!(got.status, want, "{host}{path}: {got:?}");
+    }
+}
+
 /// The code of a frame is one that the annex trades for a session of the
 /// sign-in, and is none without the word that goes with its challenge.
 #[tokio::test]
