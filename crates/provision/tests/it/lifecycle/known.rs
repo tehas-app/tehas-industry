@@ -561,6 +561,21 @@ async fn a_factory_that_runs_a_newer_tag_is_drained_undrained_stopped_and_starte
     assert_eq!(code, 0, "{said}");
 }
 
+/// A new factory is not made at such a release either: nothing is on its way
+/// back there. Its machine is not begun.
+#[tokio::test(start_paused = true)]
+async fn a_new_factory_at_an_older_release_with_a_question_of_its_own_is_refused() {
+    let (more, older) = (one_more_question(), "v2.2.9");
+    let (f, mut d, state) = beside_a_final("v2.2.2", older, older, None, Some(&more));
+    f.at(Presence::Missing);
+    let before = d.factory();
+    let (code, said) = run(&f, &mut d, &Does::Create).await;
+    assert_eq!(code, 78, "{said}");
+    assert!(last(&said).contains("NewQuestion among them"), "{said}");
+    assert_eq!(f.port().presence(&a()), Presence::Missing);
+    untouched(&f, &d, &state, &before, older);
+}
+
 /// The way back of a factory at the carried release to the last patch of the
 /// minor before goes on, whatever that one's plugin asks: v2.3.2 holds the
 /// carried lists, and of one that asks more, or whose list does not read, it is
