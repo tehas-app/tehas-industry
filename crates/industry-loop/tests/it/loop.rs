@@ -2512,6 +2512,11 @@ async fn a_factory_that_could_not_read_its_cycles_keeps_the_last_ones_known() {
         assert_eq!(m.saved.running["a"], counted, "{log:?}");
         assert_eq!(m.running_issues["a"], held.iter().copied().collect());
         assert_eq!(m.reported.contains_key("a"), known);
+        // Said once while it lasts.
+        let said = log
+            .iter()
+            .any(|l| l.starts_with("a: it could not read all"));
+        assert_eq!(said, after == 120, "{log:?}");
         if !known {
             // Room for what runs, by the last count known, and for nothing more.
             let calls = fake.take();
