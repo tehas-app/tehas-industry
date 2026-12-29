@@ -4297,10 +4297,12 @@ impl App {
             chrono::DateTime::from_timestamp(t, 0)
                 .map(|d| d.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
         });
+        // The doubt can be there before the pass that brings it has told its queue.
+        let next: &[u64] = if s.runs_unsure { &[] } else { &s.next };
         let mut answer = json!({
             "order": order,
             "view": s.view,
-            "next": s.next,
+            "next": next,
             "held": s.held,
             "paused": s.paused,
             "generatedAt": generated,

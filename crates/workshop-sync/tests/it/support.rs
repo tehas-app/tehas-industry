@@ -25,6 +25,8 @@ pub struct Hubbed {
     board: Board,
     /// Why the last read of the milestones failed.
     pub unread: std::sync::Mutex<Option<String>>,
+    /// Whether the count of cycles was in doubt, at each time that a queue was told as read.
+    pub told_unsure: std::sync::Mutex<Vec<bool>>,
 }
 
 impl Hubbed {
@@ -39,6 +41,7 @@ impl Hubbed {
             store,
             board: Board::new(notify, tabs, Default::default()),
             unread: Default::default(),
+            told_unsure: Default::default(),
         })
     }
 }
@@ -59,6 +62,8 @@ impl Hub for Hubbed {
         next: Vec<u64>,
         read_at: i64,
     ) -> Fut<'a, ()> {
+        let is_unsure = self.board.tabs[factory].synced.lock().unwrap().runs_unsure;
+        self.told_unsure.lock().unwrap().push(is_unsure);
         Box::pin(self.board.synced(&self.store, factory, view, next, read_at))
     }
 

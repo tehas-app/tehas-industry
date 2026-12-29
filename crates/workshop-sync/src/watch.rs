@@ -532,9 +532,10 @@ pub async fn queue_pass(app: &dyn Hub, store: &Store, f: &Watched) -> Result<Pas
     let changed = app.board().open_read(&f.name, r.open, left_out);
     app.tickets_changed(&f.name, &changed);
     app.board().held_read(&f.name, held.clone());
-    app.synced(&f.name, r.view, r.next, r.read_at).await?;
+    // Before the queue is told as read: who is told reads the count with its doubt.
     app.board()
         .line_read(&f.name, r.created, (r.running, r.runs_whole));
+    app.synced(&f.name, r.view, r.next, r.read_at).await?;
     Ok(Pass {
         view: kept,
         held,

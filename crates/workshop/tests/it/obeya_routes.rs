@@ -6815,13 +6815,19 @@ async fn the_samples_are_what_the_routes_answer() {
     r.app
         .board()
         .line_read(FACTORY, Default::default(), (0, false));
+    // The doubt is there before the queue is told, and no start stands beside it then.
+    let (_, body) = r.obeya(&session, "GET", "queue", None).await;
+    assert_eq!(body["next"], json!([]), "{body}");
+    r.app.synced(FACTORY, view(), Vec::new()).await.unwrap();
     let (status, body) = r.obeya(&session, "GET", "queue", None).await;
     let unsure = body["unsure"].clone();
     assert!(unsure.is_string(), "{body}");
+    assert_eq!(body["next"], json!([]));
     samples::check("queue.unsure.json", answer(status, body));
     let moved = json!({"kind": "loose", "issue": 432, "at": 0});
     let (status, body) = r.obeya(&session, "POST", "queue", Some(moved)).await;
     assert_eq!((status, &body["unsure"]), (200, &unsure));
+    assert_eq!(body["next"], json!([]));
     let resp = r
         .request(
             "GET",
@@ -6836,7 +6842,7 @@ async fn the_samples_are_what_the_routes_answer() {
         .await;
     let (mut stream, mut buf) = (resp.into_body(), String::new());
     let event = next_event(&mut stream, &mut buf, "queue").await;
-    assert_eq!(event["unsure"], unsure);
+    assert_eq!((&event["unsure"], &event["next"]), (&unsure, &json!([])));
 
     // A person who may not read the factory's repository.
     let r = rig().await;

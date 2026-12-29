@@ -467,6 +467,9 @@ async fn a_stale_status_leaves_the_cycles_of_the_last_pass() {
             "{cycles:?}"
         );
         assert_eq!(unsure(&w), stale, "{cycles:?}");
+        // Whoever is told that the queue was read finds the doubt with it.
+        let told = w.app.told_unsure.lock().unwrap().last().copied();
+        assert_eq!(told, Some(stale), "{cycles:?}");
     }
     // A workshop that starts anew knows no last count, and says that it is not sure.
     let again = Workshop::new(&[FACTORY]);
