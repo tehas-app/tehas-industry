@@ -9,8 +9,8 @@ use std::num::{NonZeroU32, NonZeroU64};
 
 use super::{
     Ask, ChangeMerged, ChangeOffered, CycleEnded, CycleId, CycleParked, CycleStarted, End,
-    Envelope, How, LimitChanged, LimitState, Name, QuestionAsked, QuestionChoice, QuestionNo,
-    RunnerWord, StartAsk, Stop, TicketActed, TicketClosed, When,
+    Envelope, FaultClass, How, LimitChanged, LimitState, Name, QuestionAsked, QuestionChoice,
+    QuestionNo, RunnerWord, StartAsk, Stop, TicketActed, TicketClosed, When,
 };
 use crate::{Account, AccountId, AccountKind, Act, At, BlueprintNo, ChangeNo, CloseReason};
 use crate::{KeyText, Login, QuestionKind, Realm, TicketKey, WorkOrderId};
@@ -232,6 +232,8 @@ fn cycle_ended(full: bool) -> CycleEnded {
         ended: at(120),
         recorded: full.then(|| at(125)),
         end: End::Failed,
+        fault_class: full.then_some(FaultClass::Model),
+        retry: full.then_some(false),
         outcome: "failed".to_string(),
         status: full.then_some(10),
         parked: true,

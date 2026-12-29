@@ -1,0 +1,17 @@
+{
+  "plugin": 2,
+  "spec": "2.0.0-r8",
+  "name": "floorplan",
+  "label": "Floorplan",
+  "asks": [
+    "view:map"
+  ],
+  "views": [
+    {
+      "id": "map",
+      "entry": "dist/view/map.html",
+      "open": "dock"
+    }
+  ],
+  "solid": "1.9.0\n2.0.0"
+}

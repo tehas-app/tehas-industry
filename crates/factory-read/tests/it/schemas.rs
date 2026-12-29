@@ -11,7 +11,7 @@ use crate::samples::{MOST, candidates, root};
 
 /// The schemas by their route or command, `problem` for a refusal.
 pub fn schemas() -> BTreeMap<String, Value> {
-    let folder = root().join("crates/testing/fixtures/read-schemas");
+    let folder = root().join("vendor/tehas/api");
     let Ok(files) = std::fs::read_dir(folder) else {
         return BTreeMap::new();
     };
@@ -20,6 +20,9 @@ pub fn schemas() -> BTreeMap<String, Value> {
             let path = f.unwrap().path();
             let name = path.file_name().unwrap().to_str().unwrap();
             let name = name.strip_suffix(".schema.json")?.to_owned();
+            if !name.starts_with("read-") {
+                return None;
+            }
             Some((
                 name,
                 serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap(),

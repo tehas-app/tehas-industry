@@ -1,0 +1,29 @@
+{
+  "api": 1,
+  "cap": "verify-failed:develop",
+  "causeClass": "change",
+  "causeReason": "the verify command failed and no specific failing line could be extracted",
+  "checks": [
+    "verify command `bash scripts/verify.sh` failed: reached [private address]",
+    "FAIL: changed units are reported: expected '', got 'units tehas-mcp.service'",
+    "test.sh: failed checks (1), not run (0)",
+    "FAILED: test/drain_test.sh: asked models.lan:8086 for a model"
+  ],
+  "days": 36500,
+  "ended": "2026-10-20T08:56:07Z",
+  "exitCode": 10,
+  "id": "work-7-1792485967",
+  "issue": 7,
+  "kind": "verify",
+  "latest": true,
+  "message": "the verify command failed in /home/x/work/widget, token GITHUB_TOKEN=***",
+  "outcome": "handoff",
+  "provider": false,
+  "result": "read",
+  "sig": "a3e22363362fd7e9eaeee67a44164f72acc1065fd338f9ba93ed49e21dab554b",
+  "stale": true,
+  "started": "2026-10-20T08:46:07Z",
+  "status": "handoff",
+  "step": "develop",
+  "userAction": "fix the change the evidence names, then re-run `/work 7 --restart`"
+}

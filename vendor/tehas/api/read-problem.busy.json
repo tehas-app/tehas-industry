@@ -1,0 +1,5 @@
+{
+  "type": "urn:tehas:factory:busy",
+  "title": "The factory is busy. Try again in a few seconds.",
+  "status": 503
+}

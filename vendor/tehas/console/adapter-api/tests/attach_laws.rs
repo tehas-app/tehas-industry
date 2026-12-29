@@ -12,7 +12,7 @@ pub mod probe;
 
 use attach::sniff::Sniffer;
 use attach::take::{issue_entry, sniffed, Children, Failure, Handle, IssueRun, Net};
-use attach::take::{Sniffed, Unzipped, Wants};
+use attach::take::{Sniffed, Wants};
 use probe::Lie;
 use serde_json::{json, Value};
 use tehas_adapter_api::serve::Served;
@@ -37,13 +37,8 @@ impl Net for Program {
         sniffer.feed(&std::fs::read(file).expect("the file fetched stands"));
         let said = sniffer.finish();
         sniffed(
-            &json!({"bytes": said.bytes, "sha256": said.sha256, "image": said.image,
-                "zip": said.zip, "text": said.text})
-            .to_string(),
+            &json!({"bytes": said.bytes, "sha256": said.sha256, "image": said.image}).to_string(),
         )
-    }
-    fn unpack(&self, _: &[String]) -> Result<Vec<Unzipped>, Failure> {
-        unreachable!("no issue of these laws links an archive")
     }
     fn listed(&self, text: &str) -> Vec<String> {
         self.0.listed(text)
@@ -121,11 +116,10 @@ fn issue(at: &Path, pictures: &[(&str, Vec<u8>)]) -> (Result<(), String>, PathBu
             repo: "acme/widget",
             approved: "approved",
             record: "",
-            wants: Wants::of("1", "0", "0"),
+            wants: Wants::of("1"),
             data: "",
         },
         &Program(Children::new("attach-under-law")),
-        None,
         &|name| match name {
             "TEHAS_TEST_FEATURES" => Some("adapter".to_string()),
             "TEHAS_ADAPTER_SOCK_DIR" => Some(given.clone()),

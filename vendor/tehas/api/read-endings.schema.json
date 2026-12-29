@@ -1,0 +1,107 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/tehas-app/tehas-factory/api/read-endings.schema.json",
+  "title": "GET /v1/endings",
+  "description": "What GET /v1/endings of the read interface answers, version 1. How the last cycles ended. The fields are those of the MCP tool factory_endings, and console/tests/read_contract.rs holds the two together. Part of the feature read-interface, still being built: the name is planned and promises nothing yet. A program that reads it accepts fields it does not know.",
+  "type": "object",
+  "required": [
+    "api"
+  ],
+  "properties": {
+    "api": {
+      "const": 1
+    },
+    "endings": {
+      "description": "The ten cycles that ended last, oldest first.",
+      "items": {
+        "description": "One cycle that ended.",
+        "properties": {
+          "issue": {
+            "description": "The issue number.",
+            "type": "integer"
+          },
+          "startedAt": {
+            "description": "When it started, UTC."
+          },
+          "status": {
+            "description": "How it ended.",
+            "enum": [
+              "running",
+              "merged",
+              "handoff",
+              "aborted",
+              "interrupted",
+              "not-started",
+              "killed",
+              "stalled",
+              "timeout",
+              "stopped",
+              "closed",
+              "refused",
+              "lost",
+              "parked",
+              "failed",
+              "unknown"
+            ],
+            "type": "string"
+          },
+          "step": {
+            "description": "The step it ended in.",
+            "type": "string"
+          },
+          "updatedAt": {
+            "description": "When it was last seen, UTC."
+          }
+        },
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "failed": {
+      "description": "The failed ones among them, newest first.",
+      "items": {
+        "description": "One cycle that ended.",
+        "properties": {
+          "issue": {
+            "description": "The issue number.",
+            "type": "integer"
+          },
+          "startedAt": {
+            "description": "When it started, UTC."
+          },
+          "status": {
+            "description": "How it ended.",
+            "enum": [
+              "running",
+              "merged",
+              "handoff",
+              "aborted",
+              "interrupted",
+              "not-started",
+              "killed",
+              "stalled",
+              "timeout",
+              "stopped",
+              "closed",
+              "refused",
+              "lost",
+              "parked",
+              "failed",
+              "unknown"
+            ],
+            "type": "string"
+          },
+          "step": {
+            "description": "The step it ended in.",
+            "type": "string"
+          },
+          "time": {
+            "description": "When the entry was made, UTC."
+          }
+        },
+        "type": "object"
+      },
+      "type": "array"
+    }
+  }
+}

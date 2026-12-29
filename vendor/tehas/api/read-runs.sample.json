@@ -1,0 +1,41 @@
+{
+  "api": 1,
+  "days": 36500,
+  "leftOut": 1,
+  "next": "plan-3-1792485847",
+  "runs": [
+    {
+      "attempt": 2,
+      "ended": "2026-10-20T09:31:12Z",
+      "failedStep": "review",
+      "failureCause": "the provider did not answer",
+      "failureKind": "provider",
+      "faultClass": "provider",
+      "how": "outage-retry",
+      "id": "work-12-1792485967",
+      "image": "sha256:3f9a1c0be274d5863f9a1c0be274d5863f9a1c0be274d5863f9a1c0be274d586",
+      "imageBuilt": "2026-10-19T08:00:00Z",
+      "issue": 12,
+      "kind": "work",
+      "outcome": "parked",
+      "parkReason": "cap:provider-outage",
+      "retry": true,
+      "rukasVersion": "v3.0.0",
+      "seconds": 2705,
+      "started": "2026-10-20T08:46:07Z",
+      "tehasVersion": "v2.4.0"
+    },
+    {
+      "ended": "2026-10-20T08:45:07Z",
+      "how": "approved",
+      "id": "plan-3-1792485847",
+      "issue": 3,
+      "kind": "plan",
+      "outcome": "handoff",
+      "seconds": 60,
+      "started": "2026-10-20T08:44:07Z",
+      "tehasVersion": "v2.4.0"
+    }
+  ],
+  "stale": true
+}

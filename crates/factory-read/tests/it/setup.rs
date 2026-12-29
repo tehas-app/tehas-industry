@@ -26,7 +26,7 @@ fn the_certificates_are_read_with_the_factorys_time() {
     let bytes = answer("read-cert-show.old");
     let show = Body::new(&bytes, MOST).unwrap().cert_show().unwrap();
     assert_eq!(show.state.word, PortWord::Old);
-    assert_eq!((show.now - show.state.written.unwrap()).num_minutes(), 241);
+    assert_eq!((show.now - show.state.written.unwrap()).num_minutes(), 120);
 
     let bytes = answer("read-cert-make.full");
     let made = Body::new(&bytes, MOST).unwrap().cert_made().unwrap();

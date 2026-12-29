@@ -15,19 +15,6 @@
   ],
   "settings": [
     {
-      "name": "TEHAS_SITE_INDEXING",
-      "rule": "one-of",
-      "when": "always",
-      "default": "0",
-      "words": [
-        "on",
-        "off",
-        "1",
-        "0"
-      ],
-      "reason": "expected on or off"
-    },
-    {
       "name": "TEHAS_SITE_CONSOLE",
       "rule": "one-of",
       "when": "always",
@@ -67,7 +54,31 @@
       "reason": "expected on or off"
     },
     {
-      "name": "TEHAS_SITE_ANALYTICS_COOKIE",
+      "name": "TEHAS_DRIVER",
+      "rule": "one-of",
+      "when": "always",
+      "default": "lean",
+      "words": [
+        "classic",
+        "lean"
+      ],
+      "reason": "expected classic or lean"
+    },
+    {
+      "name": "TEHAS_LEAN",
+      "rule": "one-of",
+      "when": "always",
+      "default": "1",
+      "words": [
+        "on",
+        "off",
+        "1",
+        "0"
+      ],
+      "reason": "expected on or off"
+    },
+    {
+      "name": "TEHAS_READ_ONLY",
       "rule": "one-of",
       "when": "always",
       "default": "0",
@@ -80,43 +91,7 @@
       "reason": "expected on or off"
     },
     {
-      "name": "TEHAS_DESIGN",
-      "rule": "one-of",
-      "when": "always",
-      "default": "beesknees26",
-      "words": [
-        "beesknees26",
-        "pixel"
-      ],
-      "reason": "expected beesknees26 or pixel"
-    },
-    {
-      "name": "TEHAS_DRIVER",
-      "rule": "one-of",
-      "when": "always",
-      "default": "classic",
-      "words": [
-        "classic",
-        "lean"
-      ],
-      "reason": "expected classic or lean"
-    },
-    {
-      "name": "TEHAS_LEAN",
-      "rule": "one-of",
-      "when": "always",
-      "default": "0",
-      "words": [
-        "on",
-        "off",
-        "1",
-        "0"
-      ],
-      "reason": "expected on or off",
-      "building": true
-    },
-    {
-      "name": "TEHAS_READ_ONLY",
+      "name": "TEHAS_CYCLE_MERGE",
       "rule": "one-of",
       "when": "always",
       "default": "0",
@@ -309,19 +284,6 @@
       "rule": "one-of",
       "when": "always",
       "default": "0",
-      "words": [
-        "on",
-        "off",
-        "1",
-        "0"
-      ],
-      "reason": "expected on or off"
-    },
-    {
-      "name": "TEHAS_COMMENT_APPROVAL",
-      "rule": "one-of",
-      "when": "always",
-      "default": "off",
       "words": [
         "on",
         "off",
@@ -700,20 +662,6 @@
       "reason": "expected an absolute path"
     },
     {
-      "name": "TEHAS_SITE_ANALYTICS_SRC",
-      "rule": "script-address",
-      "when": "given",
-      "default": "",
-      "reason": "expected the https address of a script"
-    },
-    {
-      "name": "TEHAS_SITE_ANALYTICS_NAME",
-      "rule": "site-name",
-      "when": "given",
-      "default": "",
-      "reason": "expected one word of letters, digits, dots and dashes"
-    },
-    {
       "name": "TEHAS_ADAPTER_APP_ID",
       "rule": "app-id",
       "when": "given",
@@ -872,6 +820,20 @@
       "when": "given",
       "default": null,
       "reason": "expected the absolute path of a clone such as /srv/checkout/product"
+    },
+    {
+      "name": "TEHAS_READ_SERVER",
+      "rule": "one-of",
+      "when": "given",
+      "default": null,
+      "words": [
+        "on",
+        "off",
+        "1",
+        "0"
+      ],
+      "reason": "expected on or off",
+      "building": true
     },
     {
       "name": "TEHAS_UPDATE_LOCK_WAIT",

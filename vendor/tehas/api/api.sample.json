@@ -42,16 +42,18 @@
     "adapter",
     "adapter-upstream",
     "adapter-upstream-login",
-    "plugin-take"
+    "plugin-take",
+    "lean"
   ],
   "flags": {
-    "lean": false,
     "plugins": false,
     "adapter": true,
     "adapter-upstream": true,
+    "lean": true,
     "work-orders": false,
     "remote-runner": false,
-    "adapter-egress": false
+    "adapter-egress": false,
+    "read-interface": false
   },
   "millwright": "millbot[bot]",
   "poll": {

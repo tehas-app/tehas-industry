@@ -14,6 +14,10 @@ publish = false
 # The rule of a copied text, for the tests of tehas-core. A production
 # build leaves it out.
 testing = []
+# The fuzz surface (#3352): opens the `#[doc(hidden)]` fuzz body of
+# src/fuzz.rs to the workspace in ../../fuzz. A production build leaves it
+# out.
+fuzzing = []
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }

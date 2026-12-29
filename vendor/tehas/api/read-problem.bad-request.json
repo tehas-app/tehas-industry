@@ -1,0 +1,5 @@
+{
+  "type": "urn:tehas:factory:bad-request",
+  "title": "The request could not be read, or has a body.",
+  "status": 400
+}

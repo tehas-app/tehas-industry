@@ -1,147 +1,374 @@
 {
-  "action-unpaired.json": [
-    "actions[refresh]: the action refresh needs the ask action:refresh"
-  ],
-  "actions-over.json": [
-    "actions: at most 2"
-  ],
-  "ask-twice.json": [
-    "asks: product is asked twice"
-  ],
-  "ask-unknown.json": [
-    "asks: weather: is not a grant 2.0 knows, of the standard's \u00a75 and the host's own list"
-  ],
-  "asks-over.json": [
-    "asks: at most 32"
-  ],
-  "clock-range.json": [
-    "asks: clock:tue-mon@06:00: clock: the range tue-mon does not run forward"
-  ],
-  "clock-time.json": [
-    "asks: clock:daily@24:00: clock: 24:00 is not a time of 00:00 to 23:59"
-  ],
-  "clock-times-over.json": [
-    "asks: clock: at most 24 times a day, and mon has 25"
-  ],
-  "clock-words-over.json": [
-    "asks: clock: at most 4 words"
-  ],
-  "driver-no-timeout.json": [
-    "timeout is missing: a driver runs, and a run has seconds"
-  ],
-  "entry-script.json": [
-    "views[0].entry \"dist/view/map.js\": expected an HTML page under dist/view/, a .html file the host frames"
-  ],
-  "entry-shared.json": [
-    "views[1]: the entry dist/view/map.html is the view map's too"
-  ],
-  "every-bare.json": [
-    "asks: every:6: every: 6 has no unit, and means every:6h"
-  ],
-  "every-floor.json": [
-    "asks: every:30m: under the 1h floor of a plugin that asks model"
-  ],
-  "every-over.json": [
-    "asks: every:721h: every: the period is at most 720h"
-  ],
-  "every-unit.json": [
-    "asks: every:60m: every: 60m is written every:1h"
-  ],
-  "extra-build.json": [
-    "build: no field of manifest version 2"
-  ],
-  "frame-url.json": [
-    "asks: frame:support=https://chat.example/tehas: frame: a manifest asks frame bare; the pages are the admin's grant, frame:<id>=<url>"
-  ],
-  "group-deep.json": [
-    "groups[2].group floors: a group in a group holds no group, two levels at most"
-  ],
-  "group-unknown.json": [
-    "views[0].group plans: no group of this plugin's groups"
-  ],
-  "hook-shape.json": [
-    "hooks[0].at: expected hook:<when>:<event>"
-  ],
-  "hook-unpaired.json": [
-    "hooks[0]: the hook hook:after:change.offered needs the ask hook:after:change.offered"
-  ],
-  "http-plugin.json": [
-    "asks: http: only an adapter reaches the network"
-  ],
-  "label-over.json": [
-    "label: expected 1 to 24 characters"
-  ],
-  "live-unknown.json": [
-    "asks: live:cycles: live: cycles is not one of status, running, analytics, plugins"
-  ],
-  "missing-label.json": [
-    "label: required and missing"
-  ],
-  "not-json.json": [
-    "the manifest is not JSON: EOF while parsing a value at line 1 column 21"
-  ],
-  "not-object.json": [
-    "the manifest is not a JSON object"
-  ],
-  "path-trailing.json": [
-    "wasm[m].path \"dist/wasm/m.wasm/\": expected a file under dist/wasm/, of letters, digits and ._-, with no . or .. and no trailing /"
-  ],
-  "plugin-1.json": [
-    "plugin is 1: this tehas reads manifest version 2"
-  ],
-  "realm-unknown.json": [
-    "adapter.realms: forge is no realm: expected code-host, issues or tickets",
-    "adapter is missing: kind adapter is part 10's adapter"
-  ],
-  "requires-annex.json": [
-    "requires.annex: not a part tehas knows: the word annex is reserved for an embedded plugin's annex claim"
-  ],
-  "requires-keys-over.json": [
-    "requires: at most 4 keys: the parts it needs, one annex need, and the annex claim"
-  ],
-  "requires-range.json": [
-    "requires.tehas \">=2.1\": not <major>.<minor>, each a whole number of at most 9 digits and no leading zero"
-  ],
-  "requires-unknown.json": [
-    "requires.Yokoten: not a part tehas knows: tehas, industry or an annex name"
-  ],
-  "schedule-both.json": [
-    "asks: every: and clock: together, and a plugin holds one schedule kind"
-  ],
-  "skill-outside.json": [
-    "skills[0] \"grill.md\": expected a file under skills/, of letters, digits and ._-, with no . or .. and no trailing /"
-  ],
-  "skills-over.json": [
-    "skills: at most 8"
-  ],
-  "source-bare.json": [
-    "wasm[m].source \"src/\": expected a file or a folder under src/, of letters, digits and ._-, with no . or .."
-  ],
-  "source-outside.json": [
-    "wasm[m].source \"lib/engine\": expected a file or a folder under src/, of letters, digits and ._-, with no . or .."
-  ],
-  "spec-erratum.json": [
-    "spec \"2.0.0-r8.1\": not <major>.<minor>.<patch>-r<revision>"
-  ],
-  "timeout-no-driver.json": [
-    "driver is missing: only a run has seconds to give"
-  ],
-  "timeout-over.json": [
-    "timeout 601: out of the table's bounds, 1 to 600 whole seconds"
-  ],
-  "version-tag.json": [
-    "version \"v0.3.1\": not <major>.<minor>.<patch>, each a whole number of at most 9 digits and no leading zero"
-  ],
-  "view-twice.json": [
-    "views[1]: the view map is there twice"
-  ],
-  "view-unpaired.json": [
-    "views[0]: the view map needs the ask view:map"
-  ],
-  "views-empty.json": [
-    "views: expected 1 to 4 views"
-  ],
-  "views-over.json": [
-    "views: expected 1 to 4 views"
-  ]
+  "action-unpaired.json": {
+    "reasons": [
+      "actions[refresh]: the action refresh needs the ask action:refresh"
+    ],
+    "schema": {
+      "cannot say": "a schema cannot tie an entry's name to a word of asks"
+    }
+  },
+  "actions-over.json": {
+    "reasons": [
+      "actions: at most 2"
+    ],
+    "schema": "refuses"
+  },
+  "ask-twice.json": {
+    "reasons": [
+      "asks: product is asked twice"
+    ],
+    "schema": "refuses"
+  },
+  "ask-unknown.json": {
+    "reasons": [
+      "asks: weather: is not a grant 2.0 knows, of the standard's \u00a75 and the host's own list"
+    ],
+    "schema": {
+      "cannot say": "the words of asks are the grant module's, and the schema holds none of their grammar"
+    }
+  },
+  "asks-over.json": {
+    "reasons": [
+      "asks: at most 32"
+    ],
+    "schema": "refuses"
+  },
+  "clock-range.json": {
+    "reasons": [
+      "asks: clock:tue-mon@06:00: clock: the range tue-mon does not run forward"
+    ],
+    "schema": {
+      "cannot say": "the words of asks are the grant module's, and the schema holds none of their grammar"
+    }
+  },
+  "clock-time.json": {
+    "reasons": [
+      "asks: clock:daily@24:00: clock: 24:00 is not a time of 00:00 to 23:59"
+    ],
+    "schema": {
+      "cannot say": "the words of asks are the grant module's, and the schema holds none of their grammar"
+    }
+  },
+  "clock-times-over.json": {
+    "reasons": [
+      "asks: clock: at most 24 times a day, and mon has 25"
+    ],
+    "schema": {
+      "cannot say": "a schema cannot count the times of a day over several words"
+    }
+  },
+  "clock-words-over.json": {
+    "reasons": [
+      "asks: clock: at most 4 words"
+    ],
+    "schema": "refuses"
+  },
+  "credential-path.json": {
+    "reasons": [
+      "adapter.credential: a kind of credential, no path and no space",
+      "adapter is missing: kind adapter is part 10's adapter"
+    ],
+    "schema": "refuses"
+  },
+  "driver-no-timeout.json": {
+    "reasons": [
+      "timeout is missing: a driver runs, and a run has seconds"
+    ],
+    "schema": "refuses"
+  },
+  "entry-script.json": {
+    "reasons": [
+      "views[0].entry \"dist/view/map.js\": expected an HTML page under dist/view/, a .html file the host frames"
+    ],
+    "schema": "refuses"
+  },
+  "entry-shared.json": {
+    "reasons": [
+      "views[1]: the entry dist/view/map.html is the view map's too"
+    ],
+    "schema": {
+      "cannot say": "a schema compares whole entries, not one field of them"
+    }
+  },
+  "every-bare.json": {
+    "reasons": [
+      "asks: every:6: every: 6 has no unit, and means every:6h"
+    ],
+    "schema": {
+      "cannot say": "the words of asks are the grant module's, and the schema holds none of their grammar"
+    }
+  },
+  "every-floor.json": {
+    "reasons": [
+      "asks: every:30m: under the 1h floor of a plugin that asks model"
+    ],
+    "schema": "refuses"
+  },
+  "every-over.json": {
+    "reasons": [
+      "asks: every:721h: every: the period is at most 720h"
+    ],
+    "schema": {
+      "cannot say": "the words of asks are the grant module's, and the schema holds none of their grammar"
+    }
+  },
+  "every-unit.json": {
+    "reasons": [
+      "asks: every:60m: every: 60m is written every:1h"
+    ],
+    "schema": {
+      "cannot say": "the words of asks are the grant module's, and the schema holds none of their grammar"
+    }
+  },
+  "extra-build.json": {
+    "reasons": [
+      "build: no field of manifest version 2"
+    ],
+    "schema": "refuses"
+  },
+  "frame-url.json": {
+    "reasons": [
+      "asks: frame:support=https://chat.example/tehas: frame: a manifest asks frame bare; the pages are the admin's grant, frame:<id>=<url>"
+    ],
+    "schema": {
+      "cannot say": "the words of asks are the grant module's, and the schema holds none of their grammar"
+    }
+  },
+  "group-deep.json": {
+    "reasons": [
+      "groups[2].group floors: a group in a group holds no group, two levels at most"
+    ],
+    "schema": {
+      "cannot say": "a schema cannot tie a group's name to the groups of the manifest"
+    }
+  },
+  "group-unknown.json": {
+    "reasons": [
+      "views[0].group plans: no group of this plugin's groups"
+    ],
+    "schema": {
+      "cannot say": "a schema cannot tie a group's name to the groups of the manifest"
+    }
+  },
+  "hook-shape.json": {
+    "reasons": [
+      "hooks[0].at: expected hook:<when>:<event>"
+    ],
+    "schema": "refuses"
+  },
+  "hook-unpaired.json": {
+    "reasons": [
+      "hooks[0]: the hook hook:after:change.offered needs the ask hook:after:change.offered"
+    ],
+    "schema": {
+      "cannot say": "a schema cannot tie an entry's name to a word of asks"
+    }
+  },
+  "http-plugin.json": {
+    "reasons": [
+      "asks: http: only an adapter reaches the network"
+    ],
+    "schema": "refuses"
+  },
+  "label-break.json": {
+    "reasons": [
+      "label: a control character or a line break"
+    ],
+    "schema": "refuses"
+  },
+  "label-over.json": {
+    "reasons": [
+      "label: expected 1 to 24 characters"
+    ],
+    "schema": "refuses"
+  },
+  "live-unknown.json": {
+    "reasons": [
+      "asks: live:cycles: live: cycles is not one of status, running, analytics, plugins"
+    ],
+    "schema": {
+      "cannot say": "the words of asks are the grant module's, and the schema holds none of their grammar"
+    }
+  },
+  "missing-label.json": {
+    "reasons": [
+      "label: required and missing"
+    ],
+    "schema": "refuses"
+  },
+  "not-json.json": {
+    "reasons": [
+      "the manifest is not JSON: EOF while parsing a value at line 1 column 21"
+    ],
+    "schema": {
+      "cannot say": "a schema judges a JSON value, and these bytes are none"
+    }
+  },
+  "not-object.json": {
+    "reasons": [
+      "the manifest is not a JSON object"
+    ],
+    "schema": "refuses"
+  },
+  "origin-address.json": {
+    "reasons": [
+      "origins[api].url: an IP literal: expected an exact origin, https, a lowercase host, no port, path, pattern, address or user info"
+    ],
+    "schema": "refuses"
+  },
+  "origin-digit.json": {
+    "reasons": [
+      "origins[api].url: not a lowercase A-label: expected an exact origin, https, a lowercase host, no port, path, pattern, address or user info"
+    ],
+    "schema": "refuses"
+  },
+  "origin-hex.json": {
+    "reasons": [
+      "origins[api].url: an IP literal: expected an exact origin, https, a lowercase host, no port, path, pattern, address or user info"
+    ],
+    "schema": "refuses"
+  },
+  "origin-id.json": {
+    "reasons": [
+      "origins[\"API\"]: expected a name of a letter, then a-z, 0-9 and -"
+    ],
+    "schema": "refuses"
+  },
+  "origin-label-over.json": {
+    "reasons": [
+      "origins[api].url: not a lowercase A-label: expected an exact origin, https, a lowercase host, no port, path, pattern, address or user info"
+    ],
+    "schema": "refuses"
+  },
+  "path-trailing.json": {
+    "reasons": [
+      "wasm[m].path \"dist/wasm/m.wasm/\": expected a file under dist/wasm/, of letters, digits and ._-, with no . or .. and no trailing /"
+    ],
+    "schema": "refuses"
+  },
+  "plugin-1.json": {
+    "reasons": [
+      "plugin is 1: this tehas reads manifest version 2"
+    ],
+    "schema": "refuses"
+  },
+  "realm-unknown.json": {
+    "reasons": [
+      "adapter.realms: forge is no realm: expected code-host, issues or tickets",
+      "adapter is missing: kind adapter is part 10's adapter"
+    ],
+    "schema": "refuses"
+  },
+  "requires-annex.json": {
+    "reasons": [
+      "requires.annex: not a part tehas knows: the word annex is reserved for an embedded plugin's annex claim"
+    ],
+    "schema": "refuses"
+  },
+  "requires-keys-over.json": {
+    "reasons": [
+      "requires: at most 4 keys: the parts it needs, one annex need, and the annex claim"
+    ],
+    "schema": "refuses"
+  },
+  "requires-range.json": {
+    "reasons": [
+      "requires.tehas \">=2.1\": not <major>.<minor>, each a whole number of at most 9 digits and no leading zero"
+    ],
+    "schema": "refuses"
+  },
+  "requires-unknown.json": {
+    "reasons": [
+      "requires.Yokoten: not a part tehas knows: tehas, industry or an annex name"
+    ],
+    "schema": "refuses"
+  },
+  "schedule-both.json": {
+    "reasons": [
+      "asks: every: and clock: together, and a plugin holds one schedule kind"
+    ],
+    "schema": "refuses"
+  },
+  "skill-outside.json": {
+    "reasons": [
+      "skills[0] \"grill.md\": expected a file under skills/, of letters, digits and ._-, with no . or .. and no trailing /"
+    ],
+    "schema": "refuses"
+  },
+  "skills-over.json": {
+    "reasons": [
+      "skills: at most 8"
+    ],
+    "schema": "refuses"
+  },
+  "solid-break.json": {
+    "reasons": [
+      "solid: a control character or a line break"
+    ],
+    "schema": "refuses"
+  },
+  "source-bare.json": {
+    "reasons": [
+      "wasm[m].source \"src/\": expected a file or a folder under src/, of letters, digits and ._-, with no . or .."
+    ],
+    "schema": "refuses"
+  },
+  "source-outside.json": {
+    "reasons": [
+      "wasm[m].source \"lib/engine\": expected a file or a folder under src/, of letters, digits and ._-, with no . or .."
+    ],
+    "schema": "refuses"
+  },
+  "spec-erratum.json": {
+    "reasons": [
+      "spec \"2.0.0-r8.1\": not <major>.<minor>.<patch>-r<revision>"
+    ],
+    "schema": "refuses"
+  },
+  "timeout-no-driver.json": {
+    "reasons": [
+      "driver is missing: only a run has seconds to give"
+    ],
+    "schema": "refuses"
+  },
+  "timeout-over.json": {
+    "reasons": [
+      "timeout 601: out of the table's bounds, 1 to 600 whole seconds"
+    ],
+    "schema": "refuses"
+  },
+  "version-tag.json": {
+    "reasons": [
+      "version \"v0.3.1\": not <major>.<minor>.<patch>, each a whole number of at most 9 digits and no leading zero"
+    ],
+    "schema": "refuses"
+  },
+  "view-twice.json": {
+    "reasons": [
+      "views[1]: the view map is there twice"
+    ],
+    "schema": {
+      "cannot say": "a schema compares whole entries, not one field of them"
+    }
+  },
+  "view-unpaired.json": {
+    "reasons": [
+      "views[0]: the view map needs the ask view:map"
+    ],
+    "schema": {
+      "cannot say": "a schema cannot tie an entry's name to a word of asks"
+    }
+  },
+  "views-empty.json": {
+    "reasons": [
+      "views: expected 1 to 4 views"
+    ],
+    "schema": "refuses"
+  },
+  "views-over.json": {
+    "reasons": [
+      "views: expected 1 to 4 views"
+    ],
+    "schema": "refuses"
+  }
 }

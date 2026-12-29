@@ -34,18 +34,24 @@ fn read(path: &Path) -> (String, Value) {
     (name, sample)
 }
 
-/// The factory's own samples of the key commands, beside its schemas.
+/// The factory's own samples of its read interface, as its release has them.
 fn factorys() -> Vec<(String, Value)> {
-    let folder = root().join("crates/testing/fixtures/read-schemas");
-    let Ok(source) = std::fs::read_to_string(folder.join("SOURCE")) else {
-        return Vec::new();
-    };
-    let commit = source.lines().nth(1).unwrap().to_owned();
-    let paths = std::fs::read_dir(&folder)
+    let vendored = root().join("vendor/tehas");
+    let manifest = std::fs::read_to_string(vendored.join("MANIFEST")).unwrap();
+    let commit = manifest.lines().find_map(|l| l.strip_prefix("commit "));
+    let commit = commit.expect("MANIFEST names the commit").to_owned();
+    let paths = std::fs::read_dir(vendored.join("api"))
         .unwrap()
         .map(|f| f.unwrap().path());
     paths
         .filter(|p| p.extension().is_some_and(|e| e == "json"))
+        .filter(|p| {
+            p.file_name()
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .starts_with("read-")
+        })
         .map(|p| read(&p))
         .filter(|(name, _)| !name.ends_with(".schema"))
         .map(|(name, answer)| {
@@ -100,20 +106,34 @@ fn every_sample_reads_into_our_type() {
     for (name, sample) in candidates() {
         let bytes = sample["answer"].to_string().into_bytes();
         let (route, form) = name.split_once('.').unwrap();
-        if route == "refusal" {
+        if matches!(route, "refusal" | "read-problem") {
             let status = u16::try_from(sample["answer"]["status"].as_u64().unwrap()).unwrap();
             let refusal = Refusal::read(status, &bytes, MOST);
-            assert_eq!(refusal.kind.word(), form, "{name}");
+            // The factory's sample may be named for a case of its kind.
+            let word = match route {
+                "read-problem" => sample["answer"]["type"]
+                    .as_str()
+                    .unwrap()
+                    .rsplit(':')
+                    .next(),
+                _ => Some(form),
+            };
+            assert_eq!(Some(refusal.kind.word()), word, "{name}");
+            assert!(Kind::KNOWN.contains(&refusal.kind), "{name}");
+            continue;
+        }
+        // Two routes of tehas 2.4 that nothing of industry asks.
+        if matches!(route, "read-endings" | "read-issues") {
             continue;
         }
         let body = Body::new(&bytes, MOST).unwrap_or_else(|e| panic!("{name}: {e}"));
         let read = match route {
-            "status" => body.status().map(drop),
-            "events" => body.events().map(drop),
-            "decisions" => body.decisions().map(drop),
-            "runs" => body.runs().and(body.run_lines()).map(drop),
-            "run" => body.run().map(drop),
-            "stop" => body.line().map(drop),
+            "status" | "read-status" => body.status().map(drop),
+            "events" | "read-events" => body.events().map(drop),
+            "decisions" | "read-decisions" => body.decisions().map(drop),
+            "runs" | "read-runs" => body.runs().and(body.run_lines()).map(drop),
+            "run" | "read-run" => body.run().map(drop),
+            "stop" | "read-stop" => body.line().map(drop),
             "log" => body.log().map(drop),
             "read-cert-show" => body.cert_show().map(drop),
             "read-cert-make" => body.cert_made().map(drop),

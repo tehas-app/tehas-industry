@@ -55,6 +55,16 @@
             "description": "The kind of failure.",
             "type": "string"
           },
+          "faultClass": {
+            "description": "Whose fault the end of a work run was, from a closed set: a new word is a major change. By the table of faultClass of cycle.ended, read with the runner's result too, so it can name a fault where the event says unknown. Left out, with retry, where the end has no such word and on a run from before 2.4.",
+            "enum": [
+              "model",
+              "provider",
+              "limit",
+              "platform",
+              "unknown"
+            ]
+          },
           "how": {
             "description": "What started it: approved, refresh, outage-retry, millwright, host, answer, reply, refine or hand.",
             "enum": [
@@ -118,6 +128,10 @@
           "prUrl": {
             "description": "The pull request. Left out without a pull request or a valid repo.",
             "type": "string"
+          },
+          "retry": {
+            "description": "Whether a retry may help, on a work run. Advice to a reader: it starts nothing. There when faultClass is.",
+            "type": "boolean"
           },
           "rukasVersion": {
             "description": "The pi-rukas version it ran.",

@@ -1,0 +1,6 @@
+{
+  "type": "urn:tehas:factory:no-stop",
+  "title": "This issue has no stopped run that is kept.",
+  "status": 404,
+  "days": 30
+}

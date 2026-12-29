@@ -1,0 +1,6 @@
+{
+  "type": "urn:tehas:factory:bad-parameter",
+  "title": "A parameter is unknown, given twice or out of range.",
+  "status": 400,
+  "parameter": "limit"
+}

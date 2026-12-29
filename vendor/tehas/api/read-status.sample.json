@@ -1,0 +1,77 @@
+{
+  "api": 1,
+  "cycles": [
+    {
+      "issue": 7,
+      "running": true,
+      "startedAt": "2026-10-20T08:10:01Z",
+      "status": "running",
+      "step": "develop",
+      "time": "2026-10-20T08:45:58Z"
+    }
+  ],
+  "demand": {
+    "oldest": "2026-10-20T01:38:49Z",
+    "time": "2026-10-20T08:46:07Z",
+    "waiting": 2
+  },
+  "generatedAt": "2026-10-20T08:46:04Z",
+  "harness": {
+    "behind": false,
+    "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "image": "tehas/pi-rukas:uid1000",
+    "latest": "v0.14.54",
+    "name": "pi-rukas",
+    "version": "v0.14.54"
+  },
+  "held": [
+    {
+      "clear": "edit the body, or reply to the park comment with the word of one of its retries",
+      "issue": 21,
+      "text": "its last cycle parked on `gate` and the body has not changed since",
+      "why": "parked"
+    }
+  ],
+  "hold": {
+    "text": "holding: 5 cycles are running (limit 5)",
+    "why": "count"
+  },
+  "hostMessages": {
+    "list": [
+      {
+        "at": "2026-10-20T08:00:00Z",
+        "id": "move",
+        "level": "warn",
+        "link": "https://example.com/move",
+        "text": "The factory moves at 18:00."
+      }
+    ]
+  },
+  "limit": {
+    "state": "none"
+  },
+  "manager": {
+    "name": "industry",
+    "version": "v0.9.0"
+  },
+  "output": "Working on #7.",
+  "paused": false,
+  "planning": 1,
+  "platform": {
+    "behind": 0,
+    "commit": "9b1b7dc11b73b93f7296b5f3131fcc6ef6b964e9",
+    "fetchedAt": "2026-10-20T08:36:59Z",
+    "upstream": "origin/main"
+  },
+  "queue": {
+    "building": 1,
+    "inLine": 2,
+    "review": 1,
+    "stopped": 1,
+    "time": "2026-10-20T08:46:04Z"
+  },
+  "repo": "example/demo",
+  "stale": true,
+  "status": "pass",
+  "time": "2026-01-01T00:00:00Z"
+}

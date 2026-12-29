@@ -11,6 +11,7 @@ mod blueprints;
 mod code_host;
 mod faulty;
 mod ledger;
+mod model;
 mod notices;
 mod part_links;
 mod runs;
@@ -23,6 +24,7 @@ mod world;
 
 pub use faulty::*;
 pub use ledger::*;
+pub use model::*;
 pub use notices::*;
 pub use site::*;
 pub use spec::*;

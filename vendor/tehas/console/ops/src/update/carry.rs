@@ -34,8 +34,13 @@
 //! read raw, from the environment or the instance file: the load's rules
 //! stop knowing the name when the setting is retired, and the carry must
 //! work before that and after it.
+//!
+//! The same call makes this host's record of `State::CommentsEnded`, which
+//! the dispatcher reads: a comment approves no start, and what waited on one
+//! is told once.
 
-use super::{say, tell};
+use super::{output, say, tell, timed};
+use crate::settings::Switch;
 use std::env;
 use std::fs;
 use std::fs::File;
@@ -43,6 +48,7 @@ use std::io::ErrorKind;
 use std::num::NonZeroU64;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
+use std::process::Stdio;
 use tehas_core::accounts::{self, Accounts};
 use tehas_core::events::pause_holds_marks;
 use tehas_core::file::Temp;
@@ -344,6 +350,10 @@ pub(crate) fn verb(tickets: &dyn Fn() -> Option<Box<dyn Tickets>>) -> u8 {
         Err(rc) => return rc,
     };
     remove_old_token_dirs(&host.home);
+    if let Err(e) = end_comments(&host.home) {
+        tell(&format!("update carry: {e}"));
+        return 69;
+    }
     match run(&host.home, tickets()) {
         Ok(()) => 0,
         Err(e) => {
@@ -479,6 +489,72 @@ fn write_marker(marker: &Path) -> Result<(), String> {
     })
 }
 
+/// The setting that let a comment approve a start before 2.4.
+const COMMENTS: &str = "TEHAS_COMMENT_APPROVAL";
+
+/// A setting that every release of 1.x reads and none of 2.x: those never let a
+/// comment approve a start.
+const OF_1X: &str = "TEHAS_SPEC_PIPE";
+
+/// How long the installed console may take to name the words of a setting.
+const WORDS_LIMIT: u32 = 10;
+
+/// Whether this host is asked for [`COMMENTS`] for the first time: it has no
+/// tehas yet, or the console it has is of a release that reads the setting, or
+/// of one from before there was such a setting ([`OF_1X`]). The
+/// installed programs are asked and not the state: `current` and the history
+/// name the new release already, and a state folder may be put back from any
+/// time. Whatever cannot be told is no.
+fn first_asked(home: &Path) -> bool {
+    let absent = |path: &Path| matches!(fs::symlink_metadata(path), Err(e) if e.kind() == ErrorKind::NotFound);
+    let console = home.join("libexec/console");
+    if absent(&console) {
+        return absent(&home.join("env.sh")) && absent(&Home::new(home).state(State::StoreDb));
+    }
+    [COMMENTS, OF_1X].into_iter().any(|name| {
+        let mut ask = timed(WORDS_LIMIT, &console);
+        ask.args(["settings", "words", name]);
+        let (rc, words) = output(ask.stdin(Stdio::null()).stderr(Stdio::null()));
+        rc == 0 && !words.is_empty()
+    })
+}
+
+/// Writes `State::CommentsEnded`: the time where [`COMMENTS`] is on, at every
+/// update that finds it on, and `none` where the load says that it is off or not
+/// set on a host that is asked for the first time ([`first_asked`]). The load
+/// runs instance.env for it, so a file that one sources counts. A time stays
+/// where the setting is off. On any other host with no record what it said is
+/// lost: nothing is written, hold comments count, and a person settles it. So it
+/// is where the load is not certain: no `none` stands then.
+fn end_comments(home: &Path) -> Result<(), String> {
+    let file = Home::new(home).state(State::CommentsEnded);
+    let kept = tehas_core::approval::comments_ended(home);
+    let failed = |e: std::io::Error| format!("could not write {}: {e}", file.display());
+    let said = match crate::settings::dropped_switch(COMMENTS)? {
+        Switch::On => format!("{}\n", now()),
+        // A record that is there and does not read may have held a time.
+        Switch::Off if fs::symlink_metadata(&file).is_ok() => return Ok(()),
+        Switch::Off if first_asked(home) => "none\n".to_string(),
+        Switch::Off => {
+            tell(&format!("update carry: {} is not there, and this host does not run a release before 2.4 as far as it can tell, so what it said is lost: nothing is written and hold comments count; see \"When the record is missing\" in the manual", file.display()));
+            return Ok(());
+        }
+        Switch::Unsure(_) if matches!(kept, Ok(Some(_))) => return Ok(()),
+        Switch::Unsure(why) => {
+            tell(&format!("update carry: whether {COMMENTS} was on is not certain: {why}; hold comments count on this host; see \"When the record is missing\" in the manual"));
+            return match kept {
+                Ok(None) => fs::remove_file(&file).map_err(failed),
+                _ => Ok(()),
+            };
+        }
+    };
+    let write = || -> std::io::Result<()> {
+        fs::create_dir_all(file.parent().unwrap_or(home))?;
+        tehas_core::file::write_atomic(&file, said.as_bytes(), 0o600, &Temp::Predictable)
+    };
+    write().map_err(failed)
+}
+
 /// The raw `TEHAS_CONTROL_ISSUE`: what the load left in the environment,
 /// else the line of the instance file, which the load may drop without
 /// the carry losing its read. A name no file sets, or a value of spaces
@@ -496,7 +572,7 @@ fn control_setting() -> Option<String> {
 /// The value `name` holds in an instance file, as its shell would: the
 /// last line which sets it, its `export `, its trailing comment and one
 /// pair of quotes off. A value of spaces only is no value.
-fn setting_line(text: &str, name: &str) -> Option<String> {
+pub(super) fn setting_line(text: &str, name: &str) -> Option<String> {
     let mut found: Option<String> = None;
     for line in text.lines() {
         let line = line.trim();
