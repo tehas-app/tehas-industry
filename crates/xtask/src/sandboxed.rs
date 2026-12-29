@@ -6,9 +6,12 @@
 //! and pass, and when fewer are found.
 //!
 //! A test needs a sandbox when it names [`MUST`], itself or through a function of
-//! its package that it calls. This does not see a test whose name a macro makes,
-//! one that asks through a function of another package, and one that passes itself
-//! over without naming [`MUST`].
+//! its package that it calls. Outside a function, as in a constant, the name is a
+//! fault, for nothing would say which tests read it. This does not see a test whose
+//! name a macro makes; one that asks through a function of another package, as
+//! `testing::lacks_sandbox` is; one that hands the function that asks on by its
+//! name, or calls it with its types named; and one that passes itself over without
+//! naming [`MUST`].
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead as _, BufReader};
@@ -18,7 +21,7 @@ use std::process::{Command, Stdio};
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
 
 /// How many tests need a sandbox. The number stands here alone.
-const TESTS: usize = 50;
+const TESTS: usize = 51;
 
 /// Set to 1 where a test that finds no sandbox has to fail.
 const MUST: &str = "MW_REQUIRE_SANDBOX";
@@ -120,11 +123,39 @@ fn functions(tokens: TokenStream, mods: &mut Vec<String>, found: &mut Vec<Functi
     }
 }
 
+/// Whether `tokens` name [`MUST`] outside the body of a function.
+fn loose(tokens: TokenStream) -> bool {
+    let (mut before, mut open) = (String::new(), false);
+    for token in tokens {
+        let word = match &token {
+            TokenTree::Ident(i) => i.to_string(),
+            _ => String::new(),
+        };
+        open |= before == "fn" && !word.is_empty();
+        match token {
+            TokenTree::Literal(l) if l.to_string().trim_matches('"') == MUST => return true,
+            TokenTree::Group(g) if open && g.delimiter() == Delimiter::Brace => open = false,
+            TokenTree::Group(g) if loose(g.stream()) => return true,
+            // A function that is declared has no body.
+            TokenTree::Punct(p) if p.as_char() == ';' => open = false,
+            _ => {}
+        }
+        before = word;
+    }
+    false
+}
+
 /// The tests of one package's files that need a sandbox, by their paths.
 fn asking(files: &[(String, String)]) -> Result<BTreeSet<String>, String> {
     let mut all = Vec::new();
     for (path, text) in files {
-        let tokens = text.parse().map_err(|e| format!("{path}: {e}"))?;
+        let tokens: TokenStream = text.parse().map_err(|e| format!("{path}: {e}"))?;
+        if loose(tokens.clone()) {
+            return Err(format!(
+                "{path}: {MUST} is named outside a function, so the tests that read it \
+                 there are not found: name it in the function that asks"
+            ));
+        }
         functions(tokens, &mut modules(path), &mut all);
     }
     let mut ask = BTreeSet::new();
@@ -190,11 +221,13 @@ fn passed(line: &str) -> Option<(String, String)> {
     }
 }
 
-/// What is amiss when `ran` passed of the tests `found`, and `want` are written down.
+/// What is amiss when `ran` passed of the tests `found`, `want` are written down,
+/// and the runner `failed` with these words.
 fn amiss(
     found: &BTreeSet<(String, String)>,
     ran: &BTreeSet<(String, String)>,
     want: usize,
+    failed: Option<String>,
 ) -> Vec<String> {
     let left = found.difference(ran);
     let mut amiss: Vec<String> = left
@@ -207,16 +240,23 @@ fn amiss(
              written down in crates/xtask/src/sandboxed.rs"
         ));
     }
+    amiss.extend(failed.map(|f| format!("cargo nextest: {f}")));
     amiss
+}
+
+/// Refuses where [`MUST`] is not `said` to be 1.
+fn required(said: Option<&str>) -> Result<(), String> {
+    match said {
+        Some("1") => Ok(()),
+        _ => Err(format!(
+            "{MUST} is not 1: a test without a sandbox would pass itself over"
+        )),
+    }
 }
 
 /// Runs the tests that need a sandbox, each of them and no other.
 pub fn run(root: &Path) -> Result<(), String> {
-    if std::env::var(MUST).as_deref() != Ok("1") {
-        return Err(format!(
-            "{MUST} is not 1: a test without a sandbox would pass itself over"
-        ));
-    }
+    required(std::env::var(MUST).ok().as_deref())?;
     let found = needing(root)?;
     let packages: BTreeSet<&String> = found.iter().map(|(package, _)| package).collect();
     let filter: Vec<String> = found
@@ -244,10 +284,8 @@ pub fn run(root: &Path) -> Result<(), String> {
         ran.extend(passed(&line));
     }
     let ended = runner.wait().map_err(|e| format!("cargo nextest: {e}"))?;
-    let mut amiss = amiss(&found, &ran, TESTS);
-    if !ended.success() {
-        amiss.push(format!("cargo nextest: {ended}"));
-    }
+    let failed = (!ended.success()).then(|| ended.to_string());
+    let amiss = amiss(&found, &ran, TESTS, failed);
     if !amiss.is_empty() {
         return Err(amiss.join("\n"));
     }
