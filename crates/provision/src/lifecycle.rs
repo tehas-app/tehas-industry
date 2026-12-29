@@ -30,6 +30,7 @@ use crate::machines::{
     Did, Ended, Fault, Force, GuestCommand, Ids, MachineState, Machines, Note, Refusal, Run,
     Target, Who,
 };
+use crate::patch_line::{self, Beside};
 use settings::{FactoryChange, Locked};
 
 /// How long one `tehas drain --wait` waits. The backend's `RUN_TIMEOUT` covers
@@ -1352,20 +1353,16 @@ pub fn check_supported(tag: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Whether `tag` is a release newer than `known`, the tehas industry carries.
-/// Where one of the two is no release, a commit or a branch, there is no
-/// upper end.
-fn above_known(tag: &str, known: &str) -> bool {
-    create::at_or_past(tag, known) && !create::at_or_past(known, tag)
-}
-
 /// Refuse to move a factory to a `tag` newer than `known`, the tehas industry
 /// carries ([`Runner::kit_tag`]): the gateway answers a factory's calls by the
-/// lists of that one. Only a move asks this. A factory that runs a newer
-/// release keeps every other command, so it is no part of
-/// [`check_supported`].
-pub fn check_known(tag: &str, known: &str) -> Result<(), String> {
-    if above_known(tag, known) {
+/// lists of that one. A later patch of a final's minor passes where its
+/// `package` is to be looked at ([`patch_line::fits`]). Where one of the two is
+/// no release, a commit or a branch, there is no upper end. Only a move asks
+/// this. A factory that runs a newer release keeps every other command, so it
+/// is no part of [`check_supported`].
+pub fn check_known(tag: &str, known: &str, package: bool) -> Result<(), String> {
+    let beside = patch_line::beside(tag, known);
+    if beside == Beside::Past || beside == Beside::Patch && !package {
         return Err(format!(
             "tehas {tag} is newer than {known}, the newest release this industry knows; nothing \
              was changed. Industry first, then its factories: run sudo industry upgrade, to a \
@@ -1419,17 +1416,86 @@ async fn runs_what<R: Runner, B: Backend>(
 /// [`check_known`] of a create or an upgrade of `f` to `to`. A factory that
 /// runs `to` already is not moved: both commands are its repair, and go on. The
 /// refusal names what goes on without another industry, where something does.
+/// `package` says whether the release's own package is looked at before
+/// anything changes ([`refuse_misfit`]).
 async fn refuse_unknown<R: Runner, B: Backend>(
     runner: &R,
     backend: &B,
     settings: &settings::Settings,
     f: &settings::Factory,
     to: &str,
+    package: bool,
 ) -> Result<(), String> {
-    let (name, known) = (&f.name, runner.kit_tag());
-    let Err(e) = check_known(to, known) else {
+    match check_known(to, runner.kit_tag(), package) {
+        Ok(()) => Ok(()),
+        Err(e) => unless_it_runs(runner, backend, settings, f, to, e).await,
+    }
+}
+
+/// Refuse a move of `f` to `to`, whose checked package lies in `dir`, that the
+/// gateway or this industry of version `own` is too old for. As
+/// [`refuse_unknown`], a factory that runs `to` already goes on. So does one
+/// that goes back to a release before the carried one, or that does not say what
+/// it runs: a way back is not cut off for a question that its gateway will not
+/// answer, and that is said.
+async fn refuse_misfit<R: Runner, B: Backend>(
+    runner: &R,
+    backend: &B,
+    settings: &settings::Settings,
+    f: &settings::Factory,
+    to: &str,
+    (dir, own): (&Path, &str),
+    say: &mut impl FnMut(&str),
+) -> Result<(), Stop> {
+    let known = runner.kit_tag();
+    if patch_line::beside(to, known) == Beside::Same {
+        return Ok(());
+    }
+    let tarball = create::checked_tarball(dir, to)
+        .map_err(|e| Stop::Failed(format!("check tehas {to}: {e}")))?;
+    let lists = port_site::entry::SHIPPED_LIST;
+    let Err(why) = patch_line::fits(&tarball, to, known, own, lists) else {
         return Ok(());
     };
+    if patch_line::beside(to, known) == Beside::Before {
+        let goes_up = match runs_what(runner, backend, settings, f, to).await {
+            Runs::Release(runs) if runs == to => return Ok(()),
+            Runs::Release(runs) => create::before(&runs, to),
+            Runs::None => true,
+            Runs::Stopped | Runs::Unread(_) => false,
+        };
+        if !goes_up {
+            say(&format!("{}: {why}. The way back goes on", f.name));
+            return Ok(());
+        }
+    }
+    let e = patch_line::industry_first(&why, to);
+    unless_it_runs(runner, backend, settings, f, to, e)
+        .await
+        .map_err(Stop::Settings)
+}
+
+/// Whether the package of `tag` is looked at before a factory is moved to it.
+/// The plugin of a release before the carried one asks the gateway only where
+/// `words` open the adapter upstream.
+fn wants_package(tag: &str, known: &str, words: &[&str]) -> bool {
+    match patch_line::beside(tag, known) {
+        Beside::Same | Beside::Past => false,
+        Beside::Before => words.contains(&factory_api::ADAPTER_UPSTREAM),
+        Beside::Patch => true,
+    }
+}
+
+/// The refusal `e` of a move of `f` to `to`, unless `f` runs `to` already.
+async fn unless_it_runs<R: Runner, B: Backend>(
+    runner: &R,
+    backend: &B,
+    settings: &settings::Settings,
+    f: &settings::Factory,
+    to: &str,
+    e: String,
+) -> Result<(), String> {
+    let (name, known) = (&f.name, runner.kit_tag());
     let way = match runs_what(runner, backend, settings, f, to).await {
         Runs::Release(runs) if runs == to => return Ok(()),
         Runs::Release(runs) if create::before(&runs, known) => {
@@ -1450,12 +1516,12 @@ async fn refuse_unknown<R: Runner, B: Backend>(
 }
 
 /// What `industry settings check` notes of each factory whose tag is newer
-/// than the tehas industry carries, in name order. It refuses nothing: the
-/// factory may run that release already.
+/// than the tehas industry carries, and no patch of its minor, in name order.
+/// It refuses nothing: the factory may run that release already.
 pub fn unknown(s: &settings::Settings) -> Vec<String> {
     s.factories
         .iter()
-        .filter(|(_, f)| above_known(&f.tag, PULLED))
+        .filter(|(_, f)| patch_line::beside(&f.tag, PULLED) == Beside::Past)
         .map(|(name, f)| {
             format!(
                 "factories/{name}/factory.toml: factory {name}'s tehas {tag} is newer than \
@@ -1567,10 +1633,13 @@ pub async fn create_factory<R: Runner, B: Backend>(
         name,
         industry_version,
     } = target;
+    let settings::Backend::Incus { source, .. } = &settings.backend;
+    let from_release = matches!(source, settings::Source::Release { .. });
+    let mut checked = None;
     if let Some(f) = settings.factories.get(name) {
         let words = runner.kit_words();
         check_supported(&f.tag).map_err(|e| Stop::Settings(format!("{name}: {e}")))?;
-        refuse_unknown(runner, backend, settings, f, &f.tag)
+        refuse_unknown(runner, backend, settings, f, &f.tag, from_release)
             .await
             .map_err(Stop::Settings)?;
         create::refuse_pair(f, &words, &f.tag).map_err(Stop::Settings)?;
@@ -1579,12 +1648,40 @@ pub async fn create_factory<R: Runner, B: Backend>(
         crate::plugin_pins::refuse_own_cap(f, &f.tag).map_err(Stop::Settings)?;
         crate::plugin_pins::hold(runner, (settings, repo), f, &words, &[&f.tag], say)
             .map_err(Stop::Settings)?;
+        // The package that has to be looked at is fetched before the create
+        // asks anything else of the machine, and the create installs from the
+        // same files. A patch comes before the question for a drain, so that
+        // nobody drains for a create that is then refused; of a release
+        // before the carried one that question, which costs nothing, is first.
+        let look = match source {
+            settings::Source::Release { repo } => {
+                wants_package(&f.tag, runner.kit_tag(), &words).then_some(repo)
+            }
+            settings::Source::Checkout { .. } => None,
+        };
+        let is_patch = patch_line::beside(&f.tag, runner.kit_tag()) == Beside::Patch;
+        let of = (settings, f, industry_version);
+        if let Some(repo) = look.filter(|_| is_patch) {
+            checked = Some(looked_at(runner, backend, of, repo, say).await?);
+        }
         restart_takes_a_drain(runner, backend, settings, name, say)
             .await
             .map_err(Stop::Failed)?;
+        if let Some(repo) = look.filter(|_| !is_patch) {
+            checked = Some(looked_at(runner, backend, of, repo, say).await?);
+        }
     }
-    create::create(runner, settings, repo, secrets, name, industry_version, say)
-        .map_err(Stop::Failed)?;
+    let from = checked.as_ref().map(|(_, dir)| dir.as_path());
+    create::create(
+        runner,
+        settings,
+        repo,
+        secrets,
+        name,
+        (industry_version, from),
+        say,
+    )
+    .map_err(Stop::Failed)?;
     if let Some(f) = settings.factories.get(name) {
         installed::done(runner, name, &f.tag, say);
     }
@@ -1957,7 +2054,9 @@ pub async fn upgrade<R: Runner, B: Backend>(
     // Before any other question: a move to a newer tag than industry knows is
     // refused whatever else the settings lack.
     let to = tag.unwrap_or(&f.tag);
-    refuse_unknown(runner, backend, settings, f, to)
+    let settings::Backend::Incus { source, .. } = &settings.backend;
+    let has_package = !target.no_drain && matches!(source, settings::Source::Release { .. });
+    refuse_unknown(runner, backend, settings, f, to, has_package)
         .await
         .map_err(|e| ways_out(runner, repo, name, to, e))?;
     // The upgrade pushes instance.env before the release's console can check
@@ -2019,8 +2118,9 @@ pub async fn upgrade<R: Runner, B: Backend>(
             match &newest {
                 Some(newest) => {
                     say(&format!("the factory says {newest} is the newest release"));
-                    refuse_unknown(runner, backend, settings, f, newest)
+                    refuse_unknown(runner, backend, settings, f, newest, has_package)
                         .await
+                        .map_err(|e| patch_of_the_line(e, name, newest, runner.kit_tag()))
                         .map_err(|e| ways_out(runner, repo, name, newest, e))?;
                     Some(newest.as_str())
                 }
@@ -2256,10 +2356,11 @@ pub async fn upgrade<R: Runner, B: Backend>(
                 bot_login = Some(login);
             }
         }
-        // Only what the install is to use: its root step of the
-        // release, which is due when the upstream is given or the kit's
-        // words open the adapter upstream.
-        let (work, dir) = if words.contains(&factory_api::ADAPTER_UPSTREAM)
+        // What the install is to use: its root step of the release, which is
+        // due when the upstream is given or the kit's words open the adapter
+        // upstream. A package that has to be looked at is fetched too.
+        let (work, dir) = if wants_package(to_now, runner.kit_tag(), &words)
+            || words.contains(&factory_api::ADAPTER_UPSTREAM)
             || create::upstream_push(settings, f, &words, tag.unwrap_or(&f.tag))
                 .map_err(Stop::Settings)?
                 .is_some()
@@ -2271,23 +2372,14 @@ pub async fn upgrade<R: Runner, B: Backend>(
                 } => repo,
                 _ => unreachable!("the match above names the release source"),
             };
-            let guard = create::Scratch::new(name)
-                .map_err(|e| Stop::Failed(format!("a scratch directory: {e}")))?;
-            let made = guard.0.join(create::RELEASE_FOLDER);
-            std::fs::create_dir(&made)
-                .map_err(|e| Stop::Failed(format!("{}: {e}", made.display())))?;
-            // The release is read as a stranger through the child host
-            // the runner opens: no token travels, and the fetch reads, it
-            // does not mint.
-            create::fetch_release(
-                runner,
-                release_repo,
-                tag.unwrap_or(&f.tag),
-                &made,
-                &mut reads,
-                say,
-            )
-            .map_err(Stop::Failed)?;
+            let (guard, made) = fetched(runner, release_repo, name, to_now, &mut reads, say)?;
+            let checked = (made.as_path(), target.industry_version);
+            refuse_misfit(runner, backend, settings, f, to_now, checked, say)
+                .await
+                .map_err(|stop| match stop {
+                    Stop::Settings(e) => ways_out(e),
+                    other => other,
+                })?;
             (Some(guard), Some(made))
         } else {
             (None, None)
@@ -2473,6 +2565,62 @@ pub async fn upgrade<R: Runner, B: Backend>(
         }
     }
     done
+}
+
+/// The release of `f`'s settings, fetched for its create by an industry of
+/// version `own` and not refused ([`refuse_misfit`]).
+async fn looked_at<R: Runner, B: Backend>(
+    runner: &R,
+    backend: &B,
+    (settings, f, own): (&settings::Settings, &settings::Factory, &str),
+    release_repo: &str,
+    say: &mut impl FnMut(&str),
+) -> Result<(create::Scratch, std::path::PathBuf), Stop> {
+    let mut reads = crate::releases::FirstReads::before_a_change(runner);
+    let (work, dir) = fetched(runner, release_repo, &f.name, &f.tag, &mut reads, say)?;
+    refuse_misfit(runner, backend, settings, f, &f.tag, (&dir, own), say).await?;
+    Ok((work, dir))
+}
+
+/// The release `tag` of tehas, fetched and checked into a folder of this run's
+/// own, which goes with the first of the two. It is read as a stranger through
+/// the child host the runner opens: no token travels, and the fetch reads, it
+/// does not mint.
+fn fetched<R: Runner>(
+    runner: &R,
+    release_repo: &str,
+    name: &str,
+    tag: &str,
+    reads: &mut crate::releases::FirstReads<'_, R>,
+    say: &mut impl FnMut(&str),
+) -> Result<(create::Scratch, std::path::PathBuf), Stop> {
+    let guard = create::Scratch::new(name)
+        .map_err(|e| Stop::Failed(format!("a scratch directory: {e}")))?;
+    let made = guard.0.join(create::RELEASE_FOLDER);
+    std::fs::create_dir(&made).map_err(|e| Stop::Failed(format!("{}: {e}", made.display())))?;
+    create::fetch_release(runner, release_repo, tag, &made, reads, say).map_err(Stop::Failed)?;
+    Ok((guard, made))
+}
+
+/// The refusal `e` of an upgrade without `--tag` to `newest`, with the way that
+/// stays open where `newest` is of a later minor than `known`, a final: a patch
+/// of the minor that industry carries.
+fn patch_of_the_line(e: String, name: &str, newest: &str, known: &str) -> String {
+    let tag = queue::milestone::Tag::parse;
+    match (tag(newest), tag(known)) {
+        (Some(newest), Some(known)) if known.pre.is_none() => {
+            let (new, line) = (newest.version, known.version);
+            if (new.major, new.minor) <= (line.major, line.minor) {
+                return e;
+            }
+            let (x, y) = (line.major, line.minor);
+            format!(
+                "{e}. A later patch of tehas {x}.{y}, where one is out, wants no other industry: \
+                 sudo industry factory upgrade {name} --tag v{x}.{y}.N, with its number"
+            )
+        }
+        _ => e,
+    }
 }
 
 /// The refusal `e` of an upgrade of `name` to `to`, before its bump. A factory

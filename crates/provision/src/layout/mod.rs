@@ -18,6 +18,7 @@ mod units;
 /// readers name are named here.
 pub use answers::{Answers, load, parse, save};
 pub use open::{mode_to_open, open_to};
+pub(crate) use release::tehas_member_if_there;
 pub use release::{
     EntryRefusal, INDUSTRY_MEMBER_MAX, INDUSTRY_RELEASE_BYTES_MAX, INDUSTRY_RELEASE_ENTRIES_MAX,
     ROOT, ReleaseEntry, TEHAS_FRONT, TEHAS_FRONT_MEMBER, TEHAS_INSTALLER, Unpacked, annex_files,

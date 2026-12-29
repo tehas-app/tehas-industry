@@ -246,7 +246,7 @@ stops the generator with its path rather than dropping names.
 | `industry.toml`, `factory.toml` and the files a factory's directory may hold | Public: every key, what a missing one does, and that a malformed one stops the command with 78 | `file`, `section`, `setting`, `value` |
 | The secrets' names and the secrets file's grammar | Public. The grammar is the tightened one (#1084, #1106), and `industry settings check --secrets <dir>` lists every line it refuses | `secret`, `file`, `flag` |
 | `factory-api` public items | Public under semver from 1.0. The crate carries industry's version, and a test fails when the two differ. Trimmed to what industry's other crates and the end-to-end tests use: an item only the crate itself reads is `pub(crate)`, and its tests live in the crate. The crate holds one internal class too: the argument builders, the shell quoter and the three free mcp readers (`mcp::history_line`, `mcp::session_ended` and `mcp::status_of_health`), which only industry's own crates use, are internal and leave the list in the generator's `NOT_PUBLIC`: they may change or go in any 2.x release. They stay `pub` in the code, and a later 2.x drops them once those host steps move ("Changed in 2.0", "What is internal") | `factory-api` |
-| The tehas releases industry manages | Public: tehas 2.x, from `factory_api::LOWEST`. Industry 2.0 manages tehas 2.0 factories, with no mixed versions (the owner, 2026-11-22). `LOWEST` is the signed v2.0.0-rc.1 ("The pause is the host flag alone"): a prerelease orders before its release, and the prereleases order by stage, alpha before beta before rc, then by number, so it takes rc.1, every later rc and every release of 2.x, and refuses the alphas and betas. A factory whose tag is an older release is refused with 78 by `industry settings check`, `factory create` and `factory upgrade`, and the millwright skips it. A tag that is no release, a branch of a checkout, is the owner's to place. No factory is moved to a tehas newer than the one industry carries ("Changed in 2.3"). Within the range a capability is read from `tehas api --json`, never from the tag | `factory-api` (`LOWEST`) |
+| The tehas releases industry manages | Public: tehas 2.x, from `factory_api::LOWEST`. Industry 2.0 manages tehas 2.0 factories, with no mixed versions (the owner, 2026-11-22). `LOWEST` is the signed v2.0.0-rc.1 ("The pause is the host flag alone"): a prerelease orders before its release, and the prereleases order by stage, alpha before beta before rc, then by number, so it takes rc.1, every later rc and every release of 2.x, and refuses the alphas and betas. A factory whose tag is an older release is refused with 78 by `industry settings check`, `factory create` and `factory upgrade`, and the millwright skips it. A tag that is no release, a branch of a checkout, is the owner's to place. No factory is moved to a tehas newer than the one industry carries ("Changed in 2.3"), but to a later patch of its minor that fits ("Changed in 2.4"). Within the range a capability is read from `tehas api --json`, never from the tag | `factory-api` (`LOWEST`) |
 | The host bridge's answer (`"bridge": 1`) and the routes under `/host/` | Public. tehas froze `/host/` as the host's namespace (#1400) | `route`, `field`, `bridge-menu-item` |
 | The gateway: `/<pool>/v1/<path>`, the key, the issue header, its statuses, and its pass-through of a model server's answer | Public. `<path>` goes on as the caller wrote it when it is a plain path, and is answered 400 otherwise ("Changed in 2.3"). A model server's answer reaches the caller with its status and body as they came, 429, 503 and 504 included. Four things are excepted: a 502 while another server of the pool is left, which moves the call to that server; the usage chunk a stream carries because the gateway itself asked for it, which is read for the record and not sent on; `GET /<pool>/v1/models` of a pool whose servers name their models, which the gateway answers itself with the list merged from the servers that answer; and the hop-by-hop headers, which are not sent on. The gateway's own answers are the `gateway-status` lines; under a pool's `/v1` they keep the shape model clients and SDKs read, and the one answer outside it is the one error shape of #2093, which the `gateway-content-type` lines pin. The records file's lines are internal | `gateway-route`, `gateway-header`, `gateway-status`, `gateway-content-type`, `gateway-passthrough` |
 | The routes Obeya calls on the workshop (`/annex/obeya/*`), and `/health` | Public. Pages, their markup, scripts and CSS class names are internal | `route`, `header` |
@@ -5496,6 +5496,34 @@ asks each factory for that word and goes by the block, read by the factory's own
 | The files of an issue are read from `scope.paths` of its block too, beside its `[paths: ...]` lists. Where the block names a path, the code spans of the text are not read | behaviour | The start order, the refreshes and `industry-millwright overlap` |
 | The hourly millwright leaves an issue without the block to a person where the factory needs one | behaviour | The people of a factory |
 | Industry asks for no refresh of a pull request whose issue has no block where the factory needs one. `industry status` shows it as `declined` with the reason, and it holds no other issue | behaviour | The host's owner; readers of the snapshot's `refreshes` |
+
+### A factory is moved to a later patch of the tehas industry carries
+
+An industry that carries a final of tehas, vX.Y.Z, takes a factory to each later
+final of X.Y too, so a patch of tehas needs no release of industry beside it.
+Before anything is changed it looks at the release's own package, whose
+signature it has checked:
+
+- The lists of the plugin in `api/plugins-default` are those that industry
+  carries: `operations`, `reach`, `origins`, `token_shapes` and `git_root`. The
+  gateway answers each factory by its own.
+- `api/requires.json` names no later industry. A package without it, or with one
+  that does not read, is refused.
+
+Where one of the two does not hold, the command ends with 78 before any drain and
+names what differs, or the industry that is needed. A factory that runs the
+release already is not moved, and its repair goes on. An alpha, a beta and a
+candidate past the carried release are refused as before, and so is a release of a
+later minor. Where industry carries a prerelease, nothing is taken past it.
+A release from a checkout, and an upgrade without a drain, have no package to look
+at: there a later patch is refused too.
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| `factory upgrade` and `factory create` take a factory to a later final of the minor whose final industry carries, where its package fits. Else they end with 78, and the line ends as that of a newer tehas does | behaviour, refusal, exit status | Operators, and scripts that upgrade a factory |
+| `factory upgrade` and `factory create` to a release before the carried one end with 78 where its plugin asks the gateway a question that industry does not list. A factory that goes back to such a release is not refused, and the command says so. No final from v2.2.0 to v2.3.2 asks one | refusal, exit status | Operators who take a factory to a patch of an older minor that is newer than industry |
+| `factory upgrade` without `--tag`, where the newest release is of a later minor, names `--tag vX.Y.N` for a patch of the carried one | words | Operators |
+| `industry settings check` has no line for a factory whose tag is such a patch | log line | Operators |
 
 ### The machine is asked too whether a cycle runs
 
