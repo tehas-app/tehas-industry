@@ -1,5 +1,5 @@
-//! Whose a press under a key is, by both doors: the account's of the person,
-//! by its number, whatever its login is.
+//! Whose a press under a key is: the account's of the person, by its number,
+//! whatever its login is.
 
 use super::*;
 use workshop_sync::SAID_KEYS_MAX;
@@ -37,8 +37,8 @@ impl Rig {
         said
     }
 
-    /// Press `n` by the door `web`, which is done.
-    async fn does(&self, web: bool, n: u8) {
+    /// Press `n`, which is done.
+    async fn does(&self, n: u8) {
         let mut p = press(n);
         // Control is a sign-in's: a message takes it first.
         if n == 21 {
@@ -46,39 +46,36 @@ impl Rig {
                 window: p.window,
                 ..press(24)
             };
-            assert_eq!(self.by(web, &control).await.0, 200);
+            assert_eq!(self.pressed(PERSON, &control).await.0, 200);
         }
         p.window = p.window.filter(|_| n == 21);
-        let (status, v) = self.by(web, &p).await;
-        assert_eq!(status, 200, "{n} {web}: {v}");
+        let (status, v) = self.pressed(PERSON, &p).await;
+        assert_eq!(status, 200, "{n}: {v}");
     }
 }
 
 /// Another account that has the login presses the same under the same key: its
-/// press is made. The first account presses it again under another login, by
-/// the other door: it is known.
+/// press is made. The first account presses it again under another login: it is
+/// known.
 #[tokio::test]
-async fn a_key_is_the_accounts_by_both_doors() {
+async fn a_key_is_the_accounts() {
     for n in KEYED {
-        for web in [false, true] {
-            let mut r = rig().await;
-            r.does(web, n).await;
-            r.does(!web, n).await;
-            assert_eq!(r.made(n), 1, "{n} {web}");
-            r.next_signs_in(PERSON, "2");
-            r.does(web, n).await;
-            r.does(!web, n).await;
-            assert_eq!(r.made(n), 2, "{n} {web}: the other account's own");
-            r.next_signs_in(SECOND, FIRST.account);
-            r.does(!web, n).await;
-            r.does(web, n).await;
-            assert_eq!(r.made(n), 2, "{n} {web}: a repeat");
-            if n == 21 {
-                assert_eq!(r.said_by(), ["account id-person-1", "account 2"]);
-                let lines = r.lines().into_iter().filter(|l| l.1 == WORD);
-                let from: Vec<_> = lines.map(|l| l.2.unwrap()).collect();
-                assert_eq!(from, [PERSON, PERSON], "people see logins");
-            }
+        let mut r = rig().await;
+        r.does(n).await;
+        r.does(n).await;
+        assert_eq!(r.made(n), 1, "{n}");
+        r.next_signs_in(PERSON, "2");
+        r.does(n).await;
+        r.does(n).await;
+        assert_eq!(r.made(n), 2, "{n}: the other account's own");
+        r.next_signs_in(SECOND, FIRST.account);
+        r.does(n).await;
+        assert_eq!(r.made(n), 2, "{n}: a repeat");
+        if n == 21 {
+            assert_eq!(r.said_by(), ["account id-person-1", "account 2"]);
+            let lines = r.lines().into_iter().filter(|l| l.1 == WORD);
+            let from: Vec<_> = lines.map(|l| l.2.unwrap()).collect();
+            assert_eq!(from, [PERSON, PERSON], "people see logins");
         }
     }
 }
@@ -87,16 +84,14 @@ async fn a_key_is_the_accounts_by_both_doors() {
 /// stays as it is.
 #[tokio::test]
 async fn a_message_said_under_the_login_is_not_said_again() {
-    for web in [false, true] {
-        let r = rig().await;
-        r.does(web, 21).await;
-        let db = r.db();
-        db.execute("UPDATE said_keys SET login = ?1", [PERSON])
-            .unwrap();
-        r.does(web, 21).await;
-        assert_eq!(r.made(21), 1, "{web}");
-        assert_eq!(r.said_by(), [PERSON], "{web}");
-    }
+    let r = rig().await;
+    r.does(21).await;
+    let db = r.db();
+    db.execute("UPDATE said_keys SET login = ?1", [PERSON])
+        .unwrap();
+    r.does(21).await;
+    assert_eq!(r.made(21), 1);
+    assert_eq!(r.said_by(), [PERSON]);
 }
 
 /// As many messages of one account as are kept push out none of another
@@ -104,9 +99,9 @@ async fn a_message_said_under_the_login_is_not_said_again() {
 #[tokio::test]
 async fn the_messages_of_an_account_push_out_its_own_alone() {
     let mut r = rig().await;
-    r.does(false, 21).await;
+    r.does(21).await;
     r.next_signs_in(PERSON, "2");
-    r.does(false, 21).await;
+    r.does(21).await;
     let db = r.db();
     // As many again of the second's, newer than all.
     db.execute_batch("BEGIN").unwrap();
@@ -128,6 +123,6 @@ async fn the_messages_of_an_account_push_out_its_own_alone() {
     assert_eq!((keys("account id-person-1"), keys("account 2")), (1, most));
     let before = r.w.agent.got().len();
     r.next_signs_in(PERSON, FIRST.account);
-    r.does(false, 21).await;
+    r.does(21).await;
     assert_eq!(r.w.agent.got().len(), before, "it is said already");
 }
