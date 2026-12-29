@@ -136,7 +136,7 @@ impl Rig {
     /// The program's socket of this same workshop, where the two handles are
     /// good.
     fn socket(&self) -> std::path::PathBuf {
-        let path = self.dir.path().join("ui.sock");
+        let path = self.dir.path().join("headers.sock");
         let (jules, teammate) = (self.jules.clone(), teammate());
         self.tracker.sign_in(&teammate);
         let handles = Arc::new(move |handle: &str| match handle {
@@ -412,7 +412,7 @@ async fn an_annex_and_a_factory_s_site_are_told_the_same() {
         let r = rig().await;
         r.socket();
         let session = r.session().await;
-        let mate = r.session_of(&r.teammate_cookie()).await;
+        let mate = r.signed_in("teammate", "tok-teammate").await;
         for path in [
             "/host/bridge.json",
             "/host/ticket/432",

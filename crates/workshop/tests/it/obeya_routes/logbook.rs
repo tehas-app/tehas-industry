@@ -1,11 +1,12 @@
-//! The press of the ticket page's logbook box, `POST /api/<f>/ticket/<n>/act`
-//! with `{"kind": "log", "text", "key"}` (tehas-app/tehas-industry#3129). The
+//! The press of the ticket page's logbook box, `POST /v1/f/<f>/ticket/<n>/act`
+//! on the program's socket with `{"kind": "log", "text", "key"}` (tehas-app/tehas-industry#3129). The
 //! box empties itself on an answer with all four parts, and reads one below
 //! 500 as "not posted".
 
 use super::*;
 use crate::site_shaped::Loss;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::UnixStream;
 use workshop::web::LOG_MAX;
 use workshop_sync::CommentKey;
 
@@ -26,31 +27,28 @@ pub(super) fn kept(key: &str, text: &str) -> String {
 }
 
 impl Rig {
-    /// A cookie of `login`, signed in on the landing site.
-    fn cookie_of(&self, login: &str) -> String {
+    /// The handle of a new sign-in of `login`.
+    fn handle_of(&self, login: &str) -> String {
         let p = person(login, TOKEN);
         self.tracker.sign_in(&p);
-        let id = self.auth.session_for(p, now()).unwrap();
-        format!("industry_session={id}")
+        self.doors.handle(p)
     }
 
-    /// `body` pressed on ticket `n`'s page as whoever `cookie` signs in.
-    pub(super) async fn act(&self, cookie: &str, n: u64, body: Value) -> (u16, Value) {
-        let origin = format!("http://{LANDING}");
-        let headers = [("cookie", cookie), ("origin", origin.as_str())];
+    /// `body` pressed on ticket `n`'s page as whoever `handle` is of.
+    pub(super) async fn act(&self, handle: &str, n: u64, body: Value) -> (u16, Value) {
         let path = format!("/api/{FACTORY}/ticket/{n}/act");
-        self.send("POST", &path, &headers, Some(body)).await
+        let ask = ("POST", LANDING, path.as_str());
+        self.page(ask, handle, &body.to_string()).await
     }
 
     /// [`Rig::act`] on 432 with the body written as given, on a connection
     /// the caller holds and may drop.
-    async fn act_raw(&self, body: &str) -> TcpStream {
-        let mut stream = TcpStream::connect(self.addr).await.unwrap();
+    async fn act_raw(&self, body: &str) -> UnixStream {
+        let mut stream = self.doors.socket_line().await;
         let head = format!(
-            "POST /api/{FACTORY}/ticket/432/act HTTP/1.1\r\nhost: {LANDING}\r\n\
-             origin: http://{LANDING}\r\ncookie: {}\r\nconnection: close\r\n\
-             content-length: {}\r\n\r\n",
-            self.cookie,
+            "POST /v1/f/{FACTORY}/ticket/432/act HTTP/1.1\r\nhost: ui.sock\r\n\
+             {PERSON}: {}\r\nconnection: close\r\ncontent-length: {}\r\n\r\n",
+            self.mine,
             body.len()
         );
         stream.write_all(head.as_bytes()).await.unwrap();
@@ -119,7 +117,7 @@ pub(super) fn whole((status, body): &(u16, Value)) {
 }
 
 /// The status line of the answer on `stream`.
-async fn status_on(mut stream: TcpStream) -> String {
+async fn status_on(mut stream: UnixStream) -> String {
     let mut got = Vec::new();
     // A refused body may end in a reset after the answer.
     let _ = stream.read_to_end(&mut got).await;
@@ -131,7 +129,7 @@ async fn status_on(mut stream: TcpStream) -> String {
 async fn the_boxs_text_is_posted_as_its_person_and_shown_in_the_answer() {
     let r = rig().await;
     let got = r
-        .act(&r.cookie, 432, boxed(&format!("  {TEXT}\n "), KEY))
+        .act(&r.mine, 432, boxed(&format!("  {TEXT}\n "), KEY))
         .await;
     whole(&got);
     assert_eq!(r.posted(432, TEXT), ["jules"]);
@@ -140,7 +138,7 @@ async fn the_boxs_text_is_posted_as_its_person_and_shown_in_the_answer() {
     // A press without a key is taken as well, each time it is made.
     let bare = json!({"kind": "log", "text": "Bare"});
     for times in 1..=2 {
-        whole(&r.act(&r.cookie, 432, bare.clone()).await);
+        whole(&r.act(&r.mine, 432, bare.clone()).await);
         assert_eq!(r.posted(432, "Bare").len(), times);
     }
 }
@@ -151,7 +149,7 @@ async fn the_boxs_text_is_posted_as_its_person_and_shown_in_the_answer() {
 async fn a_press_answers_with_the_parts_of_its_view() {
     let r = rig().await;
     let hold = json!({"kind": "hold", "reason": "read #3 <b>first</b>"});
-    let (status, mut view) = r.act(&r.cookie, 432, hold).await;
+    let (status, mut view) = r.act(&r.mine, 432, hold).await;
     assert_eq!(status, 200, "{view}");
     let parts = view.as_object_mut().unwrap().remove("parts").unwrap();
     let drawn: serde_json::Map<String, Value> = workshop::parts(&view)
@@ -167,9 +165,9 @@ async fn a_press_answers_with_the_parts_of_its_view() {
 #[tokio::test]
 async fn a_repeated_key_answers_as_the_first_did_and_posts_nothing() {
     let r = rig().await;
-    whole(&r.act(&r.cookie, 432, boxed(TEXT, KEY)).await);
+    whole(&r.act(&r.mine, 432, boxed(TEXT, KEY)).await);
     for key in [KEY.to_owned(), format!(" {KEY} ")] {
-        whole(&r.act(&r.cookie, 432, boxed(TEXT, &key)).await);
+        whole(&r.act(&r.mine, 432, boxed(TEXT, &key)).await);
     }
     assert_eq!(r.posted(432, TEXT).len(), 1);
     // Even when work on the ticket has begun since, which takes no press.
@@ -177,10 +175,10 @@ async fn a_repeated_key_answers_as_the_first_did_and_posts_nothing() {
         t.mark(mark_of(ticket::READY))
             .mark(mark_of(ticket::RUNNING))
     });
-    whole(&r.act(&r.cookie, 432, boxed(TEXT, KEY)).await);
+    whole(&r.act(&r.mine, 432, boxed(TEXT, KEY)).await);
     assert_eq!(r.posted(432, TEXT).len(), 1);
     // The same key on another ticket is another comment.
-    whole(&r.act(&r.cookie, 407, boxed(TEXT, KEY)).await);
+    whole(&r.act(&r.mine, 407, boxed(TEXT, KEY)).await);
     assert_eq!(r.posted(407, TEXT).len(), 1);
 }
 
@@ -188,14 +186,14 @@ async fn a_repeated_key_answers_as_the_first_did_and_posts_nothing() {
 async fn two_presses_at_once_post_one_comment() {
     let r = rig().await;
     r.hold(true);
-    let first = r.act(&r.cookie, 432, boxed(TEXT, KEY));
+    let first = r.act(&r.mine, 432, boxed(TEXT, KEY));
     let second = async {
         r.arrived().await;
         let go = async {
             tokio::time::sleep(Duration::from_millis(200)).await;
             r.hold(false);
         };
-        tokio::join!(r.act(&r.cookie, 432, boxed(TEXT, KEY)), go).0
+        tokio::join!(r.act(&r.mine, 432, boxed(TEXT, KEY)), go).0
     };
     let (first, second) = tokio::join!(first, second);
     whole(&first);
@@ -211,7 +209,7 @@ async fn a_press_whose_key_is_held_posts_nothing() {
     let held = kept(KEY, TEXT);
     let claim = r.store.claim(FACTORY, 432, JULES, &held, now(), false);
     claim.unwrap();
-    let (status, body) = r.act(&r.cookie, 432, boxed(TEXT, KEY)).await;
+    let (status, body) = r.act(&r.mine, 432, boxed(TEXT, KEY)).await;
     // The first one's comment may be out by now, so this is no refusal.
     assert_eq!(status, 502, "{body}");
     let said = body["title"].as_str().unwrap();
@@ -235,7 +233,7 @@ async fn a_press_after_a_lost_connection_posts_nothing_more() {
     tokio::time::sleep(Duration::from_millis(100)).await;
     r.hold(false);
     until(|| matches!(r.key_of(432, TEXT), CommentKey::Posted(_))).await;
-    whole(&r.act(&r.cookie, 432, boxed(TEXT, KEY)).await);
+    whole(&r.act(&r.mine, 432, boxed(TEXT, KEY)).await);
     assert_eq!(r.posted(432, TEXT).len(), 1);
 }
 
@@ -245,11 +243,11 @@ async fn a_press_after_a_lost_connection_posts_nothing_more() {
 async fn a_press_after_githubs_lost_answer_finds_the_comment() {
     let r = rig().await;
     r.lose(Loss::Posted);
-    let (status, body) = r.act(&r.cookie, 432, boxed(TEXT, KEY)).await;
+    let (status, body) = r.act(&r.mine, 432, boxed(TEXT, KEY)).await;
     assert_eq!(status, 502, "{body}");
     assert!(!body.to_string().contains("First line"), "{body}");
     for _ in 0..2 {
-        whole(&r.act(&r.cookie, 432, boxed(TEXT, KEY)).await);
+        whole(&r.act(&r.mine, 432, boxed(TEXT, KEY)).await);
     }
     assert_eq!(r.posted(432, TEXT).len(), 1);
 }
@@ -261,13 +259,13 @@ async fn a_press_whose_answer_did_not_read_posts_one_comment() {
     for (loss, there) in [(Loss::PostedUnread, 1), (Loss::Unread, 0)] {
         let r = rig().await;
         r.lose(loss);
-        let (status, body) = r.act(&r.cookie, 432, boxed(TEXT, KEY)).await;
+        let (status, body) = r.act(&r.mine, 432, boxed(TEXT, KEY)).await;
         assert_eq!(status, 502, "{loss:?}: {body}");
         assert!(!body.to_string().contains("First line"), "{body}");
         assert_eq!(r.posted(432, TEXT).len(), there, "{loss:?}");
         assert_eq!(r.key_of(432, TEXT), CommentKey::Pending, "{loss:?}");
         for _ in 0..2 {
-            whole(&r.act(&r.cookie, 432, boxed(TEXT, KEY)).await);
+            whole(&r.act(&r.mine, 432, boxed(TEXT, KEY)).await);
             assert_eq!(r.posted(432, TEXT).len(), 1, "{loss:?}");
         }
     }
@@ -321,12 +319,12 @@ async fn no_other_press_writes_its_comment_twice_after_an_answer_that_did_not_re
 async fn an_ended_sign_in_after_a_lost_answer_is_no_refusal() {
     let r = rig().await;
     r.lose(Loss::Posted);
-    assert_eq!(r.act(&r.cookie, 432, boxed(TEXT, KEY)).await.0, 502);
+    assert_eq!(r.act(&r.mine, 432, boxed(TEXT, KEY)).await.0, 502);
     r.refuse(Some(Outcome::SignedOut));
-    let (status, body) = r.act(&r.cookie, 432, boxed(TEXT, KEY)).await;
+    let (status, body) = r.act(&r.mine, 432, boxed(TEXT, KEY)).await;
     assert_eq!(status, 502, "{body}");
     r.refuse(None);
-    let again = r.cookie_of("jules");
+    let again = r.handle_of("jules");
     let (status, body) = r.act(&again, 432, boxed(TEXT, KEY)).await;
     assert!(status == 200 || status >= 500, "{status}: {body}");
     assert_eq!(r.posted(432, TEXT).len(), 1);
@@ -341,13 +339,13 @@ async fn an_ended_sign_in_after_a_lost_answer_is_no_refusal_of_any_press() {
     ] {
         let r = rig().await;
         r.lose(Loss::Posted);
-        assert_eq!(r.act(&r.cookie, 432, body.clone()).await.0, 502, "{body}");
+        assert_eq!(r.act(&r.mine, 432, body.clone()).await.0, 502, "{body}");
         r.refuse(Some(Outcome::SignedOut));
-        let (status, got) = r.act(&r.cookie, 432, body.clone()).await;
+        let (status, got) = r.act(&r.mine, 432, body.clone()).await;
         assert_eq!(status, 502, "{body}: {got}");
         let said = got["title"].as_str().unwrap();
         assert!(said.starts_with("Your sign-in ended"), "{body}: {said}");
-        assert_eq!(r.act(&r.cookie, 432, body.clone()).await.0, 401, "{body}");
+        assert_eq!(r.act(&r.mine, 432, body.clone()).await.0, 401, "{body}");
     }
 }
 
@@ -359,15 +357,15 @@ async fn a_reply_that_was_written_is_finished_whatever_waits_now() {
     let r = rig().await;
     r.plan_434();
     r.lose(Loss::Posted);
-    let (status, got) = r.act(&r.cookie, 434, reply.clone()).await;
+    let (status, got) = r.act(&r.mine, 434, reply.clone()).await;
     assert_eq!(status, 502, "{got}");
     r.floor.will_ask(QUESTION_PARK);
-    let (status, got) = r.act(&r.cookie, 434, reply.clone()).await;
+    let (status, got) = r.act(&r.mine, 434, reply.clone()).await;
     assert_eq!(status, 200, "{got}");
     assert_eq!(r.posted(434, "Draw it round.").len(), 1);
     r.floor.will_ask(QUESTION_PARK);
     let another = json!({"kind": "reply", "text": "And blue.", "question": 1});
-    let (status, got) = r.act(&r.cookie, 434, another).await;
+    let (status, got) = r.act(&r.mine, 434, another).await;
     assert_eq!(status, 409, "{got}");
     assert!(r.posted(434, "And blue.").is_empty());
 }
@@ -379,7 +377,7 @@ async fn a_done_press_that_cannot_be_shown_says_that_it_is_done() {
     let state = &r.tracker.shaped.state;
     state.unread_once_written.store(true, Ordering::SeqCst);
     let hold = json!({"kind": "hold", "reason": "Wait for the copy."});
-    let (status, got) = r.act(&r.cookie, 432, hold).await;
+    let (status, got) = r.act(&r.mine, 432, hold).await;
     assert_eq!(status, 502, "{got}");
     let said = got["title"].as_str().unwrap();
     assert!(said.starts_with("The press is done, but"), "{said}");
@@ -388,10 +386,10 @@ async fn a_done_press_that_cannot_be_shown_says_that_it_is_done() {
 #[tokio::test]
 async fn one_key_with_another_text_is_another_comment() {
     let r = rig().await;
-    whole(&r.act(&r.cookie, 432, boxed(TEXT, KEY)).await);
-    whole(&r.act(&r.cookie, 432, boxed("Other words", KEY)).await);
+    whole(&r.act(&r.mine, 432, boxed(TEXT, KEY)).await);
+    whole(&r.act(&r.mine, 432, boxed("Other words", KEY)).await);
     for text in [TEXT, "Other words"] {
-        whole(&r.act(&r.cookie, 432, boxed(text, KEY)).await);
+        whole(&r.act(&r.mine, 432, boxed(text, KEY)).await);
         assert_eq!(r.posted(432, text).len(), 1, "{text}");
     }
 }
@@ -401,8 +399,8 @@ async fn one_key_with_another_text_is_another_comment() {
 #[tokio::test]
 async fn one_key_of_two_people_or_of_obeya_is_not_one_comment() {
     let r = rig().await;
-    whole(&r.act(&r.cookie, 432, boxed(TEXT, KEY)).await);
-    let mate = r.cookie_of("teammate");
+    whole(&r.act(&r.mine, 432, boxed(TEXT, KEY)).await);
+    let mate = r.handle_of("teammate");
     whole(&r.act(&mate, 432, boxed(TEXT, KEY)).await);
     assert_eq!(r.posted(432, TEXT), ["jules", "teammate"]);
     let session = r.session().await;
@@ -431,10 +429,10 @@ async fn a_key_nothing_was_heard_of_posts_again_after_half_an_hour() {
             .claim(FACTORY, 432, JULES, &kept(KEY, text), now() - ago, false);
         assert_eq!(got, Ok(CommentKey::Claimed));
     }
-    let (status, _) = r.act(&r.cookie, 432, boxed(TEXT, KEY)).await;
+    let (status, _) = r.act(&r.mine, 432, boxed(TEXT, KEY)).await;
     assert_eq!(status, 502);
     assert!(r.posted(432, TEXT).is_empty());
-    whole(&r.act(&r.cookie, 432, boxed("Older", KEY)).await);
+    whole(&r.act(&r.mine, 432, boxed("Older", KEY)).await);
     assert_eq!(r.posted(432, "Older").len(), 1);
 }
 
@@ -444,14 +442,14 @@ async fn a_key_nothing_was_heard_of_posts_again_after_half_an_hour() {
 async fn a_refused_press_leaves_its_key_free() {
     let r = rig().await;
     r.refuse(Some(Outcome::Forbidden));
-    let (status, body) = r.act(&r.cookie, 432, boxed(TEXT, KEY)).await;
-    assert_eq!(status, 502, "{body}");
+    let (status, body) = r.act(&r.mine, 432, boxed(TEXT, KEY)).await;
+    assert_eq!(status, 503, "{body}");
     assert!(!body.to_string().contains("First line"), "{body}");
     r.refuse(None);
-    whole(&r.act(&r.cookie, 432, boxed(TEXT, KEY)).await);
+    whole(&r.act(&r.mine, 432, boxed(TEXT, KEY)).await);
     assert_eq!(r.posted(432, TEXT).len(), 1);
     // Refused by the ticket's state, before GitHub is asked to write.
-    let (status, body) = r.act(&r.cookie, 406, boxed(TEXT, KEY)).await;
+    let (status, body) = r.act(&r.mine, 406, boxed(TEXT, KEY)).await;
     assert_eq!(status, 409, "{body}");
     assert_eq!(r.key_of(406, TEXT), CommentKey::Claimed, "no key is held");
 }
@@ -465,18 +463,18 @@ async fn nothing_after_a_posted_comment_reads_as_not_posted() {
     // The ticket reads until the comment is written, and not after it.
     let state = &r.tracker.shaped.state;
     state.unread_once_written.store(true, Ordering::SeqCst);
-    let (status, body) = r.act(&r.cookie, 432, boxed(TEXT, KEY)).await;
+    let (status, body) = r.act(&r.mine, 432, boxed(TEXT, KEY)).await;
     assert_eq!((status, &body["title"]), (502, &unseen), "{body}");
     assert_eq!(r.posted(432, TEXT).len(), 1);
     state.unread.store(false, Ordering::SeqCst);
-    whole(&r.act(&r.cookie, 432, boxed(TEXT, KEY)).await);
+    whole(&r.act(&r.mine, 432, boxed(TEXT, KEY)).await);
     assert_eq!(r.posted(432, TEXT).len(), 1);
     // A ticket that is gone since is a 404 to every reader.
     let key = kept(KEY, TEXT);
     let claim = r.store.claim(FACTORY, 987, JULES, &key, now(), false);
     assert_eq!(claim, Ok(CommentKey::Claimed));
     r.store.record(FACTORY, 987, JULES, &key, "").unwrap();
-    let (status, body) = r.act(&r.cookie, 987, boxed(TEXT, KEY)).await;
+    let (status, body) = r.act(&r.mine, 987, boxed(TEXT, KEY)).await;
     assert_eq!((status, &body["title"]), (502, &unseen), "{body}");
 }
 
@@ -490,7 +488,7 @@ async fn a_posted_key_shows_nothing_to_who_may_no_longer_read() {
     assert_eq!(claim, Ok(CommentKey::Claimed));
     r.store.record(FACTORY, 432, JULES, &key, "").unwrap();
     r.tracker.person.hide(true);
-    let (status, body) = r.act(&r.cookie, 432, boxed(TEXT, KEY)).await;
+    let (status, body) = r.act(&r.mine, 432, boxed(TEXT, KEY)).await;
     assert_eq!(status, 403, "{body}");
     assert_eq!(body["title"], workshop_sync::obeya::NOT_A_READER);
     assert!(body.get("parts").is_none(), "{body}");
@@ -504,7 +502,7 @@ async fn a_person_who_may_not_read_the_repository_cannot_press() {
     let r = rig().await;
     r.tracker.person.hide(true);
     for body in [boxed(TEXT, KEY), json!({"kind": "log", "text": TEXT})] {
-        let (status, body) = r.act(&r.cookie, 432, body).await;
+        let (status, body) = r.act(&r.mine, 432, body).await;
         assert_eq!(status, 403, "{body}");
         assert_eq!(body["title"], workshop_sync::obeya::NOT_A_READER);
         assert!(body.get("parts").is_none() && body.get("logbook").is_none());
@@ -514,19 +512,19 @@ async fn a_person_who_may_not_read_the_repository_cannot_press() {
     assert!(r.store.presses(FACTORY, 432).unwrap().is_empty());
 }
 
-/// Each check of a press comes before anything is written.
+/// Each check of a press comes before anything is written. Which site it comes
+/// from is looked at by the program, before it asks here.
 #[tokio::test]
 async fn a_press_of_the_box_keeps_every_check() {
     let r = rig().await;
     let path = format!("/api/{FACTORY}/ticket/432/act");
-    let origin = format!("http://{LANDING}");
-    let (ours, me) = (("origin", origin.as_str()), ("cookie", r.cookie.as_str()));
-    let theirs = ("origin", "http://other.example.org");
-    for (headers, want) in [(vec![ours], 401), (vec![me], 403), (vec![me, theirs], 403)] {
-        let (status, body) = r
-            .send("POST", &path, &headers, Some(boxed(TEXT, KEY)))
-            .await;
-        assert_eq!(status, want, "{headers:?}: {body}");
+    let ended = r.handle_of("jules");
+    assert_eq!(r.doors.sign_out(&ended).await.status, 204);
+    let text = boxed(TEXT, KEY).to_string();
+    for who in [None, Some("of-nobody"), Some(ended.as_str())] {
+        let ask = ("POST", LANDING, path.as_str());
+        let got = r.doors.ask(ask, who, &[], &text).await;
+        assert_eq!(got.status, 401, "{who:?}: {got:?}");
     }
     for body in [
         // A page from before the update names a message of the old chat.
@@ -540,11 +538,11 @@ async fn a_press_of_the_box_keeps_every_check() {
         boxed(TEXT, &"k".repeat(201)),
         json!({"kind": "log", "text": TEXT, "key": 7}),
     ] {
-        let (status, got) = r.act(&r.cookie, 432, body).await;
+        let (status, got) = r.act(&r.mine, 432, body).await;
         assert_eq!(status, 400, "{got}");
     }
     whole(
-        &r.act(&r.cookie, 432, boxed("Long key", &"k".repeat(200)))
+        &r.act(&r.mine, 432, boxed("Long key", &"k".repeat(200)))
             .await,
     );
     assert_eq!(r.tracker.writes().len(), 1);
@@ -564,7 +562,7 @@ async fn the_longest_text_goes_through_however_it_is_written() {
     let top = json!({"kind": "top", "pad": "x".repeat(BODY_MAX)});
     let far = json!({"kind": "log", "text": "x".repeat(LOG_MAX * 14)});
     for body in [top, far] {
-        let (status, _) = r.act(&r.cookie, 432, body).await;
+        let (status, _) = r.act(&r.mine, 432, body).await;
         assert_eq!(status, 413);
     }
     assert_eq!(r.tracker.writes().len(), 1);

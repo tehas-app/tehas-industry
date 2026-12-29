@@ -31,7 +31,7 @@ const ROADS: [Road; 3] = [Road::Page, Road::Comment, Road::File];
 
 /// Somebody signed in: at the pages, and in Obeya's frame.
 struct Who {
-    cookie: String,
+    handle: String,
     session: String,
 }
 
@@ -41,7 +41,7 @@ impl Road {
         let comment = json!({"text": words, "answers_ask": true, "key": KEY});
         let filing = json!({"draft": "d9", "kind": "idea", "title": "T", "body": words});
         match self {
-            Road::Page => r.act(&who.cookie, 432, boxed(words, KEY)).await,
+            Road::Page => r.act(&who.handle, 432, boxed(words, KEY)).await,
             Road::Comment => {
                 r.obeya(&who.session, "POST", "ticket/432/comment", Some(comment))
                     .await
@@ -172,10 +172,9 @@ impl Rig {
         self.tracker.writer(login);
         let p = Person::signed_in(login.into(), number.into(), token.into(), i64::MAX);
         self.tracker.sign_in(&p);
-        let id = self.auth.session_for(p, now()).unwrap();
-        let cookie = format!("industry_session={id}");
-        let session = self.session_of(&cookie).await;
-        Who { cookie, session }
+        let handle = self.doors.handle(p);
+        let session = self.framed(&handle).await;
+        Who { handle, session }
     }
 
     /// Lays `cut` down as a cut press of `whose` on 432 that began at `at`,
@@ -289,9 +288,8 @@ async fn a_row_that_waits_goes_to_the_account_by_its_press_alone() {
         let there = r.rows();
         assert_eq!(there.len(), 2, "{there:?}");
         let who = r.signs_in("jules", "id-jules").await;
-        let headers = [("cookie", who.cookie.as_str())];
         let path = format!("/api/{FACTORY}/ticket/432");
-        let (status, page) = r.send("GET", &path, &headers, None).await;
+        let (status, page) = r.page(("GET", LANDING, &path), &who.handle, "").await;
         assert_eq!(status, 200, "{page}");
         let (status, view) = r.obeya(&who.session, "GET", "ticket/432", None).await;
         assert_eq!(status, 200, "{view}");
@@ -423,7 +421,7 @@ async fn a_cut_press_of_the_login_is_not_finished_by_another_action() {
         cut.undone.mark.push(theirs.clone());
         r.lay_cut("jules", &cut, now() - 60);
         let who = r.signs_in("jules", "22").await;
-        let answer = r.act(&who.cookie, 432, press.clone()).await;
+        let answer = r.act(&who.handle, 432, press.clone()).await;
         whole(&answer);
         assert!(!answer.1.to_string().contains("Their words"), "{answer:?}");
         let writes = r.tracker.writes();
@@ -445,11 +443,11 @@ async fn a_cut_press_of_an_account_is_finished_by_that_account() {
     let r = ready().await;
     let first = r.signs_in("jules", "id-jules").await;
     r.lose(Loss::Posted);
-    let (status, body) = r.act(&first.cookie, 432, hold("Wait.")).await;
+    let (status, body) = r.act(&first.handle, 432, hold("Wait.")).await;
     assert_eq!(status, 502, "{body}");
     assert_eq!(r.rows(), ["account id-jules cut hold"]);
     let next = r.signs_in("jules", "22").await;
-    whole(&r.act(&next.cookie, 432, hold("Wait.")).await);
+    whole(&r.act(&next.handle, 432, hold("Wait.")).await);
     let holds = r.holds("Wait.");
     assert_eq!(holds.len(), 2, "{holds:?}");
     assert_eq!(holds[1].remove, [ticket::READY], "{holds:?}");
@@ -464,12 +462,12 @@ async fn a_press_cut_before_the_login_changed_is_finished_after_it() {
     let r = ready().await;
     let who = r.signs_in("jules", "id-jules").await;
     r.lose(Loss::Posted);
-    let (status, body) = r.act(&who.cookie, 432, hold("Wait.")).await;
+    let (status, body) = r.act(&who.handle, 432, hold("Wait.")).await;
     assert_eq!(status, 502, "{body}");
     let holds = r.holds("Wait.");
     assert_eq!((holds.len(), holds[0].remove.len()), (1, 0), "{holds:?}");
     let renamed = r.signs_in(MANAGED, "id-jules").await;
-    whole(&r.act(&renamed.cookie, 432, hold("Wait.")).await);
+    whole(&r.act(&renamed.handle, 432, hold("Wait.")).await);
     let holds = r.holds("Wait.");
     assert_eq!(holds.len(), 1, "one note: {holds:?}");
     assert_eq!(holds[0].remove, [ticket::READY], "{holds:?}");
@@ -487,7 +485,7 @@ async fn of_two_cut_presses_the_later_is_finished() {
         let r = ready().await;
         let who = r.signs_in("jules", "id-jules").await;
         r.lose(Loss::Posted);
-        let (status, body) = r.act(&who.cookie, 432, hold("Wait.")).await;
+        let (status, body) = r.act(&who.handle, 432, hold("Wait.")).await;
         assert_eq!(status, 502, "{body}");
         let cut = r.store.cut(FACTORY, 432, JULES).unwrap().unwrap();
         // The earlier one is of another press, which nothing here names.
@@ -497,7 +495,7 @@ async fn of_two_cut_presses_the_later_is_finished() {
         };
         r.lay_cut("account id-jules", &at(own), now() - own);
         r.lay_cut("jules", &at(old), now() - old);
-        whole(&r.act(&who.cookie, 432, hold("Wait.")).await);
+        whole(&r.act(&who.handle, 432, hold("Wait.")).await);
         let holds = r.holds("Wait.");
         assert_eq!(holds.len(), 1, "{own} {old}: {holds:?}");
         assert_eq!(holds[0].remove, [ticket::READY], "{own} {old}");

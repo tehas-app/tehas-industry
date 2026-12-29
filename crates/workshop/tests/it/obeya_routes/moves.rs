@@ -278,11 +278,7 @@ async fn to_the_top_writes_no_note_while_the_order_is_not_read() {
     let (status, said) = top(&r, &session).await;
     assert_eq!(status, 409, "{said}");
     assert_eq!(left(&r), before);
-    let press = Some(json!({"kind": "top"}));
-    let origin = format!("http://{LANDING}");
-    let headers = [("cookie", &*r.cookie), ("origin", &*origin)];
-    let path = format!("/api/{FACTORY}/ticket/432/act");
-    let (status, said) = r.send("POST", &path, &headers, press).await;
+    let (status, said) = r.act(&r.mine, 432, json!({"kind": "top"})).await;
     assert_eq!(status, 409, "{said}");
     assert!(said.to_string().contains("has not been read"), "{said}");
     assert_eq!(left(&r), before);
