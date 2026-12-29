@@ -203,7 +203,7 @@ fn pressing(caddy: &Caddy, page: &Page, p: &Press) -> Child {
     let what = json!({
         "port": caddy.http,
         "landing": LANDING,
-        "files": PLAIN.map(|(path, _)| path),
+        "files": PLAIN.map(|(path, _)| path).to_vec(),
         "origin": format!("https://{}", p.web.0),
         "cookie": page.cookies[p.web.0],
         "viewer": p.window,
