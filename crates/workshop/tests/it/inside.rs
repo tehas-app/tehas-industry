@@ -30,14 +30,15 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream, UnixStream};
 use tokio::sync::{broadcast, oneshot};
 use workshop::web::{App, ViewListAnnexes};
-use workshop_auth::{Auth, Person, Sites};
+use workshop_auth::{Auth, Person, Sites, challenge};
 use workshop_sessions::Sink;
 use workshop_sync::obeya::ObeyaAccess;
 use workshop_sync::{
     Act, Failure, FailureKind, Known as Settings, ReadError, Store, keep_activity, keep_usage,
 };
 
-use crate::doors;
+use crate::doors::{self, Doors};
+use crate::inside_public::{KEY, VERIFIER};
 use crate::inside_reads::{Rig, rig_of};
 use crate::ports_fake;
 use crate::route_snapshots::raw;
@@ -157,19 +158,8 @@ impl Workshop {
         Workshop::bare_of(uid, &[FACTORY]).await
     }
 
-    /// [`Workshop::read`] with no socket handed to it: its people's address is
-    /// all there is of it.
-    pub(crate) async fn unhanded() -> (Workshop, String) {
-        let w = Workshop::made(None, &[FACTORY]).await;
-        w.in_state(State::Read).await
-    }
-
     /// [`Workshop::bare`] with these factories.
     pub(crate) async fn bare_of(uid: u32, factories: &[&str]) -> Workshop {
-        Workshop::made(Some(uid), factories).await
-    }
-
-    async fn made(uid: Option<u32>, factories: &[&str]) -> Workshop {
         let dir = TestDir::new("inside");
         let store = Arc::new(Store::open(&dir.path().join("chat.db")).unwrap());
         let (notify, _) = broadcast::channel(64);
@@ -191,16 +181,12 @@ impl Workshop {
         let people: Arc<Mutex<BTreeMap<String, Person>>> = Arc::default();
         let named = Arc::clone(&people);
         let signed_in = workshop::handles_of(app.people());
-        // Nobody answers the annexes either where no socket was handed over.
-        let mut annexes = listen;
-        if let Some(uid) = uid {
-            annexes = doors::port(&app);
-            let handles = Arc::new(move |handle: &str| {
-                let named = named.lock().unwrap().get(handle).cloned();
-                named.or_else(|| signed_in(handle))
-            });
-            doors::program(&app, &socket, uid, listen, handles);
-        }
+        let annexes = doors::port(&app);
+        let handles = Arc::new(move |handle: &str| {
+            let named = named.lock().unwrap().get(handle).cloned();
+            named.or_else(|| signed_in(handle))
+        });
+        doors::program(&app, &socket, uid, listen, handles);
         Workshop {
             _dir: dir,
             app,
@@ -382,6 +368,23 @@ impl Workshop {
             .unwrap()
             .insert(HANDLE.to_owned(), w.person.clone().unwrap());
         (w, cookie)
+    }
+
+    /// Its two doors, as `doors.rs` asks at them.
+    pub(crate) fn doors(&self) -> Doors {
+        Doors::at(&self.app, self.socket.clone(), self.annexes)
+    }
+
+    /// The session of a frame of Obeya's for the person of `handle`, as its
+    /// plant gets one: the page's code, traded at the port with its key.
+    pub(crate) async fn framed(&self, handle: &str) -> String {
+        let doors = self.doors();
+        let code = doors.frame(handle, OBEYA, &challenge(VERIFIER)).await;
+        let traded = json!({"code": code, "verifier": VERIFIER}).to_string();
+        let take = ("POST", LANDING, "/annex/obeya/take");
+        let got = doors.at_the_port(take, &KEY, &traded).await;
+        assert_eq!(got.status, 200, "{got:?}");
+        got.json()["session"].as_str().unwrap().to_owned()
     }
 
     /// One call on the socket: the status and the body.

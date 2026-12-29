@@ -12,7 +12,7 @@ use interface_model::annexes::{Annex, Annexes};
 use serde_json::{Value, json};
 use testing::TestDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::TcpListener;
 use workshop::web::{App, ViewListAnnexes};
 use workshop_auth::{Auth, Person, Sites};
 use workshop_sync::obeya::ObeyaAccess;
@@ -26,6 +26,9 @@ const KEYS: [(&str, &str); 3] = [
     ("memo", "memo-key-made-up"),
     ("notes", "notes-key-made-up"),
 ];
+
+/// The repository of [`OFF`], which has not the factory's name in it.
+const OFF_REPO: &str = "acme/another-repo";
 
 struct Rig {
     dir: TestDir,
@@ -90,7 +93,7 @@ async fn rig_where(door: Option<std::net::SocketAddr>, both: bool) -> Rig {
     w.app.annex_keys_with(keys);
     w.app.annexes_with(doors.access);
     w.app.view_list_annexes(ViewListAnnexes::of(&s, &repo));
-    let repos = [(FACTORY, REPO), (OFF, "acme/acme-api")];
+    let repos = [(FACTORY, REPO), (OFF, OFF_REPO)];
     let repos = repos.map(|(f, r)| (f.to_owned(), r.to_owned()));
     w.app.set_known(workshop_sync::Known {
         factories: repos.iter().map(|(f, _)| f.clone()).collect(),
@@ -98,29 +101,26 @@ async fn rig_where(door: Option<std::net::SocketAddr>, both: bool) -> Rig {
         endpoints: Vec::new(),
     });
     // With no site for the second, nobody can say who reads it.
-    let public = [(FACTORY, REPO), (OFF, "acme/acme-api")];
+    let public = [(FACTORY, REPO), (OFF, OFF_REPO)];
     let public = &public[..if both { 2 } else { 1 }];
     crate::ports_fake::all_public(&w.app, public, &[&its_reader()]).await;
     Rig { dir, w }
 }
 
-/// Who the bar is drawn for.
+/// Somebody who may read what is public here.
 fn its_reader() -> Person {
     static READER: std::sync::LazyLock<Person> =
         std::sync::LazyLock::new(|| Person::new("person-1".into(), "made-up".into()));
     READER.clone()
 }
 
-fn sign_in(app: &App) -> Arc<Auth> {
-    sign_in_at(app, "http://industry.tehas")
+fn sign_in(app: &App) {
+    sign_in_at(app, "http://industry.tehas");
 }
 
-fn sign_in_at(app: &App, landing: &str) -> Arc<Auth> {
-    let auth = Arc::new(Auth::new(Sites {
-        origin: landing.to_owned(),
-    }));
-    app.sign_in_with(Arc::clone(&auth));
-    auth
+fn sign_in_at(app: &App, landing: &str) {
+    let origin = landing.to_owned();
+    app.sign_in_with(Arc::new(Auth::new(Sites { origin })));
 }
 
 impl Rig {
@@ -138,23 +138,6 @@ impl Rig {
         let told: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(serde_json::to_value(&read).unwrap(), told);
         (body, read)
-    }
-
-    /// The bar of the landing page, for somebody signed in by `auth`.
-    async fn bar(&self, auth: &Auth) -> String {
-        let id = auth.session_for(its_reader(), net::now()).unwrap();
-        let head = format!(
-            "GET / HTTP/1.1\r\nhost: industry.tehas\r\n\
-             cookie: industry_session={id}\r\nconnection: close\r\n\r\n"
-        );
-        let mut stream = TcpStream::connect(self.w.addr).await.unwrap();
-        stream.write_all(head.as_bytes()).await.unwrap();
-        let mut got = Vec::new();
-        stream.read_to_end(&mut got).await.unwrap();
-        let page = String::from_utf8_lossy(&got).into_owned();
-        assert!(page.starts_with("HTTP/1.1 200 "), "{page}");
-        let (_, bar) = page.split_once("<header class=\"shell-bar\"").unwrap();
-        bar.split_once("</header>").unwrap().0.to_owned()
     }
 
     async fn annex(&self, name: &str) -> Annex {
@@ -355,8 +338,8 @@ async fn an_annex_is_told_with_what_its_list_puts_in_the_menu() {
 }
 
 /// An entry whose address names a factory its reader may not read, plainly or
-/// encoded, is not told, and does not stand in the bar of the workshop's own
-/// pages. A title is the annex's own word.
+/// encoded, is not told, to a person as to nobody signed in. A title is the
+/// annex's own word.
 #[tokio::test]
 async fn a_menu_leads_to_no_factory_its_reader_may_not_read() {
     let view = |id: &str, path: &str| {
@@ -371,7 +354,7 @@ async fn a_menu_leads_to_no_factory_its_reader_may_not_read() {
         view("view", "/v/memo/wall?factory=acme-api"),
         view("coded", "/v/memo/wall?factory=acme%2Dapi"),
         view("twice", "/v/memo/wall?factory=acme%252Dapi"),
-        view("repo", "/memo/acme/acme-api/7"),
+        view("repo", "/memo/acme/another-repo/7"),
     ];
     let list = json!({"list": 1, "part": "memo", "version": "1.0.0", "views": views});
     for (both, want) in [
@@ -383,20 +366,21 @@ async fn a_menu_leads_to_no_factory_its_reader_may_not_read() {
     ] {
         let lists = BTreeMap::from([("memo.tehas", list.to_string())]);
         let r = rig_where(Some(door(lists).await), both).await;
-        let auth = sign_in(&r.w.app);
+        sign_in(&r.w.app);
         polled(&r).await;
-        let bar = r.bar(&auth).await;
-        let drawn = ["own", "any", "page", "view", "coded", "twice", "repo"];
-        let drawn = drawn.map(|id| (id, bar.contains(&format!("The {id} beside "))));
-        let drawn: Vec<&str> = drawn.iter().filter(|d| d.1).map(|d| d.0).collect();
-        assert_eq!(drawn, want, "{bar}");
-        let told: Value = serde_json::from_str(&r.ask().await.0).unwrap();
-        let annexes = told["annexes"].as_array().unwrap().iter();
-        let obeya = annexes.clone().find(|a| a["name"] == "obeya").unwrap();
-        assert_eq!(obeya["factories"], json!([FACTORY]), "{told}");
-        let menu = annexes.flat_map(|a| a["menu"].as_array().unwrap());
-        let ids: Vec<&str> = menu.map(|m| m["id"].as_str().unwrap()).collect();
-        assert_eq!(ids, want, "{told}");
+        let doors = r.w.doors();
+        let person = doors.handle(its_reader());
+        for who in [None, Some(person.as_str())] {
+            let got = doors.get("/v1/annexes", who).await;
+            assert_eq!(got.status, 200, "{got:?}");
+            let told = got.json();
+            let annexes = told["annexes"].as_array().unwrap().iter();
+            let obeya = annexes.clone().find(|a| a["name"] == "obeya").unwrap();
+            assert_eq!(obeya["factories"], json!([FACTORY]), "{told}");
+            let menu = annexes.flat_map(|a| a["menu"].as_array().unwrap());
+            let ids: Vec<&str> = menu.map(|m| m["id"].as_str().unwrap()).collect();
+            assert_eq!(ids, want, "{who:?}: {told}");
+        }
     }
 }
 
