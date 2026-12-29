@@ -603,6 +603,9 @@ async fn a_press_is_for_one_person_who_is_signed_in() {
             let (status, v) = r.sent(p.path, &headers, p.text()).await;
             assert_eq!(status, 401, "{}: {v}", p.n);
             assert_eq!(kind(&v) == "signed-out", says == "signed-out", "{v}");
+            // The answer does not say whether there is such a factory.
+            let none = r.sent_to("no-such", p.path, &headers, p.text()).await;
+            assert_eq!(none, (status, v), "{}", p.n);
         }
         // The web's own names of a person and a window are nobody's here.
         let web = [
