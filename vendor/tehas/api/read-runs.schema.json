@@ -1,0 +1,170 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/tehas-app/tehas-factory/api/read-runs.schema.json",
+  "title": "GET /v1/runs",
+  "description": "What GET /v1/runs of the read interface answers, version 1. The runs of the last 30 days, newest first. The fields are those of the MCP tool factory_sessions, and console/tests/read_contract.rs holds the two together. Part of the feature read-interface, still being built: the name is planned and promises nothing yet. A program that reads it accepts fields it does not know.",
+  "type": "object",
+  "required": [
+    "api",
+    "runs",
+    "days",
+    "stale"
+  ],
+  "properties": {
+    "api": {
+      "const": 1
+    },
+    "days": {
+      "description": "The days the snapshot covers.",
+      "type": "integer"
+    },
+    "leftOut": {
+      "description": "Runs skipped while filling this page because a field of theirs is not of the type or a word the schema names. A page counts only its own; later pages count theirs. Left out when none.",
+      "type": "integer"
+    },
+    "next": {
+      "description": "The id of the last run when more remain; pass it as before.",
+      "type": "string"
+    },
+    "stale": {
+      "description": "True when the snapshot is more than ten minutes old.",
+      "type": "boolean"
+    },
+    "runs": {
+      "description": "The runs, newest first.",
+      "items": {
+        "properties": {
+          "attempt": {
+            "description": "Which attempt on the issue this run was.",
+            "type": "integer"
+          },
+          "ended": {
+            "description": "When it ended. UTC, in whole seconds. Left out when no end was recorded. It never means that the run is still running: a running cycle is in /v1/status and is no run yet.",
+            "type": "string",
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"
+          },
+          "failedStep": {
+            "description": "The step that failed. Left out when none did, and when the run was refused before its first step.",
+            "type": "string"
+          },
+          "failureCause": {
+            "description": "The cause of the failure.",
+            "type": "string"
+          },
+          "failureKind": {
+            "description": "The kind of failure.",
+            "type": "string"
+          },
+          "faultClass": {
+            "description": "Whose fault the end of a work run was, from a closed set: a new word is a major change. By the table of faultClass of cycle.ended, read with the runner's result too, so it can name a fault where the event says unknown. Left out, with retry, where the end has no such word and on a run from before 2.4.",
+            "enum": [
+              "model",
+              "provider",
+              "limit",
+              "platform",
+              "unknown"
+            ]
+          },
+          "how": {
+            "description": "What started it: approved, refresh, outage-retry, millwright, host, answer, reply, refine or hand.",
+            "enum": [
+              "approved",
+              "refresh",
+              "outage-retry",
+              "millwright",
+              "host",
+              "answer",
+              "reply",
+              "refine",
+              "hand"
+            ],
+            "type": "string"
+          },
+          "id": {
+            "description": "The run id, like work-12-1792485967.",
+            "type": "string"
+          },
+          "image": {
+            "description": "The sandbox image it ran in, by its id sha256:<hex>. The id names one build.",
+            "type": "string"
+          },
+          "imageBuilt": {
+            "description": "When that image was built, UTC. Left out when unknown.",
+            "type": "string"
+          },
+          "issue": {
+            "description": "The issue number.",
+            "type": "integer"
+          },
+          "issueUrl": {
+            "description": "The issue. Left out without a valid repo.",
+            "type": "string"
+          },
+          "kind": {
+            "description": "work or plan.",
+            "enum": [
+              "work",
+              "plan"
+            ],
+            "type": "string"
+          },
+          "outcome": {
+            "description": "offered, merged, handoff, parked, failed, refused or stopped. Left out when none was recorded.",
+            "enum": [
+              "offered",
+              "merged",
+              "handoff",
+              "parked",
+              "failed",
+              "refused",
+              "stopped"
+            ],
+            "type": "string"
+          },
+          "parkReason": {
+            "description": "Why it was parked.",
+            "type": "string"
+          },
+          "prUrl": {
+            "description": "The pull request. Left out without a pull request or a valid repo.",
+            "type": "string"
+          },
+          "retry": {
+            "description": "Whether a retry may help, on a work run. Advice to a reader: it starts nothing. There when faultClass is.",
+            "type": "boolean"
+          },
+          "rukasVersion": {
+            "description": "The pi-rukas version it ran.",
+            "type": "string"
+          },
+          "seconds": {
+            "description": "Seconds from start to end.",
+            "type": "integer"
+          },
+          "started": {
+            "description": "When it started. UTC, in whole seconds.",
+            "type": "string",
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"
+          },
+          "tehasVersion": {
+            "description": "The tehas version it ran.",
+            "type": "string"
+          },
+          "workOrder": {
+            "description": "The work order of the cycle, given by the program that ordered the work. Left out when there is none; the feature work-orders is still being built and nothing fills it yet.",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+            "type": "string"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "kind",
+          "issue",
+          "started"
+        ]
+      },
+      "type": "array"
+    }
+  }
+}

@@ -24,13 +24,15 @@ use tehas_ports::{Actor, Caller, CodeHost, Got, Scope, Site};
 /// TEHAS_RELEASE_REPO names it.
 const RECORDED_REPO: &str = "tehas-app/tehas-rec-releases";
 
-/// Where the laws keep their stubs: the build's scratch of the package, beside
-/// the test binaries and off the tests' TMPDIR, which the gate holds empty.
+/// Where the laws keep their stubs: the build's scratch, beside the test
+/// binaries and off the tests' TMPDIR, which the gate holds empty. With no
+/// target directory named that is the workspace's own, which git ignores: a
+/// `target` under this package would be a new file of the checkout.
 fn scratch() -> PathBuf {
     env::var_os("CARGO_TARGET_TMPDIR")
         .map(PathBuf::from)
         .or_else(|| env::var_os("CARGO_TARGET_DIR").map(|d| PathBuf::from(d).join("tmp")))
-        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/tmp"))
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../target/tmp"))
         .join("rehearsal")
 }
 

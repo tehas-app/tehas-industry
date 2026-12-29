@@ -289,7 +289,7 @@ async fn to_the_top_writes_no_note_while_the_order_is_not_read() {
 /// and nothing is done.
 #[tokio::test]
 async fn every_press_from_obeya_is_for_who_may_read_the_repository() {
-    let list = include_str!("../../../../../api/surface-2.3.txt");
+    let list = include_str!("../../../../../api/surface-2.4.txt");
     let route = "route POST /annex/obeya/f/<factory>/";
     let presses: Vec<&str> = list.lines().filter_map(|l| l.strip_prefix(route)).collect();
     for moves in ["queue", "releases/move", "releases/apply"] {

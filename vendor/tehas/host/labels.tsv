@@ -5,10 +5,7 @@ tehas:shipped	8250df	Tehas: closed by a merged pull request (given by the bot)	S
 needs-human-attention	b60205	Cycle parked; the handoff comment says what to do	State::NeedsPerson
 tehas:question	5319e7	Tehas: a question on this issue waits for an answer	State::Question
 tehas:plan	0e8a16	Tehas: start a planning session on this issue (apply by hand)	Act::Plan
-tehas:refine	0e8a16	Tehas: plan this request into one issue sized for one cycle (apply by hand)	Act::Refine
 tehas:planning	1d76db	Tehas: a planning turn is running for this issue	State::Planning
-tehas:replaced	c5def5	Tehas: replaced by the issue a refine filed	State::Replaced
-tehas:refined	c5def5	Tehas: refined; later parts are planned by hand	State::Refined
 tehas:millwright-escalated	c5def5	Tehas: the millwright left this issue to a person	State::Escalated
 tehas:lean	d4c5f9	Tehas: run this issue on the lean driver (apply by hand; tehas:ready still starts it)	Choice::Lean
 tehas:classic	d4c5f9	Tehas: run this issue on the classic driver where TEHAS_DRIVER=lean (apply by hand)	Choice::Classic

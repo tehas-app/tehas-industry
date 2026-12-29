@@ -1,0 +1,6 @@
+{
+  "type": "urn:tehas:factory:past-end",
+  "title": "The offset is past the end of the log.",
+  "status": 400,
+  "size": 1048576
+}

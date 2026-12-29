@@ -13,7 +13,9 @@
 
 use super::finish::INSTALL_LIMIT;
 use super::lock::Held;
-use super::{code, gate, output, parse, prepare, release, root, say, tell, temp_dir, timed, wait};
+use super::{
+    back, code, gate, output, parse, prepare, release, root, say, tell, temp_dir, timed, wait,
+};
 use super::{host_or_refuse, Mode, Plan, Prepared, Undo, API, NO_LOCK};
 use crate::settings;
 use std::env;
@@ -134,6 +136,21 @@ pub(super) fn main(given: &[String], site: release::Releases) -> u8 {
         put_back(undo, 1, true);
         return 1;
     };
+    let ended = if read.tree.is_empty() || read.mode == Mode::Check {
+        false
+    } else {
+        let account = env::var_os("HOME").unwrap_or_default();
+        let way = host_or_refuse().map_err(|_| ()).and_then(|host| {
+            back::make_way(Path::new(&read.tree), Path::new(&account), &host.home)
+        });
+        match way {
+            Ok(ended) => ended,
+            Err(()) => {
+                put_back(undo, 1, true);
+                return 1;
+            }
+        }
+    };
     // The one carry of a pause left on the old control issue is not run
     // here: it is install.sh's, by the newly installed console, before any
     // unit starts (src/update/carry.rs). This console may be the old one,
@@ -142,11 +159,17 @@ pub(super) fn main(given: &[String], site: release::Releases) -> u8 {
         Ok(rc) => rc,
         Err(e) => {
             tell(&format!("tehas update: could not run install.sh: {e}"));
+            if ended {
+                back::say_it_stays_off();
+            }
             put_back(undo, 1, true);
             return 1;
         }
     };
     let refused = refused(rc, &fs::read_to_string(&err).unwrap_or_default());
+    if ended && refused {
+        back::say_it_stays_off();
+    }
     let prev = format!("{console}.prev");
     let Some(finisher) = [console.as_str(), &prev].into_iter().find(|c| speaks(c)) else {
         copy(&out, &mut io::stdout());

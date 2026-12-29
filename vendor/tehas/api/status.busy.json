@@ -58,6 +58,7 @@
       "attempt": 1
     }
   ],
+  "runningKnown": true,
   "last": {
     "issue": 11,
     "title": "The history keeps the cycle id",

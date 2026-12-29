@@ -12150,11 +12150,15 @@ const UPDATE_PINS: &[(&str, &str)] = &[
     ),
     (
         "assets.rs",
-        "310427f955ecef2dd41d21655e1bc3ca2f7bf7aeb7894291827d3650d3963f9a",
+        "f57736cc0df70f16708c43163febe30afaca1b4d38595b91894a4cbebd3b51e9",
+    ),
+    (
+        "back.rs",
+        "e13605634bf217f0a969c7a5a59c3486bd387796d381248ae5a0c3eb1b15948f",
     ),
     (
         "carry.rs",
-        "29c07d3ab6412bfc8141d0f4124e92bd1e8a8d55121913e592a24cf79e8a4f57",
+        "8309a6472fa394e09f27c7fabb9f42fa5ef6c59426db18b6042cb48e908c9020",
     ),
     (
         "checkout.rs",
@@ -12170,7 +12174,7 @@ const UPDATE_PINS: &[(&str, &str)] = &[
     ),
     (
         "findings.rs",
-        "0111a5124f95332a39434b2d077af37d63397099ba34f27ea5fd590692dbae50",
+        "36583305ffae1077eb7637bc232e9babf1f7961f9450d13c35a7fca74b8efbe3",
     ),
     (
         "finish.rs",
@@ -12198,11 +12202,11 @@ const UPDATE_PINS: &[(&str, &str)] = &[
     ),
     (
         "mod.rs",
-        "ff71eba9c196ef33570f02a711c80afef960659257b7d4220579dad4e22cca9a",
+        "e6eda8afbdecfbd530f89e1e8c1f7275763db2c6138c74cc76ce848afb9ac303",
     ),
     (
         "pages.rs",
-        "1fea5e389de3269c5121b7a44d4c368c242300bc5a7e0a0fcab98794a9177901",
+        "c99c1f3a868510ac3a6464e1e74d533632e54b4cb142afc58b100713f2f5d67d",
     ),
     (
         "pi.rs",
@@ -12218,11 +12222,11 @@ const UPDATE_PINS: &[(&str, &str)] = &[
     ),
     (
         "rehearsal.rs",
-        "ce92f4ec3bc3f4c94b08866699709a8fe0f291f2558323cf22ae7e6a3a592846",
+        "e72d0b1450cff9cc23d88788899d2a2a380e435cf1afc378e7511f53680e6068",
     ),
     (
         "release.rs",
-        "bb3a5f7b15b779c99869dc3490af45ab0e9af9721af6af278b113c3fdda45219",
+        "1a03adee0b3749d345126dbd9954a592eb9cc1b8c57ca76ce5c52f7e6d7a8dbb",
     ),
     (
         "report.rs",
@@ -12230,15 +12234,15 @@ const UPDATE_PINS: &[(&str, &str)] = &[
     ),
     (
         "retired.list",
-        "ac2135dd8ce1807b3727dbe6616bd51be14ada8eb6acb7b4e1a7e29d95b2ab4b",
+        "40194d2ffba6bf5465afa62da86ca2428c880bab6f422e254d39cb6e0d8356ea",
     ),
     (
         "root.rs",
-        "3773ff87fc5a3883091fcb87cb6c660e8993895c9c8fbb1672bc6a19591ea317",
+        "5e71f41a5f00c5f1d15df689f34e59a151bd68d9b5e6fae93bf11efd4b1a5a8c",
     ),
     (
         "run.rs",
-        "3ae1cd34689de6a5c8b20107f0b06df8e66ec8c6ef31c4089f5581e59440910c",
+        "33f3430e06d3ebbb0a7e4913ab08db2518fb024e5dc342f3e14da3295df55b51",
     ),
     (
         "sandbox.rs",
@@ -12246,11 +12250,11 @@ const UPDATE_PINS: &[(&str, &str)] = &[
     ),
     (
         "sources.rs",
-        "ee637a0e1da4969de03425ec5f0217c951eab07850449a3bb5ff028d25b88cee",
+        "8e3e80f49f6422dd75693688afc0ed98c57566f0997b342aa204c1aeaee72a83",
     ),
     (
         "steps.rs",
-        "2b5e0631ddc7fcf6260717ab7166414d5769107dc8143180627ab59197cccdf2",
+        "59d02d9123994ff1ed8ed169266e36c0cb95af774ad657e78a03ea3639aa6dfe",
     ),
     (
         "tree.rs",

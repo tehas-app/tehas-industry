@@ -94,6 +94,10 @@
         "reason": {"type": "string", "maxLength": 200}
       }
     },
+    "runningKnown": {
+      "description": "Whether running holds every cycle that ran at time. true: it does, so an empty running means that none ran. false: which cycles run could not all be read, so running holds at least those, a cycle may run that is not in it, and state is never pass. Left out when that cannot be told, as from a release before 2.4, when stale is true and when time is more than a minute ahead of the clock: an empty running is then no proof that none runs.",
+      "type": "boolean"
+    },
     "running": {
       "description": "The running cycles of the factory.",
       "type": "array",
@@ -110,7 +114,7 @@
           "by": {"description": "Who asked for it; left out for a cycle run by hand. With the feature cycle-ids.", "type": "string", "minLength": 1, "maxLength": 40},
           "status": {"description": "The word the cycle's view reports for it, when it reports one. The word of a cycle still at work says it is not an end.", "type": "string", "minLength": 1},
           "statusText": {"description": "That word in a line. Left out when the view gives none.", "type": "string"},
-          "updatedAt": {"description": "When the cycle last reported.", "type": "string", "format": "date-time"},
+          "updatedAt": {"description": "When the cycle last reported. Left out until it first did.", "type": "string", "format": "date-time"},
           "console": {"description": "The file of the cycle's console among the host's live files, by name; tehas console reads it.", "type": "string", "minLength": 1},
           "attempt": {"description": "The start's attempt, the second number of the cycle id. Left out when the view does not give it.", "type": "integer", "minimum": 1},
           "workOrder": {"description": "The work order the cycle serves, given by the program that ordered the work, as api/work-order.schema.json says; left out when there is none. Feature work-orders, still being built: nothing fills it yet.", "type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"},

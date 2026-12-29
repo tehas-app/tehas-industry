@@ -1,0 +1,48 @@
+{
+  "api": 1,
+  "events": [
+    {
+      "issue": 157,
+      "kind": "start",
+      "log": "dispatch",
+      "text": "start planning #157 (labelled by alice)",
+      "time": "2026-10-20T10:57:00Z"
+    },
+    {
+      "issue": 158,
+      "kind": "drop",
+      "log": "dispatch",
+      "text": "drop the refresh of #158: pull request #9 moved since the request",
+      "time": "2026-10-20T10:58:00Z"
+    },
+    {
+      "issue": 159,
+      "kind": "start",
+      "log": "dispatch",
+      "text": "start #159 (retry ticked by alice)",
+      "time": "2026-10-20T10:59:00Z"
+    },
+    {
+      "issue": 159,
+      "kind": "tidy",
+      "log": "dispatch",
+      "text": "tidy #159: removed tehas:question",
+      "time": "2026-10-20T10:59:00Z"
+    },
+    {
+      "issue": 159,
+      "kind": "done",
+      "log": "dispatch",
+      "text": "stop #159: its issue is closed",
+      "time": "2026-10-20T10:59:00Z"
+    },
+    {
+      "kind": "wait",
+      "log": "dispatch",
+      "text": "released: cycles may start again",
+      "time": "2026-10-20T11:00:00Z"
+    }
+  ],
+  "more": false,
+  "next": "1.4711.13206.0.5f0c7a1e9b3d2468.4712.901.0.a1b2c3d4e5f60718"
+}

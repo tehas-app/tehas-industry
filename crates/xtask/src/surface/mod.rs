@@ -1,5 +1,5 @@
 //! `cargo xtask surface` writes the surface list of the line this tree is
-//! on: `api/surface-2.3.txt` here, every public name of industry 2.3, one
+//! on: `api/surface-2.4.txt` here, every public name of industry 2.4, one
 //! per line with its kind first, sorted. The line is the `major.minor` of
 //! the version in `crates/industry/Cargo.toml`, and [`file`] names each
 //! line's list; a tree on a line the tool has no list for stops. Once a
@@ -54,6 +54,9 @@ pub const FILE_2_2: &str = "api/surface-2.2.txt";
 
 /// The surface list of the 2.3 line.
 pub const FILE_2_3: &str = "api/surface-2.3.txt";
+
+/// The surface list of the 2.4 line.
+pub const FILE_2_4: &str = "api/surface-2.4.txt";
 
 /// The names that stand without effect until 3.0, from the repository's
 /// root: one name a line, a tab, then what it did, since when it does
@@ -133,6 +136,7 @@ pub fn file(minor: &str) -> Option<&'static str> {
         "2.1" => Some(FILE_2_1),
         "2.2" => Some(FILE_2_2),
         "2.3" => Some(FILE_2_3),
+        "2.4" => Some(FILE_2_4),
         _ => None,
     }
 }
@@ -941,7 +945,7 @@ mod tests {
     }
 
     /// A name taken out of the Interface's list is gone from the surface, and
-    /// so is all of the list but the headers that the annex module has too.
+    /// so is all of the list but the headers that industry's own code has too.
     #[test]
     fn a_name_the_interface_does_not_list_is_missed() {
         use ::settings::view::annex::{FRAMED_HEADER, RELAY_HEADER};
@@ -962,7 +966,13 @@ mod tests {
         let rest = theirs.iter().map(String::as_str);
         let rest: Vec<&str> = rest.filter(|n| *n != health).collect();
         assert_eq!(gone(&rest), [health.to_owned()].into());
-        let ours = [FRAMED_HEADER, RELAY_HEADER].map(|h| format!("header {h}"));
+        // The workshop's old web server has some of them too, until it leaves
+        // industry (tehas-app/tehas-interface#186).
+        let old = Code::load(&root, &[WEB]).unwrap();
+        let old = literals(old.file(WEB).unwrap());
+        let ours = [FRAMED_HEADER, RELAY_HEADER].map(str::to_owned);
+        let ours = ours.into_iter().chain(old).map(|h| format!("header {h}"));
+        let ours: BTreeSet<String> = ours.collect();
         let want = rest.iter().map(|n| (*n).to_owned());
         assert_eq!(
             gone(&[health]),

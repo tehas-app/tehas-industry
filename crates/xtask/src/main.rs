@@ -33,7 +33,7 @@
 //! shapes would blind the mask before it writes anything. Every check
 //! refuses that file when the list gives another. Commit the two together.
 //! `cargo xtask surface` writes the surface list of the line this tree is
-//! on, `api/surface-2.3.txt` here, the public names of industry 2.3, from
+//! on, `api/surface-2.4.txt` here, the public names of industry 2.4, from
 //! the code; `cargo xtask surface check` fails when the file is not what
 //! it would write.
 //! `cargo xtask api-versions` writes the record of each served API's

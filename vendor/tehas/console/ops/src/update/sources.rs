@@ -11,7 +11,9 @@
 //! directory: `target/`, `tests/` and `src/tests.rs`, which no release build
 //! reads, and for the root package the directories of the members. A
 //! dev-dependency is not followed. So the members of the workspace and their
-//! manifests are the one list: a new crate needs no new rule here.
+//! manifests are the one list: a new crate needs no new rule here. A program that
+//! is not its package's only one is asked for by its own name, that of its
+//! `[[bin]]`, and has the source of the package.
 //!
 //! The checksum is the one `find | sort | xargs sha256sum | sha256sum` gives
 //! for the same files: each file's `sha256sum` line, `./` and the path from the
@@ -26,9 +28,11 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 
 /// A package of the workspace: its directory from the root ("" for the root),
-/// and the directories of the packages it takes by path.
+/// the programs its manifest names, and the directories of the packages it
+/// takes by path.
 pub(super) struct Package {
     dir: String,
+    bins: Vec<String>,
     deps: Vec<String>,
 }
 
@@ -100,7 +104,8 @@ pub(super) fn workspace(root: &Path) -> Result<Workspace, String> {
                 )
             })?);
         }
-        ws.insert(name, Package { dir, deps });
+        let bins = names_in(&text, "bin");
+        ws.insert(name, Package { dir, bins, deps });
     }
     Ok(ws)
 }
@@ -181,20 +186,26 @@ fn header(line: &str) -> Option<String> {
 }
 
 fn package_name(manifest: &str) -> Option<String> {
+    names_in(manifest, "package").into_iter().next()
+}
+
+/// The `name = "..."` of every table `wanted`.
+fn names_in(manifest: &str, wanted: &str) -> Vec<String> {
     let mut section = String::new();
+    let mut names = Vec::new();
     for line in manifest.lines() {
         let line = uncomment(line);
         if let Some(name) = header(line) {
             section = name;
-        } else if section == "package" {
+        } else if section == wanted {
             if let Some((key, value)) = line.split_once('=') {
                 if key.trim() == "name" {
-                    return quoted(value).into_iter().next();
+                    names.extend(quoted(value).into_iter().next());
                 }
             }
         }
     }
-    None
+    names
 }
 
 /// A table whose entries a release build follows: dependencies and build
@@ -244,6 +255,7 @@ fn closure(ws: &Workspace, name: &str) -> Result<BTreeSet<String>, String> {
     let by_dir: BTreeMap<&str, &Package> = ws.values().map(|p| (p.dir.as_str(), p)).collect();
     let first = ws
         .get(name)
+        .or_else(|| ws.values().find(|p| p.bins.iter().any(|b| b == name)))
         .ok_or_else(|| format!("no package {name} in the workspace"))?;
     let mut seen = BTreeSet::new();
     let mut todo = vec![first.dir.clone()];
@@ -620,6 +632,11 @@ app = { path = "app" }
         ] {
             assert!(ws.contains_key(prog), "{prog}");
         }
+        // The second program of a package has its source: a change of it that
+        // is not seen leaves the old one in place.
+        let sum = |name| source_sum(root, &ws, name);
+        assert_eq!(sum("tehas-read").unwrap(), sum("tehas-mcp").unwrap());
+        assert!(sum("tehas-none").is_err());
         // The attachment checker takes the shared library, as its manifest says.
         assert!(ws["attach"].deps.contains(&"core".to_string()));
         assert_eq!(

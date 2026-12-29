@@ -81,6 +81,20 @@
         "stopped"
       ]
     },
+    "faultClass": {
+      "description": "Whose fault the end was, from a closed set: a new word is a major change. Left out, with retry, where the end has no such word.",
+      "enum": [
+        "model",
+        "provider",
+        "limit",
+        "platform",
+        "unknown"
+      ]
+    },
+    "retry": {
+      "description": "Whether a retry may help. Advice to a reader: it starts nothing. There when faultClass is.",
+      "type": "boolean"
+    },
     "outcome": {
       "description": "History's outcome, the store's status word.",
       "type": "string",

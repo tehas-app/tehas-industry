@@ -1,88 +1,59 @@
-//! The candidate samples stand only until the vendored files of a tehas
-//! release have the interface's own.
+//! Our own samples of the interface stand beside the factory's only while it
+//! is being built there. The factory's own, and its schemas, are the vendored
+//! ones, and no copy of them is kept.
 
+use std::collections::BTreeSet;
 use std::path::Path;
 
-use crate::samples::{candidates, root};
-use crate::schemas::schemas;
+use crate::samples::root;
 
-/// The files under `api`, tehas's vendored folder, that show it has samples
-/// or a document of the read interface: one named for it, one that holds a
-/// refusal's `type`, or a list of feature words with the interface's.
-fn own_samples(api: &Path) -> Vec<String> {
-    let mut found = Vec::new();
-    let mut folders = vec![api.to_owned()];
-    while let Some(folder) = folders.pop() {
-        for entry in std::fs::read_dir(&folder).unwrap() {
-            let entry = entry.unwrap();
-            let path = entry.path();
-            if entry.file_type().unwrap().is_dir() {
-                folders.push(path);
-                continue;
-            }
-            let name = entry.file_name().into_string().unwrap();
-            let text = String::from_utf8_lossy(&std::fs::read(&path).unwrap()).into_owned();
-            let word = name == "features.txt"
-                && text.split_whitespace().any(|w| w == factory_read::FEATURE);
-            if word
-                || name.starts_with("read-")
-                || name.starts_with("read.")
-                || name.starts_with("openapi.")
-                || text.contains("urn:tehas:factory:")
-            {
-                found.push(name);
-            }
-        }
-    }
-    found.sort();
-    found
+fn names(folder: &Path) -> BTreeSet<String> {
+    let Ok(files) = std::fs::read_dir(folder) else {
+        return BTreeSet::new();
+    };
+    let names = files.map(|f| f.unwrap().file_name().into_string().unwrap());
+    names.collect()
 }
 
+/// Whether the list of feature words `features` offers the interface.
+fn is_offered(features: &str) -> bool {
+    features
+        .split_whitespace()
+        .any(|word| word == factory_read::FEATURE)
+}
+
+/// Ours hold what the factory's do not: the answer of its MCP server to the same
+/// question, and answers that our tests change. Once a release offers the
+/// interface the factory's own are enough, and ours go.
 #[test]
-fn no_candidate_remains_beside_the_factorys_own_samples() {
+fn no_sample_of_ours_outlives_the_building() {
     let api = root().join("vendor/tehas/api");
-    assert!(
-        api.join("features.txt").is_file(),
-        "the list of words moved"
+    let (own, ours) = (
+        names(&api),
+        names(&root().join("crates/testing/fixtures/read")),
     );
-    let own = own_samples(&api);
-    let left: Vec<String> = candidates()
-        .into_keys()
-        .chain(schemas().into_keys())
-        .collect();
+    for begin in ["read-status.", "read-problem.", "read-cert-show."] {
+        assert!(
+            own.iter().any(|n| n.starts_with(begin)),
+            "no {begin}* there"
+        );
+    }
+    let twice: Vec<&String> = own.intersection(&ours).collect();
+    assert!(twice.is_empty(), "the factory has its own: {twice:?}");
     assert!(
-        own.is_empty() || left.is_empty(),
-        "vendor/tehas has the read interface's own files ({}): read those and delete the \
-         candidates in crates/testing/fixtures/read and read-schemas ({})",
-        own.join(", "),
-        left.join(", ")
+        !root().join("crates/testing/fixtures/read-schemas").exists(),
+        "a copy of the factory's schemas"
     );
+    let features = std::fs::read_to_string(api.join("features.txt")).unwrap();
     assert!(
-        !own.is_empty() || !left.is_empty(),
-        "no sample of the read interface is read"
+        !is_offered(&features) || ours.is_empty(),
+        "the vendored tehas offers the interface: read its own samples and delete ours in \
+         crates/testing/fixtures/read: {ours:?}"
     );
 }
 
-/// Each sign alone is enough, as the names of the factory's files are its
-/// own to choose.
 #[test]
-fn each_sign_of_the_factorys_own_samples_is_seen() {
-    for (name, text, seen) in [
-        ("features.txt", "limit\nread-interface\n", true),
-        ("features.txt", "limit\nread-interfaces\n", false),
-        ("read-status.schema.json", "{}", true),
-        ("openapi.yaml", "openapi: 3.1.0\n", true),
-        (
-            "web/problem.json",
-            r#"{"type": "urn:tehas:factory:busy"}"#,
-            true,
-        ),
-        ("refresh.asked.json", r#"{"api": 1}"#, false),
-    ] {
-        let dir = testing::TestDir::new("read-own-samples");
-        let file = dir.join(name);
-        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-        std::fs::write(&file, text).unwrap();
-        assert_eq!(!own_samples(&dir).is_empty(), seen, "{name}: {text}");
-    }
+fn the_interfaces_whole_word_alone_offers_it() {
+    assert!(is_offered("limit\nread-interface\n"));
+    assert!(!is_offered("limit\nread-interfaces\nread\n"));
 }

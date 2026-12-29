@@ -48,7 +48,7 @@ order set --for --issues --json --only --reason --until
 pause --reason
 phase
 phase lift
-plan --answer --brief --comment --keep --kind --out --session internal=--answer,--brief,--comment,--keep,--kind,--out,--session
+plan --answer --brief --comment --keep --out --session internal=--answer,--brief,--comment,--keep,--out,--session
 plugin --json
 plugin check --json
 plugin disable --yes
@@ -61,6 +61,16 @@ plugin test --filter --json
 plugin update --tokens --yes
 preview --json
 question --after --json
+read building=read-interface
+read confirm building=read-interface
+read-cert building=read-interface
+read-cert make --days --json --replace building=read-interface
+read-cert show --json building=read-interface
+read-cert switch --json --to building=read-interface
+read-key building=read-interface
+read-key list --json building=read-interface
+read-key make --days --json --name --rights building=read-interface
+read-key remove --all --json building=read-interface
 refresh --json --pr
 remote building=remote-runner
 remote check-in --cycle --json building=remote-runner
@@ -82,7 +92,6 @@ state unpack --rehearse
 status --json
 stop --keep-workspace
 thaw --json
-top --every --json --once internal=--json
 update --accept-id --check --pending --to
 version
 wake --json

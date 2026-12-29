@@ -96,9 +96,18 @@ const DRAWING: [&str; 4] = [
 
 /// Files the pages may come to serve beside the frozen ones, on the chat's
 /// and the landing site, by their name before the hash. The Interface's own
-/// scripts for its feature flags: they come with its crate, and no page
-/// that industry serves loads them.
-const ADDED: [&str; 2] = ["/features.pure", "/flags.pure"];
+/// scripts for its feature flags and for the HTML that a plugin's run wrote:
+/// they come with its crate, and no page that industry serves loads them.
+const ADDED: [&str; 8] = [
+    "/features.pure",
+    "/flags.pure",
+    "/plugin-html-list.pure",
+    "/plugin-html.pure",
+    "/plugin-html.render",
+    "/plugin-html.wire",
+    "/purify",
+    "/vendor/dompurify/purify",
+];
 
 // --- the fixture ---------------------------------------------------------------
 

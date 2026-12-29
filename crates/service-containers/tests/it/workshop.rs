@@ -1066,7 +1066,7 @@ fn steps_in_order() {
         "put workshop:/var/lib/industry-workshop/pull-adapter/token millwright:millwright 0600",
         "clone --quiet --config remote.origin.pushurl=read-only",
         checkout.as_str(),
-        "./install.sh",
+        RUKAS_BUILDS,
         "ssh-keygen",
         "/etc/sudoers.d/.industry-gate.new",
         "visudo -cf",
@@ -3509,6 +3509,62 @@ fn a_bad_versions_env_is_refused() {
     }
 }
 
+/// What marks the step that installs pi-rukas.
+const RUKAS_BUILDS: &str = "bash build.sh standard";
+
+/// What the install of pi-rukas asks of its tree: each file or folder that the script
+/// names, and the script of the extension that it runs.
+const RUKAS_USES: [(&str, &str); 5] = [
+    ("bash build.sh standard", "build.sh"),
+    (
+        "(cd extension && bun install --frozen-lockfile",
+        "extension/bun.lock",
+    ),
+    ("bun run build:aot", "extension/package.json"),
+    ("[ -f extension/aot/.built ]", "extension/src/"),
+    ("\"$dir\"/skill/*/", "skill/"),
+];
+
+/// No stand-in plays this: the tree is the one of the commit that the vendored
+/// versions.env pins. pi-rukas 3.0 dropped the installer that was run here, and every
+/// test was green.
+#[test]
+fn the_pinned_pi_rukas_has_what_its_install_uses() {
+    let tree = include_str!("../fixtures/pi-rukas/tree.txt");
+    let toolchain::Follow::Commit(pinned) = vendored().rukas_follow else {
+        return assert!(!vendored_release(), "a release pins a commit");
+    };
+    assert!(
+        tree.lines().any(|l| l == format!("commit {pinned}")),
+        "the vendored tehas pins pi-rukas {pinned}: write tests/fixtures/pi-rukas anew from \
+         that commit, as its first line says, and try workshop/pi-rukas.sh on it for real"
+    );
+    let has = |path: &str| {
+        tree.lines()
+            .any(|l| l == path || path.ends_with('/') && l.starts_with(path))
+    };
+    for (says, path) in RUKAS_USES {
+        assert!(
+            workshop::RUKAS_INSTALL.contains(says),
+            "the install does not say {says}"
+        );
+        assert!(has(path), "pi-rukas {pinned} has no {path}");
+    }
+    // Its other words name no file of the tree that this table lacks.
+    for gone in ["install.sh", "package.json", "bin/"] {
+        assert!(!workshop::RUKAS_INSTALL.contains(gone), "{gone}");
+    }
+    for role in ["developer", "explore", "code-review-specialist"] {
+        assert!(has(&format!("manifests/{role}.manifest")), "{role}");
+        assert!(workshop::RUKAS_INSTALL.contains(role), "{role}");
+    }
+    let package = include_str!("../fixtures/pi-rukas/extension-package.json");
+    let asks: serde_json::Value = serde_json::from_str(package).unwrap();
+    let built = asks["scripts"]["build:aot"].as_str().unwrap();
+    assert!(built.contains("--outdir=aot") && built.ends_with("touch aot/.built"));
+    workshop::bun_engine_met(package, &vendored().bun, &pinned).unwrap();
+}
+
 /// A line, as a tehas checkout or a vendored 1.0.x release carries it: the
 /// newest tag of the line is checked out, then installed.
 #[test]
@@ -3525,7 +3581,7 @@ fn a_line_takes_its_newest_tag_then_installs() {
     let ran = f.ran();
     let fetch = position(&ran, "fetch --quiet --tags --force origin");
     let checkout = position(&ran, &format!("checkout -q --detach {RUKAS_COMMIT}"));
-    let install = position(&ran, "./install.sh");
+    let install = position(&ran, RUKAS_BUILDS);
     assert!(fetch < checkout && checkout < install, "{ran:#?}");
 }
 
@@ -3541,7 +3597,7 @@ fn no_answer_from_pi_rukas_stops_before_its_install() {
     let ran = f.ran();
     assert!(
         !ran.iter()
-            .any(|l| l.contains("checkout") || l.contains("./install.sh")),
+            .any(|l| l.contains("checkout") || l.contains(RUKAS_BUILDS)),
         "{ran:#?}"
     );
 }
@@ -3592,8 +3648,8 @@ fn a_pinned_commit_upstream_lacks_stops_before_its_install() {
     let ran = f.ran();
     position(&ran, &format!("checkout -q --detach {commit}"));
     assert!(
-        !ran.iter().any(|l| l.contains("./install.sh")),
-        "pi-rukas's installer ran: {ran:#?}"
+        !ran.iter().any(|l| l.contains(RUKAS_BUILDS)),
+        "pi-rukas was installed: {ran:#?}"
     );
 }
 
@@ -3615,8 +3671,8 @@ fn a_bun_too_old_for_a_line_stops_before_its_install() {
         "{e}"
     );
     assert!(
-        !f.ran().iter().any(|l| l.contains("./install.sh")),
-        "pi-rukas's installer ran"
+        !f.ran().iter().any(|l| l.contains(RUKAS_BUILDS)),
+        "pi-rukas was installed"
     );
 }
 
@@ -3640,8 +3696,8 @@ fn a_bun_too_old_for_pi_rukas_stops_before_its_install() {
     assert!(e.contains(&format!("{how} ({commit})")), "{e}");
     let ran = f.ran();
     assert!(
-        !ran.iter().any(|l| l.contains("./install.sh")),
-        "pi-rukas's installer ran: {ran:#?}"
+        !ran.iter().any(|l| l.contains(RUKAS_BUILDS)),
+        "pi-rukas was installed: {ran:#?}"
     );
     assert!(!ran.iter().any(|l| l.contains("visudo")), "{ran:#?}");
 }

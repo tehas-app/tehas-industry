@@ -1,0 +1,5 @@
+{
+  "type": "urn:tehas:factory:method",
+  "title": "This interface only answers GET.",
+  "status": 405
+}

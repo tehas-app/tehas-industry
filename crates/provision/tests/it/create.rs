@@ -11854,6 +11854,7 @@ const BOOTSTRAP_DO_ROOT: &str = r##"do_root() {
   plugin_apply "$user"
   if [ "$only" = --root-only ]; then
     echo "bootstrap: root part done. Next, as $user: ./bootstrap.sh user"
+    docker_group_services "$user"
     plugin_last_word
     return 0
   fi
@@ -11865,8 +11866,23 @@ const BOOTSTRAP_DO_ROOT: &str = r##"do_root() {
     die "the user part failed; run it again as $user: $root/bootstrap.sh user${rc:+. Beside that, $rc}"
   }
   echo "bootstrap: done. A shell $user already had open gets the docker group at its next login."
+  docker_group_services "$user"
   # The host is set up whole, and what it does not give is the last word.
   plugin_last_word
+}"##;
+
+/// `docker_group_services` as read at the tag: it looks at the groups of a running user
+/// manager and prints what a person may do. It changes nothing on the host.
+const BOOTSTRAP_DOCKER_GROUP_SERVICES: &str = r##"docker_group_services() { # <user>
+  local uid pid gid manager groups
+  uid=$(passwd_of "$1" | cut -d: -f3)
+  gid=$(group_of docker | cut -d: -f3)
+  manager=user@$uid.service
+  pid=$(unit_show "$manager" -p MainPID) || return 0
+  pid=${pid#MainPID=}
+  [ -n "$gid" ] && groups=$(grep ^Groups: "/proc/${pid:-0}/status" 2>/dev/null) || return 0
+  ! grep -qE "[[:space:]]$gid([[:space:]]|\$)" <<<"$groups" || return 0
+  echo "bootstrap: the services of $1 may not use Docker yet: $manager ran before $1 was in the group docker. Run sudo systemctl restart $manager before the factory is started. It ends every service of $1, a running cycle too: where a factory runs, first tehas drain --wait 3600 as $1, go on only when it ends with \"drained: no cycle is running\" and tehas status shows no planning turn, and tehas limit clear after it. It worked when this names docker: sudo systemd-run --quiet --pipe --wait --user --machine=$1@ id -nG"
 }"##;
 
 /// `docker_systemd_driver` as read at the tag.
@@ -12296,7 +12312,7 @@ EOF
 /// Every vendored file the vendored bootstrap.sh sources or runs, by path
 /// beside the tag and SHA-256 read from the bytes vendored at the kit's
 /// tag, the one `pinned_tag()` reads from the PIN. The law below pins
-/// eight functions of the root part,
+/// nine functions of the root part,
 /// but the script runs more than those spans: a top level definition can
 /// shadow `id`, the `case` dispatch can run steps beside `do_root`, and
 /// helpers the pinned guards call, like `group_of`, `passwd_of`,
@@ -12312,11 +12328,11 @@ EOF
 const BOOTSTRAP_PINS: &[(&str, &str)] = &[
     (
         "bootstrap.sh",
-        "fa814eb54281efd6f736a7ac8aae334fe3b36a7365c36ae75e10fa26637084f4",
+        "ff2dfdbd3e91f993629ae929324b324cffcfc0dbf3f89d5ccf88499c0a93bfb3",
     ),
     (
         "host/versions.env",
-        "7e36c2490ff0e4bf529e90a28268c0f6955a4f45a4bfb91b584a953c0e950f9c",
+        "ef5d22520a10b08ddd388b00c81ab17f873ce62694e62812146144ef789b9ba8",
     ),
 ];
 
@@ -12345,7 +12361,7 @@ const BOOTSTRAP_OUTSIDE: &[(&str, &str)] = &[
         "lib/config.sh",
         "sourced by instance_rukas, from the release tree",
     ),
-    ("install.sh", "pi-rukas's installer, run from its clone"),
+    ("build.sh", "pi-rukas's own build, run from its clone"),
 ];
 
 /// The installer the create runs prepares the host with the release's
@@ -12408,6 +12424,7 @@ fn the_vendored_bootstrap_root_part_run_again_at_its_tag_converges() {
     // later definition while the pin read the first.
     for (name, read) in [
         ("do_root", BOOTSTRAP_DO_ROOT),
+        ("docker_group_services", BOOTSTRAP_DOCKER_GROUP_SERVICES),
         ("docker_systemd_driver", BOOTSTRAP_DOCKER_SYSTEMD_DRIVER),
         ("slice_install", BOOTSTRAP_SLICE_INSTALL),
         ("plugin_apply", BOOTSTRAP_PLUGIN_APPLY),

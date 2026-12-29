@@ -1,0 +1,5 @@
+{
+  "type": "urn:tehas:factory:head-too-large",
+  "title": "The request's headers are too large.",
+  "status": 431
+}

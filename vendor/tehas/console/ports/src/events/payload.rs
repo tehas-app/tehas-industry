@@ -3,7 +3,9 @@
 use serde::{Deserialize, Serialize};
 
 use super::words::key_of;
-use super::{rfc3339, CycleId, End, Event, How, Key, LimitState, Name, Payload, QuestionChoice};
+use super::{
+    rfc3339, CycleId, End, Event, FaultClass, How, Key, LimitState, Name, Payload, QuestionChoice,
+};
 use super::{QuestionNo, RunnerWord, Stop};
 use crate::WorkOrderId;
 use crate::{Account, Act, At, BlueprintNo, ChangeNo, CloseReason, Login, QuestionKind, TicketKey};
@@ -75,6 +77,13 @@ pub struct CycleEnded {
     pub recorded: Option<At>,
     /// The end word.
     pub end: End,
+    /// Whose fault the end was, left out where the end has no such word.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fault_class: Option<FaultClass>,
+    /// Whether a retry may help, with `fault_class` alone. Advice to a
+    /// reader: it starts nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry: Option<bool>,
     /// History's `outcome`, the store's status word.
     pub outcome: String,
     /// History's `status`, the exit status.
@@ -106,6 +115,8 @@ new!(
     },
     ticket,
     recorded,
+    fault_class,
+    retry,
     status,
     parked,
     signalled,

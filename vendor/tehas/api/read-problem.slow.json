@@ -1,0 +1,5 @@
+{
+  "type": "urn:tehas:factory:slow",
+  "title": "The request took too long.",
+  "status": 408
+}
