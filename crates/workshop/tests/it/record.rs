@@ -67,6 +67,7 @@ fn one_pass_over_a_fixed_queue_writes_the_expected_record() {
         lanes: 3,
         allowed: Some(2),
         busy: 1,
+        busy_unsure: false,
     };
     let record = queue::line::record(Pass {
         factory: FACTORY,
@@ -129,7 +130,7 @@ async fn the_app_takes_the_allowance_from_the_status_and_the_slots_from_the_sync
     let view =
         workshop_sync::open_work::view(&items, "acme/acme-web", &BTreeSet::new(), &BTreeSet::new());
     app.synced(FACTORY, view, Vec::new()).await.unwrap();
-    app.board().line_read(FACTORY, created(&issues), 1);
+    app.board().line_read(FACTORY, created(&issues), (1, true));
     let r = app.line_record(FACTORY, NOW, 1800, 3, None);
     let q = r.queue.expect("the sync read the queue");
     assert_eq!(
@@ -138,11 +139,17 @@ async fn the_app_takes_the_allowance_from_the_status_and_the_slots_from_the_sync
             lanes: 3,
             allowed: Some(2),
             busy: 1,
+            busy_unsure: false,
         }
     );
     assert_eq!(q.counts.needs_approval, 3);
     assert_eq!(q.oldest_approval, Some(16 * 86_400));
     assert_eq!(r.shift, None);
+
+    // A count of a status that does not say all that runs is written as not sure.
+    app.board().line_read(FACTORY, created(&issues), (1, false));
+    let q = app.line_record(FACTORY, NOW, 1800, 3, None).queue.unwrap();
+    assert_eq!((q.slots.busy, q.slots.busy_unsure), (1, true));
 }
 
 fn snapshot(v: Value) -> View {

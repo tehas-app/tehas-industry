@@ -574,6 +574,15 @@ fn the_status_shows_each_factory_s_line_and_a_stale_one_as_stale() {
         "{fresh}"
     );
     assert!(!fresh.contains("stale"), "{fresh}");
+    let mut unsure = snap.clone();
+    let queue = unsure.lines[0].record.as_mut().unwrap().queue.as_mut();
+    queue.unwrap().slots.busy_unsure = true;
+    let view = industry_loop::status::View::new(unsure, Vec::new());
+    let unsure = industry_loop::status::render(&view, T + 60, None);
+    assert!(
+        unsure.contains("; 1 (not sure) busy of 2 allowed;"),
+        "{unsure}"
+    );
     let stale = industry_loop::status::render(
         &industry_loop::status::View::new(snap.clone(), Vec::new()),
         T + 901,

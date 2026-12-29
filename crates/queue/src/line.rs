@@ -40,8 +40,21 @@ pub struct Slots {
     /// What industry allows it now; none before industry's first decision
     /// reached the workshop.
     pub allowed: Option<u32>,
-    /// The cycles its own status says are running.
+    /// The cycles its own status says are running, or the last count known where
+    /// that one is higher and the status does not say all that run.
     pub busy: u32,
+    /// More or fewer may run than `busy`: the status was stale. After a start of
+    /// the workshop no last count is known, and `busy` can be 0 then.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub busy_unsure: bool,
+}
+
+impl Slots {
+    /// `busy` as a person reads it.
+    pub fn busy_said(&self) -> String {
+        let unsure = if self.busy_unsure { " (not sure)" } else { "" };
+        format!("{}{unsure}", self.busy)
+    }
 }
 
 /// What the queue read last said, by the time of the pass.
@@ -219,7 +232,7 @@ const CELLS: [(&str, Cell); 13] = [
             )
         })
     }),
-    ("Slots busy", |r, _| queued(r, |q| q.slots.busy.to_string())),
+    ("Slots busy", |r, _| queued(r, |q| q.slots.busy_said())),
     ("CanStart", |r, _| {
         queued(r, |q| q.counts.can_start.to_string())
     }),

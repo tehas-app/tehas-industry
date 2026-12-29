@@ -60,7 +60,7 @@ const SERVED: &[(&str, &str)] = &[
 /// samples tehas-obeya reads are written with this table, as
 /// `industry annex apply obeya` writes it from `industry::SERVED_APIS`.
 const SERVED_NOW: &[(&str, &str)] = &[
-    ("obeya", "2.3"),
+    ("obeya", "2.4"),
     ("view-list", "2.0"),
     ("a2ui", "2.0"),
     ("gateway", "2.0"),

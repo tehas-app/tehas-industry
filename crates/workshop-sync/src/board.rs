@@ -215,13 +215,25 @@ impl Board {
         }
     }
 
+    /// The cycles of `factory` that ran by its last sync, none before one.
+    pub fn running(&self, factory: &str) -> u32 {
+        self.tabs
+            .get(factory)
+            .map_or(0, |tab| lock(&tab.synced).running)
+    }
+
     /// What the last sync of `factory` read beside its view, for the line's
-    /// record.
-    pub fn line_read(&self, factory: &str, created: BTreeMap<u64, i64>, running: u32) {
+    /// record: `running` is a sure count where `whole`.
+    pub fn line_read(
+        &self,
+        factory: &str,
+        created: BTreeMap<u64, i64>,
+        (running, whole): (u32, bool),
+    ) {
         if let Some(tab) = self.tabs.get(factory) {
             let mut s = lock(&tab.synced);
             s.created = created;
-            s.running = running;
+            (s.running, s.runs_unsure) = (running, !whole);
         }
     }
 
@@ -416,6 +428,8 @@ pub struct Synced {
     /// creation, and the cycles the factory said were running.
     pub created: BTreeMap<u64, i64>,
     pub running: u32,
+    /// The status did not say all that ran, so `running` is no sure count.
+    pub runs_unsure: bool,
     /// Each open issue as the last sync read it: a ticket page's first view
     /// is built from it with no call to GitHub.
     pub open: BTreeMap<u64, tehas_ports::WorkItem>,
