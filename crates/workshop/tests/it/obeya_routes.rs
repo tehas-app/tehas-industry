@@ -4096,7 +4096,8 @@ async fn every_route_wants_a_person_who_may_read_the_repository() {
 async fn a_sign_in_github_no_longer_takes_is_refused_and_ended() {
     let r = rig().await;
     let revoked = person("jules", "gho_revoked");
-    let session = r.framed(&r.doors.handle(revoked.clone())).await;
+    let handle = r.doors.handle(revoked.clone());
+    let session = r.framed(&handle).await;
     // GitHub no longer takes this session's token.
     r.tracker
         .world
@@ -4104,6 +4105,8 @@ async fn a_sign_in_github_no_longer_takes_is_refused_and_ended() {
     let (status, body) = r.obeya(&session, "GET", "tickets", None).await;
     assert_eq!(status, 401, "{body}");
     assert!(body["title"].is_string());
+    // The code host refuses each read, so the next 401 does not say that it ended.
+    assert!(!r.lives(&handle), "the sign-in has ended");
     let (status, _) = r.obeya(&session, "GET", "queue", None).await;
     assert_eq!(status, 401, "every Obeya session of the login ended");
 }
