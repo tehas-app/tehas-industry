@@ -130,10 +130,26 @@ fn the_branch_of_a_lean_cycle_names_its_issue() {
     assert_eq!(issue_of("lean/issue-1146"), Some(1146));
     for none in [
         "lean/issue-",
+        "lean/issue-07",
+        "lean/issue-0",
         "lean/issue-7-x",
         "lean/issue-7x",
         "lean/7",
         "x/lean/issue-7",
+    ] {
+        assert_eq!(issue_of(none), None, "{none}");
+    }
+}
+
+/// The draft that `tehas finish` opens of a stopped cycle's work is the factory's own too.
+#[test]
+fn the_branch_of_a_finish_names_its_issue() {
+    assert_eq!(issue_of("finish/issue-7"), Some(7));
+    for none in [
+        "finish/issue-",
+        "finish/issue-7-x",
+        "finish/issue-07",
+        "feature/issue-07-x",
     ] {
         assert_eq!(issue_of(none), None, "{none}");
     }
