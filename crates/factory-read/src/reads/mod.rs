@@ -108,7 +108,7 @@ impl From<Unread> for ReadError {
 
 impl From<McpError> for ReadError {
     fn from(e: McpError) -> Self {
-        let clean = |text: String| plain(&redact::mask(&text));
+        let clean = |text: String| plain(&text);
         ReadError::Mcp(match e {
             McpError::Unavailable(tool) => McpError::Unavailable(clean(tool)),
             McpError::Refused(status) => McpError::Refused(status),

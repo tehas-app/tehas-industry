@@ -19,8 +19,9 @@ pub const ENABLE: [&str; 4] = [
 /// but `init` enables none: the archive's are templates, one instance per
 /// project, and the intake runs only where tehas-om does; both are enabled
 /// by hand (`deploy/README.md`, "Archiving a factory's history" and "Field
-/// reports from tehas-om").
-const ALWAYS: [(&str, &str); 10] = [
+/// reports from tehas-om"). Those of [`READ_PASS`] are there too, off until a
+/// person says yes to a factory's reads over HTTPS.
+const ALWAYS: [(&str, &str); 12] = [
     (
         "industry-gateway.service",
         include_str!("../../../../deploy/system/industry-gateway.service"),
@@ -60,6 +61,14 @@ const ALWAYS: [(&str, &str); 10] = [
     (
         "industry-om.timer",
         include_str!("../../../../deploy/system/industry-om.timer"),
+    ),
+    (
+        READ_PASS[0],
+        include_str!("../../../../deploy/system/industry-read-pass.timer"),
+    ),
+    (
+        READ_PASS[1],
+        include_str!("../../../../deploy/system/industry-read-pass.service"),
     ),
 ];
 

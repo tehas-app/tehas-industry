@@ -92,6 +92,7 @@ fn a_line_of_model_key_prefixes_is_read_once() {
 #[test]
 fn a_line_of_short_tokens_in_one_word_is_read_once() {
     near_linear("ghp_a".to_owned(), both);
+    near_linear("tehasr_0a1b2c3d_a".to_owned(), both);
 }
 
 #[test]

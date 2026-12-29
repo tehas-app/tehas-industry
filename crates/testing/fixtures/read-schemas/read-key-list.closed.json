@@ -1,0 +1,41 @@
+{
+  "api": 1,
+  "closed": {
+    "word": "log-lost",
+    "step": "tehas read-key remove --all"
+  },
+  "keys": [
+    {
+      "state": "removed",
+      "id": "0a1b2c3d",
+      "name": "industry-1",
+      "rights": [
+        "status",
+        "events"
+      ],
+      "made": "2026-12-27T22:30:00Z",
+      "ends": "2027-03-27T22:30:00Z"
+    },
+    {
+      "state": "closed",
+      "id": "4e4e4e4e",
+      "name": "industry-1",
+      "rights": [
+        "status",
+        "events"
+      ],
+      "made": "2026-12-27T22:30:00Z",
+      "ends": "2027-03-27T22:30:00Z"
+    },
+    {
+      "state": "ended",
+      "id": "5f5f5f5f",
+      "name": "dashboard",
+      "rights": [
+        "status"
+      ],
+      "made": "2026-09-18T22:30:00Z",
+      "ends": "2026-12-17T22:30:00Z"
+    }
+  ]
+}

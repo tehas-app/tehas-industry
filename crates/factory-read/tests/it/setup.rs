@@ -51,6 +51,19 @@ fn the_keys_are_listed_and_removed_by_their_ids() {
     let lives: Vec<_> = list.keys.iter().map(life).collect();
     assert_eq!(lives, [Some(90), Some(90), None]);
 
+    // Those of a closed store, and a list that lacks a key: neither is taken for good.
+    let bytes = answer("read-key-list.closed");
+    let list = Body::new(&bytes, MOST).unwrap().key_list().unwrap();
+    let states: Vec<_> = list.keys.iter().map(|k| k.state).collect();
+    assert_eq!(
+        states,
+        [KeyState::Removed, KeyState::Closed, KeyState::Ended]
+    );
+    assert!(list.closed.is_some() && list.standing().count() == 2);
+    let bytes = answer("read-key-list.short");
+    let list = Body::new(&bytes, MOST).unwrap().key_list().unwrap();
+    assert!(list.closed.is_none() && list.keys[0].state == KeyState::Good);
+
     let bytes = answer("read-key-remove.unreadable");
     let gone = Body::new(&bytes, MOST).unwrap().keys_removed().unwrap();
     assert!(gone.unreadable);

@@ -249,8 +249,8 @@ impl fmt::Debug for Body<'_> {
     }
 }
 
-/// The error may quote the factory's own text, so only plain signs are kept
-/// of it.
+/// The error may quote the factory's own text, so what looks like a secret is hidden
+/// in it, and only plain signs are kept.
 pub(crate) fn damaged(answer: &'static str, detail: &str) -> Unread {
     Unread::Damaged {
         answer,
@@ -258,8 +258,10 @@ pub(crate) fn damaged(answer: &'static str, detail: &str) -> Unread {
     }
 }
 
-/// The start of a text of another program's, in plain signs.
+/// The start of a text of another program's, in plain signs and with no secret in it.
+/// It is masked whole and then cut, so a key at the cut is hidden too.
 pub(crate) fn plain(text: &str) -> String {
     let sign = |c: char| if matches!(c, ' '..='~') { c } else { '?' };
-    text.chars().take(DETAIL_MAX).map(sign).collect()
+    let masked = redact::mask(text);
+    masked.chars().take(DETAIL_MAX).map(sign).collect()
 }

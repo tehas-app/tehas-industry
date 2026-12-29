@@ -248,6 +248,34 @@ async fn a_whole_pass_is_cut_off_in_its_time() {
     assert!(start.elapsed() < TIME + Duration::from_secs(60));
 }
 
+/// The make of a renewal gives no answer, and its key lands after the pass or the
+/// person's command has ended. The next pass removes it.
+#[tokio::test]
+async fn a_key_that_lands_after_a_renewal_goes_with_the_next_pass() {
+    for is_person in [false, true] {
+        let bench = Bench::new().await;
+        bench.all_due();
+        bench.world().state().lies = vec![("read-key make", Lie::NotRun)];
+        let (host, asked) = (bench.host(), bench.asked());
+        let passed = match is_person {
+            true => host.renew_keys(&asked).await,
+            false => host.pass(&asked).await,
+        };
+        let unheard = Fault::Unasked(Unasked::NotRun);
+        assert!(passed.faults.contains(&unheard), "{passed:?}");
+        assert!(step_word(&bench).exists(), "nothing tells of the late key");
+        bench.world().lands_late(Reader::Console);
+        bench.world().state().lies.clear();
+        // At once another may still land, and the word stays.
+        assert_eq!(host.renew_keys(&asked).await.faults, [], "{is_person}");
+        assert!(step_word(&bench).exists(), "it is ended too soon");
+        an_hour_later(&bench);
+        assert_eq!(host.pass(&asked).await.faults, [], "{is_person}");
+        bench.is_settled("the next pass").await;
+        assert!(!step_word(&bench).exists(), "the word stays for ever");
+    }
+}
+
 /// Cut off before and after each command and each step at the keys' place, the
 /// readers read on, and one more pass leaves one pin and one key for each.
 #[tokio::test]
@@ -260,6 +288,11 @@ async fn a_renewal_cut_off_anywhere_is_ended_by_the_next_pass() {
         let whole = bench.cut.at(at, host.pass(&asked)).await;
         let when = format!("cut at step {at}");
         bench.readers_read(&when).await;
+        // Once a make has begun there is the word that a way back goes by.
+        let has_begun = bench.world().count("read-key make") > 0;
+        if whole.is_none() && has_begun {
+            assert!(step_word(&bench).exists(), "{when}: nothing tells of a key");
+        }
         if let Some(whole) = whole {
             assert_eq!(whole.faults, [], "{when}");
             break;

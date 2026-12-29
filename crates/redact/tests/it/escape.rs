@@ -73,6 +73,7 @@ fn secrets() -> Vec<String> {
     out.push(format!("xoxp-{}", "98765-not-real"));
     out.push(format!("sk-{}", "madeupkey".repeat(4)));
     out.push(format!("AKIA{}", "MADEUP0EXAMPLE00"));
+    out.push(format!("tehasr_0a1b2c3d_{}", "Made-Up_4ReadKey".repeat(3)));
     let body = "TWFkZVVwS2V5Qm9keU5vdEFSZWFsS2V5".repeat(2);
     out.push(format!(
         r"-----BEGIN {0}-----\n{body}\n-----END {0}-----",

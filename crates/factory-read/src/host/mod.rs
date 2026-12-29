@@ -54,7 +54,8 @@ use channel::Channel;
 pub use channel::{REMOVALS, Unasked, remove_keys};
 pub use first::First;
 pub use mark::Mark;
-pub use notes::{Facts, KeyFacts, LastPass};
+pub use notes::{Facts, KeyFacts, LastPass, facts};
+pub use pass::TIME as PASS_TIME;
 pub use person::{Answer, Offer, Port, Stood};
 pub use place::{KeyPlace, PlaceFault, STAGED};
 pub use probe::ProbeFault;
@@ -231,6 +232,16 @@ impl fmt::Display for Fault {
 
 impl std::error::Error for Fault {}
 
+impl Fault {
+    /// Whether a command gave no answer of its own, so that what it was to make may
+    /// still be made after this. How it ended says nothing: the host ends its own side
+    /// of a command, and a machine that is off or a store that is busy ends one with a
+    /// status too.
+    fn is_unheard(&self) -> bool {
+        matches!(self, Fault::Unasked(_))
+    }
+}
+
 impl From<RecordError> for Fault {
     fn from(e: RecordError) -> Self {
         Fault::Record(e)
@@ -265,6 +276,39 @@ pub enum Did {
     PinLearned(CertPin),
     /// The reader has a new key with this id, and the old one is removed.
     KeyRenewed(Reader, KeyId),
+}
+
+impl fmt::Display for Did {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Did::Compared => f.write_str("its record, its own word and its read port agree"),
+            Did::PinDropped(pin) => write!(
+                f,
+                "a certificate that it has no more left its record: the pin was {}",
+                pin.as_str()
+            ),
+            Did::CertRenewed(pin) => {
+                write!(
+                    f,
+                    "its certificate was renewed: the pin is {}",
+                    pin.as_str()
+                )
+            }
+            Did::PinLearned(pin) => write!(
+                f,
+                "its record has one certificate now: the pin is {}",
+                pin.as_str()
+            ),
+            Did::KeyRenewed(reader, id) => {
+                write!(
+                    f,
+                    "the key {} is new: its id is {}",
+                    reader.word(),
+                    id.as_str()
+                )
+            }
+        }
+    }
 }
 
 /// What a pass or a person's command did to one factory, and what was wrong.

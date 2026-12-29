@@ -1,0 +1,23 @@
+{
+  "api": 1,
+  "unlisted": {
+    "word": "list-short",
+    "step": "tehas read-key remove <id>",
+    "ids": [
+      "5f5f5f5f"
+    ]
+  },
+  "keys": [
+    {
+      "state": "good",
+      "id": "4e4e4e4e",
+      "name": "industry-1",
+      "rights": [
+        "status",
+        "events"
+      ],
+      "made": "2026-12-27T22:30:00Z",
+      "ends": "2027-03-27T22:30:00Z"
+    }
+  ]
+}

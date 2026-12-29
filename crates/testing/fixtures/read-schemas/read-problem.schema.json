@@ -55,7 +55,7 @@
       ]
     },
     "parameter": {
-      "description": "bad-parameter: the name of the parameter.",
+      "description": "bad-parameter: the name of the parameter. For one that the route does not know it is the word unknown, and never the name that was sent.",
       "type": "string"
     },
     "days": {
