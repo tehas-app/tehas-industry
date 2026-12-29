@@ -14,6 +14,8 @@ These versions belong together: industry v2.4.0-alpha.1, tehas v2.4.0-alpha.1, t
 
 ### Changes
 
+- Industry carries the kit, the adapter host and the front of tehas v2.4.0-alpha.1. The Interface's program and its pages are those of v2.4.0-alpha.1.
+- `industry workshop create` builds pi-rukas in the workshop's container itself, by its lock file, and links it into Pi. pi-rukas 3.0.0, which tehas v2.4.0-alpha.1 uses, has no installer of its own any more. A run that is cut is made whole by the next one.
 - `sudo industry read on <factory>` has the workshop read a factory over HTTPS in place of MCP, where the factory's release has the read interface. It shows the certificate's pin and asks before it changes anything. A read that fails then is shown as failed and never goes by MCP. `sudo industry read learn`, `keys`, `first` and `confirm` are the ways on after a new certificate, a lost key, a lost record and a machine that stood for more than an hour. A timer compares and renews what the reads need every hour, and `industry doctor` names what is wrong with the next step (tehas-app/tehas-industry#3400).
 - The workshop reads a factory's events, its status and its decisions over HTTPS where `sudo industry read on` has led that factory there, with a key that opens nothing else. A read that fails is not made over MCP instead. When the status cannot be read, the factory's queue is paused and says why, with the command that mends its record or key, and no start order is sent. When only the decisions cannot be read, the order is sent and no issue is taken for stalled. A factory without a record of how it is read is not read at all; an upgrade writes one for each factory before the workshop starts. The runs and logs on a ticket's page still come over MCP (tehas-app/tehas-industry#3402).
 - When a factory does not go on from the last events that the workshop read, the workshop reads the newest and says in the chat that some may be missing. A page of events or decisions with more than was asked for is not taken, and a factory's words on a page and in the log stand in quotes, cut to 300 characters. Events that wait for a session at work are held to 1000, the ends of runs to 100, and to 1 MiB of each; the oldest go first and the session is told how many (tehas-app/tehas-industry#3402).
@@ -101,6 +103,10 @@ The steps are for a host on industry v2.3.2 whose factories run tehas v2.3.2. A 
 ### Fixes
 
 - An annex or a sender whose request stops coming for 30 seconds is told that nothing was done and to send it again, as the guide says. It heard "the request could not be read".
+
+### Known issues
+
+- With a factory of 2.4 the sections of `industry-millwright factory park-evidence` on a parked cycle's work stay empty: its branch, its files that are not committed and its last failing run. The command looks in the folders of the old driver. Look into the issue's workspace on the factory's machine.
 
 ## v2.3.2 (2026-12-29)
 
