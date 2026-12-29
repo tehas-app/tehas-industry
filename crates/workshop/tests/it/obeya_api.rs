@@ -1,20 +1,14 @@
 //! Obeya's sign-in and its first routes on the landing site (tehas-obeya's
 //! spec `2026-11-18-obeya.md`, "Sign-in" and "What Obeya asks industry"):
-//! `/auth/frame` for Obeya's origin, and `/annex/obeya/take`, `/annex/obeya/serves`,
+//! the code for a page at Obeya's origin, and `/annex/obeya/take`, `/annex/obeya/serves`,
 //! `/annex/obeya/who` and `/annex/obeya/signout`, gated by Obeya's key.
 
 use std::collections::BTreeMap;
-use std::net::SocketAddr;
 use std::sync::Arc;
 
-use bytes::Bytes;
-use http_body_util::{BodyExt, Full};
-use hyper::Request;
-use hyper_util::rt::TokioIo;
 use net::now;
 use serde_json::{Value, json};
 use testing::TestDir;
-use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
 use workshop::web::App;
 use workshop_auth::{Auth, Person, Sites, challenge};
@@ -23,20 +17,25 @@ use workshop_sync::Known;
 use workshop_sync::Store;
 use workshop_sync::obeya::{AnnexKeys, ObeyaAccess};
 
-use crate::support::{FACTORY, LANDING, OBEYA, OBEYA_KEY, OFF, Quiet, REPO, code_in, frame_path};
+use crate::doors::{Answer, Doors};
+use crate::support::{FACTORY, LANDING, OBEYA, OBEYA_KEY, OFF, Quiet, REPO};
 
 const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
 const PERSON_TOKEN: &str = crate::ports_fake::USER_TOKEN;
 
 struct Rig {
     _dir: TestDir,
-    addr: SocketAddr,
+    doors: Doors,
+    /// The handle of jules's sign-in by the program.
+    handle: String,
+    /// The cookie of a session of jules's on the landing site, which no door
+    /// here takes.
     cookie: String,
 }
 
 /// The workshop with the sign-in and Obeya's access as asked, on for
 /// `FACTORY` alone, `markers` the accounts tehas takes work from there,
-/// and jules's landing cookie.
+/// and jules signed in.
 async fn rig_with(obeya: bool, markers: &[&str]) -> Rig {
     rig_over(obeya, markers, crate::ports_forward::Hooks::default()).await
 }
@@ -91,13 +90,13 @@ async fn rig_over(obeya: bool, markers: &[&str], hooks: crate::ports_forward::Ho
             )) as Arc<dyn tehas_ports::Site>,
         )]),
     );
-    let id = auth.session_for(jules, now()).unwrap();
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(app.serve(listener));
+    let id = auth.session_for(jules.clone(), now()).unwrap();
+    let doors = Doors::of(&app, dir.path());
+    let handle = doors.handle(jules);
     Rig {
         _dir: dir,
-        addr,
+        doors,
+        handle,
         cookie: format!("industry_session={id}"),
     }
 }
@@ -116,26 +115,10 @@ impl Rig {
         headers: &[(&str, &str)],
         body: Option<Value>,
     ) -> (u16, String) {
-        let stream = TcpStream::connect(self.addr).await.unwrap();
-        let (mut tx, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
-            .await
-            .unwrap();
-        tokio::spawn(conn);
-        let mut req = Request::builder()
-            .method(method)
-            .uri(path)
-            .header("host", host);
-        for (k, v) in headers {
-            req = req.header(*k, *v);
-        }
         let body = body.map(|b| b.to_string()).unwrap_or_default();
-        let resp = tx
-            .send_request(req.body(Full::new(Bytes::from(body))).unwrap())
-            .await
-            .unwrap();
-        let status = resp.status().as_u16();
-        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
-        (status, String::from_utf8_lossy(&bytes).into_owned())
+        let ask = (method, host, path);
+        let got = self.doors.ask(ask, None, headers, &body).await;
+        (got.status, String::from_utf8_lossy(&got.body).into_owned())
     }
 
     async fn send(
@@ -165,23 +148,21 @@ impl Rig {
         (status, serde_json::from_str(&body).unwrap_or(Value::Null))
     }
 
-    /// The code the frame page for `origin` posts, as jules.
-    async fn code_for(&self, origin: &str) -> String {
-        let (status, page) = self
-            .send(
-                "GET",
-                &frame_path(origin, &challenge(VERIFIER)),
-                &[("cookie", &self.cookie)],
-                None,
-            )
-            .await;
-        assert_eq!(status, 200, "{page}");
-        code_in(&page)
+    /// What the program is answered for the page at `origin`, as jules.
+    async fn frame(&self, origin: &str) -> Answer {
+        let asked = challenge(VERIFIER);
+        self.doors.frame_asked(&self.handle, origin, &asked).await
+    }
+
+    /// The code for the page at Obeya's origin, as jules.
+    async fn code(&self) -> String {
+        let asked = challenge(VERIFIER);
+        self.doors.frame(&self.handle, OBEYA, &asked).await
     }
 
     /// A frame session for jules, the way Obeya gets one.
     async fn session(&self) -> String {
-        let code = self.code_for(OBEYA).await;
+        let code = self.code().await;
         let (status, body) = self
             .send(
                 "POST",
@@ -199,41 +180,23 @@ impl Rig {
     }
 }
 
+/// The page that posts the code to the origin it was asked for is the
+/// Interface's; which origin has a code is said here.
 #[tokio::test]
-async fn the_frame_page_posts_to_obeyas_origin_alone() {
+async fn a_code_is_for_a_page_at_obeyas_origin_alone() {
     let r = rig().await;
-    let (status, page) = r
-        .send(
-            "GET",
-            &frame_path(OBEYA, &challenge(VERIFIER)),
-            &[("cookie", &r.cookie)],
-            None,
-        )
-        .await;
-    assert_eq!(status, 200, "{page}");
-    let code = code_in(&page);
-    assert!(
-        page.contains(&format!(
-            "window.opener.postMessage({{code:\"{code}\"}},\"{OBEYA}\")"
-        )),
-        "{page}"
-    );
+    let got = r.frame(OBEYA).await;
+    assert_eq!(got.status, 200, "{got:?}");
+    assert_eq!(got.json()["code"].as_str().map(str::len), Some(64));
     for other in [
         "http://obeya.tehas/",
         "http://obeya.tehas:8080",
         "https://obeya.tehas",
         "http://evil.example",
     ] {
-        let (status, body) = r
-            .send(
-                "GET",
-                &frame_path(other, &challenge(VERIFIER)),
-                &[("cookie", &r.cookie)],
-                None,
-            )
-            .await;
-        assert_eq!(status, 400, "{other}: {body}");
-        assert!(!body.contains("postMessage"));
+        let got = r.frame(other).await;
+        assert_eq!(got.status, 400, "{other}: {got:?}");
+        assert!(got.json().get("code").is_none(), "{other}: {got:?}");
     }
 }
 
@@ -241,7 +204,7 @@ async fn the_frame_page_posts_to_obeyas_origin_alone() {
 async fn a_code_is_taken_once_and_with_its_verifier() {
     let r = rig().await;
     // A code is used once.
-    let code = r.code_for(OBEYA).await;
+    let code = r.code().await;
     for want in [200, 401] {
         let (status, _) = r
             .send(
@@ -257,12 +220,15 @@ async fn a_code_is_taken_once_and_with_its_verifier() {
         assert_eq!(status, want, "a code is used once");
     }
     // A wrong verifier is refused.
-    let code = r.code_for(OBEYA).await;
+    let code = r.code().await;
     let (status, _) = r
         .send(
             "POST",
             "/annex/obeya/take",
-            &[("x-industry-annex-key", OBEYA_KEY)],
+            &[
+                ("x-industry-annex", "obeya"),
+                ("x-industry-annex-key", OBEYA_KEY),
+            ],
             Some(json!({"code": code, "verifier": "A".repeat(43)})),
         )
         .await;
@@ -445,18 +411,8 @@ async fn signout_ends_that_session_alone() {
 async fn a_landing_sign_out_ends_obeyas_sessions() {
     let r = rig().await;
     let session = r.session().await;
-    let (status, _) = r
-        .send(
-            "POST",
-            "/auth/signout",
-            &[
-                ("cookie", &r.cookie),
-                ("origin", &format!("http://{LANDING}")),
-            ],
-            None,
-        )
-        .await;
-    assert_eq!(status, 303);
+    assert_eq!(r.obeya("GET", "/annex/obeya/who", &session).await.0, 200);
+    assert_eq!(r.doors.sign_out(&r.handle).await.status, 204);
     let (status, _) = r.obeya("GET", "/annex/obeya/who", &session).await;
     assert_eq!(status, 401);
 }
@@ -471,6 +427,7 @@ async fn obeyas_routes_are_only_on_the_landing_site() {
             "GET",
             "/annex/obeya/who",
             &[
+                ("x-industry-annex", "obeya"),
                 ("x-industry-annex-key", OBEYA_KEY),
                 ("x-industry-session", &session),
             ],
@@ -484,26 +441,21 @@ async fn obeyas_routes_are_only_on_the_landing_site() {
 #[tokio::test]
 async fn without_obeya_there_is_no_obeya_sign_in_and_no_obeya_route() {
     let r = rig_with(false, &["jules"]).await;
-    // With no program to sign in, there is no frame page at all.
-    let (status, body) = r
-        .send(
-            "GET",
-            &frame_path(OBEYA, &challenge(VERIFIER)),
-            &[("cookie", &r.cookie)],
-            None,
-        )
-        .await;
-    assert_eq!(status, 404, "{body}");
-    assert!(!body.contains("postMessage"));
+    // With no annex to sign in to, there is no code at all.
+    let got = r.frame(OBEYA).await;
+    assert_eq!(got.status, 404, "{got:?}");
+    assert!(got.json().get("code").is_none(), "{got:?}");
+    let right = [
+        ("x-industry-annex", "obeya"),
+        ("x-industry-annex-key", OBEYA_KEY),
+    ];
     for (method, path) in [
         ("POST", "/annex/obeya/take"),
         ("GET", "/annex/obeya/serves"),
         ("GET", "/annex/obeya/who"),
         ("POST", "/annex/obeya/signout"),
     ] {
-        let (status, _) = r
-            .send(method, path, &[("x-industry-annex-key", OBEYA_KEY)], None)
-            .await;
+        let (status, _) = r.send(method, path, &right, None).await;
         assert_eq!(status, 401, "{method} {path}");
     }
 }
@@ -594,8 +546,9 @@ async fn the_2_0_routes_are_not_found_with_the_right_name_and_key() {
     // #2263 part 2: Obeya's routes are served under /annex/obeya/ and
     // nowhere else, with no alias period. Each of 2.0's 28 paths, asked
     // as Obeya asked it with everything right (its name, its key in both
-    // the 2.0 header and the annex key header, a live frame session) and
-    // a landing session on top, is a path the workshop does not serve.
+    // the 2.0 header and the annex key header, a live frame session), with
+    // a landing session on top and without, is a path that neither the
+    // port nor the program's socket serves.
     let r = rig().await;
     let session = r.session().await;
     let right = [
@@ -605,17 +558,15 @@ async fn the_2_0_routes_are_not_found_with_the_right_name_and_key() {
         ("x-industry-session", session.as_str()),
     ];
     for (method, path) in ROUTES_OF_2_0 {
-        let mut headers = right.to_vec();
-        headers.push(("cookie", r.cookie.as_str()));
-        let (status, body) = r.send(method, path, &headers, Some(json!({}))).await;
-        assert_eq!(status, 404, "{method} {path}: {body}");
-        // Without the landing session it is the sign-in, as for any path
-        // the workshop does not serve: never an answer of Obeya's.
-        let (status, body) = r.send(method, path, &right, Some(json!({}))).await;
-        assert!(
-            serde_json::from_str::<Value>(&body).is_err() || status == 404,
-            "{method} {path}: {status} {body}"
-        );
+        let ask = (method, LANDING, path);
+        let mut signed = right.to_vec();
+        signed.push(("cookie", r.cookie.as_str()));
+        for headers in [&signed[..], &right] {
+            let got = r.doors.at_the_port(ask, headers, "{}").await;
+            assert_eq!(got.status, 404, "{method} {path}: {got:?}");
+        }
+        let got = r.doors.passed_on(ask).await;
+        assert_eq!(got.status, 404, "{method} {path}: {got:?}");
     }
     // The same routes answer under the annex's prefix: the right pair
     // passes the door there.

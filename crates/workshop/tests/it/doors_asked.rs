@@ -88,6 +88,38 @@ async fn any_address_is_passed_on_and_the_bridge_alone_answers() {
     }
 }
 
+/// The port is asked any address too, and has the annexes' doors and the
+/// senders' messages alone.
+#[tokio::test]
+async fn any_address_is_asked_at_the_port_and_its_own_alone_answers() {
+    let (_dir, _w, doors, _) = doors().await;
+    for (host, path, want) in [
+        (LANDING, "/annex/obeya/serves", 200),
+        (LANDING, "/obeya/serves", 404),
+        (FACTORY_SITE, "/host/bridge.json", 404),
+    ] {
+        let got = doors.at_the_port(("GET", host, path), &KEY, "").await;
+        assert_eq!(got.status, want, "{host}{path}: {got:?}");
+    }
+}
+
+/// The program's call for a frame is refused as the socket refuses it, and a
+/// sign-out ends the one sign-in it names.
+#[tokio::test]
+async fn a_sign_out_ends_the_sign_in_it_names() {
+    let (_dir, w, doors, handle) = doors().await;
+    let other = doors.handle(w.person.clone().unwrap());
+    let asked = async |handle: &str, origin: &str| {
+        let asked = challenge(VERIFIER);
+        doors.frame_asked(handle, origin, &asked).await.status
+    };
+    assert_eq!(asked(&handle, OBEYA).await, 200);
+    assert_eq!(asked(&handle, "http://elsewhere.example").await, 400);
+    assert_eq!(doors.sign_out(&handle).await.status, 204);
+    assert_eq!(asked(&handle, OBEYA).await, 401);
+    assert_eq!(asked(&other, OBEYA).await, 200);
+}
+
 /// The code of a frame is one that the annex trades for a session of the
 /// sign-in, and is none without the word that goes with its challenge.
 #[tokio::test]
