@@ -116,6 +116,8 @@ fn a_body_has_a_spec_when_it_has_one_block_of_json() {
         one.replace("```", "`````"),
         one.replace("{\"a\": 1}", "[1]"),
         one.replace('\n', "\r\n"),
+        // A shorter run closes no block, and is no part of its text.
+        "`````pi-spec v1\n{\n```\n\"a\": 1}\n`````\n".to_owned(),
         // A fence with no name opens nothing, so the block behind it is read.
         format!("````\n{one}"),
     ] {
