@@ -573,7 +573,9 @@ impl Host {
     /// What this tree's workshop is told of how each factory is read, once the
     /// host has it on record as an upgrade does. A release has no word for it.
     fn read_by(&self, p: &Programs) -> Result<Vec<OsString>, String> {
-        if p.interface.is_none() {
+        // By their name, which for a release is its tag: from 2.3 on a release has
+        // the Interface's program too.
+        if p.name != "this tree" {
             return Ok(Vec::new());
         }
         let [records, keys] = ["records", "keys"].map(|d| self.dir.join("read").join(d));

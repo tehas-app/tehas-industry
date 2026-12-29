@@ -1,7 +1,7 @@
 //! What a factory wrote, and what is wrong with its reads, as a page, the log
 //! and the chat have it.
 
-use factory_read::{Factory, ReadError, RecordError};
+use factory_read::{Factory, Kind, ReadError, RecordError};
 
 /// The most characters of a factory's text that is kept or shown.
 const MOST: usize = 300;
@@ -29,6 +29,11 @@ pub(crate) fn unread(factory: &Factory, why: &ReadError) -> String {
         ReadError::Record(RecordError::Missing) => format!("sudo industry read first {name}"),
         ReadError::NoPin => format!("sudo industry read learn {name}"),
         ReadError::Key(_) => format!("sudo industry read keys {name}"),
+        ReadError::Refused(refused)
+            if matches!(refused.kind, Kind::NoKey | Kind::KeyEnded | Kind::NoRight) =>
+        {
+            format!("sudo industry read keys {name}")
+        }
         ReadError::Record(_) | ReadError::NotCompared(_) => {
             "sudo industry doctor, which says the step for it".to_owned()
         }
