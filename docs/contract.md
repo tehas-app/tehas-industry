@@ -3366,7 +3366,7 @@ command line on the host is the same: `ssh` to `MW_SSH_USER` at
 `MW_SSH_HOST`, `source ~/tehas/env.sh; tehas/bin/tehas <args>`, the same
 arguments, each now single-quoted for the far side's shell
 (`factory_api::factory::quote`), so a word reaches tehas whole. The GAP reads of the factory's files (`decisions`, `follow`,
-the sweep's held issues, `park-evidence`'s workspace sections, `eras`'
+the sweep's held issues, `park-evidence`'s failing checks, `eras`'
 images) are shell lines over the same login, as before, a written
 departure to 2.1 (#2027). `clean` is the factory API's `tehasbot clean`
 (see "Adopt and the millwright's clean ask the factory API"). Settings
@@ -5443,6 +5443,19 @@ for a queue at the address where people are answered needs a sign-in now.
 | `industry-workshop serve` without its sockets ends with 78 | behaviour | The host's owner; systemd, which starts it again every 30 seconds |
 | `industry-workshop queue` without the factory's socket ends with 78 | behaviour | The millwright's skill in a chat, which has the socket; a person who runs the command by hand |
 | A queue asked for without a sign-in, where people are answered, is refused with 401 | behaviour | Scripts of an adopter that asked there |
+
+### park-evidence does not read the run's branch
+
+`industry-millwright factory park-evidence <issue>` over ssh ended with two
+sections, `== the run's branch against main` and `== uncommitted work in the
+kept worktree`. It ends with one now, `== the run's branch and its uncommitted
+work`, which says that they are not read and names the page of the factory's
+manual on taking work out of a kept workspace. Over MCP the verb never gave
+them. Its exit is that of the failing checks, which was the last section's.
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| `park-evidence`'s last two sections | output removed | The millwright's agent. The skill no longer sends it to them |
 
 ## Contract changes by date
 

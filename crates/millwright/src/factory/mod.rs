@@ -29,7 +29,7 @@
 //! remote error can print a value. What a read prints that we pass on as
 //! it came (`print_raw`, `print_text`) is masked the same way, since the
 //! transcript keeps our stdout too. What a read of the host shows (`shown`:
-//! `decisions` and park-evidence's three sections) and the last lines of
+//! `decisions` and park-evidence's failing checks) and the last lines of
 //! `disk` and `clean` (`print_last`) are masked too.
 
 mod backend;
@@ -85,9 +85,9 @@ pub const USAGE: &str = queue::fill!(
   decisions [n]        its scheduler's last n decisions (start, skip, wait)
   history [issue]      runs that ended, one JSON object a line
   park-evidence <n>    why issue n's last run stopped: the failing checks;
-                       exit 2 when the adapter was not read, or a section
-                       of the host broke off (it says NOT READ TO THE END),
-                       after every section the host gave
+                       exit 2 when the adapter was not read, or the host
+                       broke off (it says NOT READ TO THE END). The run's
+                       branch and its uncommitted work are not read
   follow               events as they happen, one line each, until killed;
                        with MW_WATCHED set the chat keeps the watch, so it
                        exits 69
@@ -186,7 +186,7 @@ const VERBS: &[&str] = &[
 const READ_BOUND: Duration = Duration::from_secs(300);
 
 /// How long a read of the host that is shown ([`shown`]) may bring no line. The
-/// four of them walk a run's workspace or a log and print at their end, so
+/// two of them walk a run's records or a log and print at their end, so
 /// the time is that of the reads captured over the same `ssh`. A connection
 /// that died is not what it is for: `ssh` itself finds that in about three
 /// minutes (`ServerAliveInterval`), and says so in its own words first.
@@ -662,21 +662,15 @@ pub trait ParkReads {
     /// Err when it did not come to its end, after the lines it gave.
     /// The host's own lines go to `out`, or straight to our stdout.
     fn failing(&self, n: u64, out: &mut dyn FnMut(&str)) -> Result<u8, NotRead>;
-    /// The run's branch against main in its kept workspace, as
-    /// [`failing`](ParkReads::failing).
-    fn branch(&self, n: u64, out: &mut dyn FnMut(&str)) -> Result<u8, NotRead>;
-    /// The uncommitted work in the kept worktree, as
-    /// [`failing`](ParkReads::failing).
-    fn uncommitted(&self, n: u64, out: &mut dyn FnMut(&str)) -> Result<u8, NotRead>;
 }
 
 /// `park-evidence <n>` of `factory`, each line given to `out` as it is
 /// read: the disk against `floor`, the last runs, a person's label changes
-/// since the last end, the park comment, then the host's sections: the
-/// failing checks, the branch and the uncommitted work. The exit is the
-/// last host section's; 2 when GitHub did not give the label changes and
-/// the comment, which are then never printed as none (rule 2), and 2 when a
-/// host's section broke off, which says so under its lines.
+/// since the last end, the park comment, then the failing checks from the
+/// host, and last that the run's branch is not read ([`WORK_NOT_READ`]). The
+/// exit is the failing checks'; 2 when GitHub did not give the label changes
+/// and the comment, which are then never printed as none (rule 2), and 2 when
+/// the host broke off, which says so under its lines.
 pub fn park_evidence(
     reads: &dyn ParkReads,
     factory: &str,
@@ -718,19 +712,13 @@ pub fn park_evidence(
     // mislead.
     out("== failing checks (gate lines from the newest run)");
     let failing = to_its_end(reads.failing(n, out), out);
-    out("== the run's branch against main");
-    let branch = to_its_end(reads.branch(n, out), out);
-    // Work a developer left uncommitted sits in the workspace's own
-    // worktree, whose git link names the container's path: read it
-    // against main with a scratch index, so nothing in the workspace
-    // changes.
-    out("== uncommitted work in the kept worktree");
-    let uncommitted = to_its_end(reads.uncommitted(n, out), out);
-    // The host's sections are printed all the same; a label change or a
-    // park comment not read is never taken for none, and neither is a section
+    out("== the run's branch and its uncommitted work");
+    out(WORK_NOT_READ);
+    // The failing checks are printed all the same; a label change or a
+    // park comment not read is never taken for none, and neither are checks
     // that broke off.
-    match (park, failing, branch, uncommitted) {
-        (true, Some(_), Some(_), Some(rc)) => rc,
+    match (park, failing) {
+        (true, Some(rc)) => rc,
         _ => 2,
     }
 }
@@ -773,14 +761,6 @@ impl ParkReads for Tehas<'_> {
 
     fn failing(&self, n: u64, _: &mut dyn FnMut(&str)) -> Result<u8, NotRead> {
         self.shown_on_host(&FAILING.replace("@N@", &n.to_string()))
-    }
-
-    fn branch(&self, n: u64, _: &mut dyn FnMut(&str)) -> Result<u8, NotRead> {
-        self.shown_on_host(&BRANCH.replace("@N@", &n.to_string()))
-    }
-
-    fn uncommitted(&self, n: u64, _: &mut dyn FnMut(&str)) -> Result<u8, NotRead> {
-        self.shown_on_host(&UNCOMMITTED.replace("@N@", &n.to_string()))
     }
 }
 
@@ -1516,14 +1496,9 @@ impl<'a> Tehas<'a> {
 /// The gate lines of the issue's newest run, on the host.
 const FAILING: &str = r#"w=~/tehas/work/*-@N@; r=$(ls -t ~/tehas/logs/work-@N@-*.jsonl 2>/dev/null | head -1); echo "run ${r:-none}"; [ -n "$r" ] || exit 0; out=$(grep -rhoE 'FAILED: [^\\"]{0,200}|FAIL  [^\\"]{0,120}' $w/.pi/work-state $w/.pi/lean-state "$r" "$r.err" 2>/dev/null | sed -E 's/\\n.*//; s/ +(ok|skip|FAIL) {2,}.*//' | grep -v 'marker found)' | sort | uniq -c | sort -rn | head -15); echo "${out:-none: for a baseline-red park, run the gate on the base in a scratch checkout (README)}""#;
 
-/// The run's branch against main, in its kept workspace: the one that the lean driver's
-/// worktree is on, by git's own record of it, since the worktree's link names the
-/// container's path. A run of the driver before 2.4 has its branch by the name alone.
-const BRANCH: &str = r#"cd ~/tehas/work/*-@N@ 2>/dev/null && b=$(sed -n 's,^ref: refs/heads/,,p' .git/worktrees/lean-@N@/HEAD 2>/dev/null || :) && b=${b:-$(git branch --list 'feature/issue-@N@-*' | sed 's/^[*+ ]*//' | head -1)} && [ -n "$b" ] && echo "$b" && git diff --stat main..."$b" | tail -8 && git status --short | head -5"#;
-
-/// Uncommitted work in the kept worktree, the lean driver's before an older one's, read with a
-/// scratch index.
-const UNCOMMITTED: &str = r#"w=$(ls -d ~/tehas/work/*-@N@ 2>/dev/null | head -1); t=$(ls -d $w/.worktrees/lean-@N@ $w/.worktrees/issue-@N@-* 2>/dev/null | sort -r | head -1); [ -n "$t" ] || { echo none; exit 0; }; i=$(mktemp); cd "$t" && GIT_INDEX_FILE=$i git --git-dir=$w/.git --work-tree=. read-tree main && GIT_INDEX_FILE=$i git --git-dir=$w/.git --work-tree=. diff --stat main -- . ':!console/target*' ':!target' | tail -8; rm -f $i"#;
+/// What park-evidence says in the place of the run's branch: the factory's
+/// manual says how its work is taken out of a kept workspace.
+const WORK_NOT_READ: &str = "not read: take the branch out as the factory's manual says, under Troubleshooting, \"Taking work out of a kept workspace\"";
 
 /// The dispatcher and refresh logs, replayed from the mark and then
 /// followed.
