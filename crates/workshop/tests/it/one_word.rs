@@ -363,6 +363,56 @@ async fn the_chat_of_a_public_repository_reaches_who_is_signed_in_alone() {
     }
 }
 
+/// Nobody signed in finds what a person or an agent wrote of a public factory, nor
+/// who a person is, on the status or beside the factories' names: no blocker, no
+/// problem, no hold, no alert's text, no error. That there is a problem is said, in
+/// words of the workshop's own. Who is signed in and may read it finds each.
+#[tokio::test]
+async fn nobody_is_told_what_was_written_of_a_public_factory() {
+    let r = told().await;
+    let public: Arc<dyn Site> = Arc::new(FakeSite::new(&World::new()));
+    let sites = BTreeMap::from([(OPEN.to_owned(), public)]);
+    r.app.read_public_words(&sites).await;
+    let jules = r.doors.handle(r.jules.clone());
+    let get = async |path: &str, who: Option<&str>| {
+        let got = r.doors.get(path, who).await;
+        assert_eq!(got.status, 200, "{path}: {got:?}");
+        got.json()
+    };
+    let w = word(OPEN);
+    let written = ["blocker", "problem", "alert", "fails", "line"].map(|t| format!("{t} {w}"));
+    let written = written.into_iter().chain([
+        format!("fault annex {w}"),
+        format!("person-{w}"),
+        format!("https://example.org/{w}"),
+    ]);
+    let own = |status: &serde_json::Value| {
+        let all = status["pools"].as_array().unwrap().iter();
+        let mut all = all.flat_map(|p| p["factories"].as_array().unwrap());
+        all.find(|f| f["name"] == OPEN).expect("its row").clone()
+    };
+    let (theirs, status) = (
+        get("/v1/status", Some(&jules)).await,
+        get("/v1/status", None).await,
+    );
+    let known = get("/v1/known", None).await;
+    assert!(known.to_string().contains(OPEN), "{known}");
+    for text in written {
+        let is_use = text.starts_with("person-");
+        let there = theirs.to_string().contains(&text);
+        assert!(is_use || there, "who may read it does not find {text:?}");
+        for (path, said) in [("status", &status), ("known", &known)] {
+            assert!(!said.to_string().contains(&text), "{path}: {text}");
+        }
+    }
+    let row = own(&status);
+    // The status has it for nobody at all.
+    assert!(own(&theirs)["hold"].is_null() && row["hold"].is_null());
+    assert_eq!(row["problem"], "It has a problem.");
+    let none = row["blockers"].as_array().is_none_or(Vec::is_empty);
+    assert!(none && row["stuck"] == true, "{row}");
+}
+
 /// The chat's calls tell nobody signed in which names are factories: one with
 /// a public repository, one with a private one, one without a chat and a name
 /// that is none are answered the same.
