@@ -6743,7 +6743,7 @@ impl App {
         if matches!(what, Press::Pull { .. })
             && let Err(r) = self.may_move(name, person)
         {
-            return *r;
+            return *logbook::wrote_nothing(r);
         }
         let Some(sites) = m.sites.get(name) else {
             return error(
