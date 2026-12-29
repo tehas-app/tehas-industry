@@ -232,6 +232,30 @@ fn an_asked_refresh_holds_an_issue_whose_paths_meet_it() {
     assert_eq!(rank(&[999]).ranked, vec![5, 6]);
 }
 
+/// Two issues of tehas 2.4 whose spec blocks name the same file do not start together.
+#[test]
+fn issues_whose_spec_blocks_meet_do_not_start_together() {
+    let ready = |n: u64, path: &str| {
+        let body = format!("```pi-spec v1\n{{\"scope\": {{\"paths\": [\"{path}\"]}}}}\n```\n");
+        json!({"number": n, "labels": {"nodes": [{"name": "tehas:ready"}]}, "comments": {"nodes": []}, "body": body})
+    };
+    let issues = [
+        ready(4, "src/q.rs"),
+        ready(5, "src/"),
+        ready(6, "docs/x.md"),
+    ];
+    let order = Order {
+        priority: vec![],
+        epics: vec![],
+        loose: vec![4, 5, 6],
+    };
+    let paths = open_work::issue_paths(&items(&issues));
+    let v = view(&issues, &none(), &markers());
+    let got = queue::rank(&order, &v, 3, &paths, &Default::default());
+    assert_eq!(got.ranked, vec![4, 6]);
+    assert_eq!(got.held[&5].with, 4);
+}
+
 #[test]
 fn a_stopped_cycle_with_a_pull_request_is_stuck() {
     let needs = "needs-human-attention";

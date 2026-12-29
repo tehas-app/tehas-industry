@@ -32,6 +32,79 @@ fn a_paths_list_is_read_in_the_factorys_form() {
     );
 }
 
+/// The block a cycle of tehas 2.4 works from, with `scope` in it.
+fn block(scope: &str) -> String {
+    format!(
+        "Fix it.\n\n```pi-spec v1\n{{\n  \"problem\": \"p\",\n  \"criteria\": [],\n  \
+         \"scope\": {scope},\n  \"size\": \"S\"\n}}\n```\n"
+    )
+}
+
+#[test]
+fn the_scope_of_a_spec_block_is_read() {
+    let scope = r#"{ "paths": ["console/cycle/src/main.rs", "./docs/", "Makefile"], "out": ["src/no.rs"] }"#;
+    let named = v(&["Makefile", "console/cycle/src/main.rs", "docs/"]);
+    assert_eq!(paths(&block(scope)), named);
+    // As the code host may give it, and with the rule of dashes that pi-rukas writes.
+    assert_eq!(paths(&block(scope).replace('\n', "\r\n")), named);
+    assert_eq!(paths(&block(scope).replace("v1\n", "v1\n---\n")), named);
+    // A span beside it may only mention a file, as beside a list.
+    assert_eq!(paths(&format!("See `src/b.rs`.\n{}", block(scope))), named);
+}
+
+#[test]
+fn a_scope_and_a_list_are_read_together() {
+    let body = format!(
+        "One [paths: `lib/a.sh`].\n{}",
+        block(r#"{"paths": ["src/a.rs"]}"#)
+    );
+    assert_eq!(paths(&body), v(&["lib/a.sh", "src/a.rs"]));
+}
+
+/// The scope is free text to the driver, so a pattern in it is held as the folder it is in.
+#[test]
+fn a_pattern_in_a_scope_is_its_folder() {
+    let body = block(r#"{"paths": ["src/**", "docs/*.md", "crates/queue/src/{a,b}.rs", "*.md"]}"#);
+    assert_eq!(paths(&body), v(&["crates/queue/src/", "docs/", "src/"]));
+}
+
+#[test]
+fn a_block_that_names_no_path_leaves_the_text_to_be_read() {
+    for scope in [
+        "{}",
+        r#"{"paths": []}"#,
+        r#"{"paths": "src/a.rs"}"#,
+        r#"{"paths": [1]}"#,
+        "null",
+    ] {
+        let body = format!("Change `src/b.rs`.\n{}", block(scope));
+        assert_eq!(paths(&body), v(&["src/b.rs"]), "{scope}");
+    }
+    let cut = "Change `src/b.rs`.\n```pi-spec v1\n{\"scope\": {\"paths\": [\"src/a.rs\"]}\n```\n";
+    assert_eq!(paths(cut), v(&["src/b.rs"]));
+}
+
+/// A block shown as an example, or of another name, is no brief of the issue.
+#[test]
+fn a_quoted_or_a_renamed_block_is_not_read() {
+    let own = block(r#"{"paths": ["src/a.rs"]}"#);
+    for body in [
+        format!("````markdown\n{own}````\n"),
+        own.replace("pi-spec v1", "pi-spec-example v1"),
+        own.replace("pi-spec v1", "json"),
+        own.replace("```", "~~~"),
+        own.replace("```pi", "    ```pi"),
+    ] {
+        assert!(paths(&body).is_empty(), "{body}");
+    }
+    // The brief behind an example is still read.
+    let both = format!(
+        "````markdown\n{}````\n{own}",
+        block(r#"{"paths": ["src/x.rs"]}"#)
+    );
+    assert_eq!(paths(&both), v(&["src/a.rs"]));
+}
+
 #[test]
 fn a_list_wins_over_spans_that_only_mention_files() {
     let body = "Change [paths: `src/a.rs`]. Out of scope: `AGENTS.md`, `src/b.rs`.";
