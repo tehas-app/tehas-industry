@@ -5,6 +5,7 @@
 use super::{output, say, tell, timed, Host, Mode, Plan};
 use crate::store::merged;
 use std::process::{Command, Stdio};
+use tehas_core::git_call::{self, At};
 use tehas_core::plugin::hosts::shipped;
 use tehas_core::release;
 
@@ -36,9 +37,7 @@ tehas_load && tehas_require_instance_settings
 "#;
 
 fn git(checkout: &str) -> Command {
-    let mut cmd = Command::new("git");
-    cmd.args(["-C", checkout]);
-    cmd
+    git_call::git(At::Checkout(checkout.as_ref()))
 }
 
 /// A question git answers on standard output, or nothing.
@@ -141,8 +140,13 @@ pub(crate) fn pull(host: &Host, plan: &mut Plan) -> u8 {
         return 1;
     }
 
-    let (rc, said) =
-        merged(timed(FETCH_LIMIT, "git").args(["-C", checkout, "fetch", "--prune", "origin"]));
+    let (rc, said) = merged(
+        git_call::by(
+            |git| timed(FETCH_LIMIT, git),
+            At::Checkout(checkout.as_ref()),
+        )
+        .args(["fetch", "--prune", "origin"]),
+    );
     if rc != 0 {
         tell("checkout: could not fetch from origin; nothing was changed");
         if rc == 124 {
@@ -319,6 +323,20 @@ mod tests {
         let mut plan = Plan::default();
         assert_eq!(pull(&host(&d.0), &mut plan), 1);
         assert_eq!(head(&checkout), before);
+    }
+
+    #[test]
+    fn no_program_of_the_checkout_is_run() {
+        let d = dir("pull-monitor");
+        let checkout = behind(&d.0);
+        let marker = d.0.join("ran");
+        tehas_core::testing::names_programs(&checkout, &marker).unwrap();
+        // git itself runs it.
+        run(&checkout, &["status", "--porcelain"]);
+        assert!(marker.exists(), "the fixture's programs do not run");
+        std::fs::remove_file(&marker).unwrap();
+        assert_eq!(pull(&host(&d.0), &mut Plan::default()), 0);
+        assert!(!marker.exists(), "a program of the checkout ran");
     }
 
     #[test]

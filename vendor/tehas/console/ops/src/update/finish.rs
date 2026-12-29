@@ -21,8 +21,9 @@ use std::fs;
 use std::io::{self, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use tehas_core::exit;
+use tehas_core::git_call::{self, At};
 use tehas_core::kept;
 
 /// What `run` gives install.sh. It runs it; this says so.
@@ -519,9 +520,7 @@ impl Run<'_> {
             return;
         }
         let (rc, clone) = output(
-            Command::new("git")
-                .arg("-C")
-                .arg(self.host.home.join("repos/pi-rukas"))
+            git_call::git(At::Checkout(&self.host.home.join("repos/pi-rukas")))
                 .args(["rev-parse", "HEAD"])
                 .stderr(Stdio::null()),
         );

@@ -12428,7 +12428,7 @@ EOF
 const BOOTSTRAP_PINS: &[(&str, &str)] = &[
     (
         "bootstrap.sh",
-        "ff2dfdbd3e91f993629ae929324b324cffcfc0dbf3f89d5ccf88499c0a93bfb3",
+        "f22e99b467d633d1066f848c67a2b1dcf1d00ad4cce73d2540f9fe029aa936dc",
     ),
     (
         "host/versions.env",

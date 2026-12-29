@@ -28,6 +28,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 use tehas_core::file::{write_atomic, Temp};
+use tehas_core::git_call::{self, At};
 use tehas_core::home::{Home, State};
 use tehas_core::kept;
 use tehas_core::release::Package;
@@ -592,9 +593,7 @@ fn checkout_tag(dir: &Path) -> String {
         return String::new();
     }
     let (rc, tag) = output(
-        timed(API_LIMIT, "git")
-            .arg("-C")
-            .arg(dir)
+        git_call::by(|git| timed(API_LIMIT, git), At::Checkout(dir))
             .args([
                 "describe",
                 "--tags",

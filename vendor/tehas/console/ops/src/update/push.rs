@@ -20,6 +20,7 @@ use super::timed;
 use std::env;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use tehas_core::git_call::{self, At};
 use tehas_core::mask::mask;
 
 /// One answer of tehasbot adapter-token.
@@ -114,10 +115,8 @@ fn last(said: &str, what: &str) -> Vec<String> {
 /// The dry-run push, with the token in its environment and no helper but this
 /// command's.
 fn push(tree: &Path, token: &str) -> Command {
-    let mut git = timed(PUSH_LIMIT, "git");
-    git.arg("-C")
-        .arg(tree)
-        .args(["-c", "credential.helper=", "-c", &helper()])
+    let mut git = git_call::by(|git| timed(PUSH_LIMIT, git), At::Checkout(tree));
+    git.args(["-c", "credential.helper=", "-c", &helper()])
         .args(["push", "--dry-run", "origin", REFSPEC])
         .env(TOKEN_VAR, token)
         .env("GIT_TERMINAL_PROMPT", "0")
@@ -259,6 +258,7 @@ pub(crate) fn repo() -> String {
 mod tests {
     use super::*;
     use std::collections::VecDeque;
+    use tehas_core::git_pins::PINS;
 
     /// The answers a test gives, in order, and the calls it was asked.
     #[derive(Default)]
@@ -337,34 +337,30 @@ mod tests {
                 "To https://github.com/acme/widget.git\n * [new branch] HEAD -> tehas-preflight",
             ),
         ]);
-        let got = prove_of(
-            Path::new("/h"),
-            Path::new("/h/repos/widget"),
-            &mut sh,
-            false,
-            false,
-        );
+        // git is asked for its version there.
+        let d = tehas_core::testdir::TestDir::new("push-words");
+        let got = prove_of(Path::new("/h"), d.path(), &mut sh, false, false);
         assert_eq!(got, Proof::Pushes("acme-factory[bot]".into()));
         assert!(got.starts());
         let calls: Vec<&[String]> = sh.asked.iter().map(|(w, _)| &w[4..]).collect();
         assert_eq!(calls[0], ["/h/bin/tehasbot", "adapter-token", "--check"]);
         assert_eq!(calls[1], ["/h/bin/tehasbot", "adapter-token", "--cycle"]);
-        assert_eq!(
-            calls[2],
-            [
-                "git",
-                "-C",
-                "/h/repos/widget",
-                "-c",
-                "credential.helper=",
-                "-c",
-                helper().as_str(),
-                "push",
-                "--dry-run",
-                "origin",
-                REFSPEC
-            ]
-        );
+        let (at, helper) = (d.path().display().to_string(), helper());
+        let front = ["git", "-C", &at];
+        let words = [
+            "-c",
+            "credential.helper=",
+            "-c",
+            &helper,
+            "push",
+            "--dry-run",
+            "origin",
+            REFSPEC,
+        ];
+        assert!(calls[2].starts_with(&front.map(String::from)));
+        assert!(calls[2].ends_with(&words.map(String::from)));
+        let pins = &calls[2][front.len()..calls[2].len() - words.len()];
+        assert_eq!(pins[..PINS.len()], *PINS);
         // Each call is bounded, and the token is in no word, only in git's
         // environment.
         for (words, _) in &sh.asked {
@@ -373,6 +369,60 @@ mod tests {
         }
         assert_eq!(sh.asked[2].1.as_deref(), Some("ghs_cycle"));
         assert_eq!(sh.asked[0].1, None);
+    }
+
+    /// The one push of a host with the token in its environment: the checkout's
+    /// pre-push gets neither, and the answer is what it was.
+    #[test]
+    fn the_push_check_runs_no_hook_of_the_checkout_and_still_answers() {
+        let d = tehas_core::testdir::TestDir::new("push-hook");
+        let (home, tree, ran) = (d.join("home"), d.join("tree"), d.join("ran"));
+        let git = |args: &[&str]| {
+            Command::new(tehas_core::testing::GIT_BIN)
+                .arg("-C")
+                .arg(d.path())
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+                .args(args)
+                .output()
+                .unwrap()
+                .status
+                .success()
+        };
+        assert!(git(&["init", "-q", "--bare", "origin.git"]));
+        assert!(git(&["clone", "-q", "origin.git", "tree"]));
+        let empty = ["-C", "tree", "commit", "-q", "--allow-empty", "-m", "one"];
+        assert!(git(&empty));
+        std::fs::create_dir_all(home.join("bin")).unwrap();
+        let bot = "#!/bin/sh\n[ \"$2\" = --cycle ] && echo ghs_cycle || echo 'acting as bot'\n";
+        tehas_core::testing::write_exe(tehasbot(&home), bot).unwrap();
+        let hook = format!(
+            "#!/bin/sh\necho \"${{{TOKEN_VAR}}}\" >'{}'\n",
+            ran.display()
+        );
+        std::fs::create_dir_all(tree.join(".git/hooks")).unwrap();
+        tehas_core::testing::write_exe(tree.join(".git/hooks/pre-push"), hook).unwrap();
+        // git itself runs it.
+        assert!(git(&[
+            "-C",
+            "tree",
+            "push",
+            "-q",
+            "--dry-run",
+            "origin",
+            REFSPEC
+        ]));
+        assert!(ran.exists(), "the fixture's hook does not run");
+        std::fs::remove_file(&ran).unwrap();
+
+        let proof = || prove_of(&home, &tree, &mut Real, false, false);
+        assert_eq!(proof(), Proof::Pushes("bot".into()));
+        assert!(!ran.exists(), "the checkout's hook ran");
+        std::fs::remove_dir_all(d.join("origin.git")).unwrap();
+        let refused = proof();
+        assert!(
+            matches!(&refused, Proof::Refused(who, said) if who == "bot" && !said.is_empty()),
+            "{refused:?}"
+        );
     }
 
     #[test]
