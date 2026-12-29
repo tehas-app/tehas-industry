@@ -2159,8 +2159,32 @@ found_rust() {
 found_vipune() { version_of vipune version; }
 found_oo() { version_of oo --version; }
 found_cbm() { version_of codebase-memory-mcp --version; }
+# git in <checkout>, with no hook and no file system monitor. The words are those
+# of console/core/src/git_pins.rs, and console/xtask/tests/git_starts.rs holds
+# them and the one text of this function.
+pinned_git() { # <checkout> <word>...
+  local dir=$1 name pins=(-c core.hooksPath=/dev/null -c core.fsmonitor=false
+    -c fetch.recurseSubmodules=false -c submodule.recurse=false)
+  shift
+  for name in applypatch-msg pre-applypatch post-applypatch pre-commit \
+    pre-merge-commit prepare-commit-msg commit-msg post-commit pre-rebase \
+    post-checkout post-merge pre-push pre-receive update proc-receive \
+    post-receive post-update reference-transaction push-to-checkout pre-auto-gc \
+    post-rewrite sendemail-validate fsmonitor-watchman p4-changelist \
+    p4-prepare-changelist p4-post-changelist p4-pre-submit post-index-change; do
+    pins+=(-c "hook.$name.enabled=false")
+  done
+  while IFS= read -r -d '' name; do
+    name=${name#hook.}
+    case $name in *.*) name=${name%.*} ;; *) name= ;; esac
+    pins+=("--config-env=hook.$name.enabled=TEHAS_HOOK_OFF")
+  done < <(unset GIT_CONFIG && git -C "$dir" config --name-only -z --get-regexp '^hook\.')
+  # 1 says that the settings hold none.
+  wait "$!" || [ "$?" = 1 ] || return 128
+  TEHAS_HOOK_OFF=false git -C "$dir" "${pins[@]}" "$@"
+}
 # What git says of the host's pi-rukas clone.
-rukas_git() { git -C "$TEHAS_HOME/repos/pi-rukas" "$@"; }
+rukas_git() { pinned_git "$TEHAS_HOME/repos/pi-rukas" "$@"; }
 # pi-rukas counts as there when the link Pi finds it by leads to the bundles of
 # the clone, which are newer than its files but the hidden ones and those a build
 # makes, and those are the commit's. A run takes that link away before it moves
@@ -2218,6 +2242,18 @@ found_pi_tree() { found_npm pi found_pi "$PI_LOCK_SHA256"; }
 found_ctx7_tree() { found_npm ctx7 found_ctx7 "$CTX7_LOCK_SHA256"; }
 found_parallel_tree() { found_npm parallel-web-cli found_parallel "$PARALLEL_CLI_LOCK_SHA256"; }
 
+# The newest git that tehas was tried with, as console/core/src/git_pins.rs has
+# it. `check` says one that is newer; it changes no exit status.
+git_tried=2.56
+git_note() { # <version found>
+  local found=${1%.*}
+  if [ -z "$found" ]; then
+    echo "note: the version of git could not be read"
+  elif [ "$found" != "$git_tried" ] && [ "$(printf '%s\n' "$found" "$git_tried" | sort -V | tail -n 1)" = "$found" ]; then
+    echo "note: git $1 is newer than $git_tried, the newest that tehas was tried with"
+  fi
+}
+
 do_check() {
   local rc=0 name want found tool part
   home_paths
@@ -2253,6 +2289,7 @@ EOF
       rc=1
     fi
   done
+  ! command -v git >/dev/null 2>&1 || git_note "$(version_of git --version)"
   check() { # name command...
     local name=$1
     shift
@@ -2520,12 +2557,12 @@ install_rukas() {
   fi
   if [ -d "$dir/.git" ]; then
     # A clone made before the repository changed still points at the old one.
-    why=$(git -C "$dir" remote set-url origin "$PI_RUKAS_REPO" 2>&1) ||
+    why=$(rukas_git remote set-url origin "$PI_RUKAS_REPO" 2>&1) ||
       die "cannot point the pi-rukas clone in $dir at $PI_RUKAS_REPO: ${why:-git gave no reason}"
     # --force: upstream re-points a release tag now and then, and git refuses
     # one that would move a tag the clone already has. The clone is only a copy
     # of upstream, so its tags follow upstream. Git's own words are the report.
-    again "the pi-rukas tags" with_why git -C "$dir" fetch --tags --force origin ||
+    again "the pi-rukas tags" with_why rukas_git fetch --tags --force origin ||
       die "git fetch --tags --force failed for the pi-rukas clone in $dir: ${why:-git gave no reason}"
   else
     mkdir -p "$TEHAS_HOME/repos"
@@ -2537,7 +2574,7 @@ install_rukas() {
   again "pi-rukas $rukas_want" with_why "$(console_of)" rukas fetch "$dir" "$rukas_want" || die "$why"
   # From here to the last line Pi finds no pi-rukas (found_rukas).
   why=$(rm -f "$loads" 2>&1) || die "cannot take away the link $loads: $why"
-  why=$(git -C "$dir" checkout -q "$rukas_want" 2>&1) ||
+  why=$(rukas_git checkout -q "$rukas_want" 2>&1) ||
     die "git checkout of $rukas_want failed in the pi-rukas clone in $dir: ${why:-git gave no reason}"
   why=$(rukas_git rev-parse HEAD 2>&1) || true
   [ "$why" = "$rukas_want" ] || die "the pi-rukas clone in $dir is on ${why:-no commit}, not on $rukas_want"

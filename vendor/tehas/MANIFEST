@@ -2,9 +2,9 @@
 # `cargo xtask tehas pull <tag>`. Never edit this folder by hand:
 # run the step with the new tag. `cargo xtask tehas check` pulls
 # the tag again and compares.
-tag v2.4.0-alpha.1
-commit 296a0f60a6b2e7fbf857fa0be0d0a4313f4a222a
-release tehas-v2.4.0-alpha.1-linux-x86_64.tar.gz 125da7d4da7d6f15440a37a5d4a3074b2671a23c43921660fcf659e5862ea348
+tag v2.4.0-alpha.2
+commit eef39adc18a12956853fd0cad492afe6f87fbf97
+release tehas-v2.4.0-alpha.2-linux-x86_64.tar.gz 8a1dacb0ce40ef5dd07a2a38e6cbb04f8dd9480173d1f8cc6148d8b24bea4a88
 file c0e69c21a78b60c7163402ee00848dab851eaad9eb21d67e04f56e1feae08f72 LICENSE
 file 3b3e4fbb91a6f6d370cfa5997962790851f2fe1c68931aacbba1ed6a9bc1231e NOTICE
 file a2010f343487d3f7618affe54f789f5487602331c0a8d03f49e9a7c547cf0499 api/LICENSE
@@ -446,7 +446,7 @@ file e595107e3ef6556bfe9212420cde4a244d59652c11a4688f444a9984bd0de523 api/wit/pl
 file 0dcb5094930f3df8b1ac67ccad11398ddcd3a5c5ac408a13164f558243731f7f api/wit/shapes-2.0.0.txt
 file 46be06dddd8586ccfc4cca8e6c639acbd6dad5d91265f96dd62f36c9b204607f api/wit/test.wit
 file 874018a6d5cb41af2da74cad53887e75e2f04489425b97fd96ce8c1b6d4c3e0d api/work-order.schema.json
-file ff2dfdbd3e91f993629ae929324b324cffcfc0dbf3f89d5ccf88499c0a93bfb3 bootstrap.sh
+file f22e99b467d633d1066f848c67a2b1dcf1d00ad4cce73d2540f9fe029aa936dc bootstrap.sh
 file 0cf3f03bbebbe9a75716e3b000e5585aeb78094dc9c7bd620ed679f28f0bd5c0 console/adapter-api/Cargo.toml
 file 1ac89724e3fb83b31d83fc0656f9d1dc6214cef3bca3b9d0a19d05090373bcf1 console/adapter-api/build.rs
 file 171d97a062f7230762579edcd03895b0200577f32a87d4573ebe1295b0ecae41 console/adapter-api/src/bin/serve_fake.rs
@@ -546,13 +546,13 @@ file 9b666b477ce078256ff537dff34a1ee24471cec25af37843010112a8017720c5 console/ad
 file a73f3f4165abe3bf764ecd2e83bcebe534fbb8e1275696102f1f1853a01d9c7a console/ops/src/update/adapter.rs
 file 20433f98f03067b60230a48b5f10975fc5992c4ab047bf306a8d5df640515afe console/ops/src/update/ahead.rs
 file f57736cc0df70f16708c43163febe30afaca1b4d38595b91894a4cbebd3b51e9 console/ops/src/update/assets.rs
-file e13605634bf217f0a969c7a5a59c3486bd387796d381248ae5a0c3eb1b15948f console/ops/src/update/back.rs
+file cd8315032a1f04e52e285c29feba26eb7568987971b408d4b0236d005de6b87b console/ops/src/update/back.rs
 file 8309a6472fa394e09f27c7fabb9f42fa5ef6c59426db18b6042cb48e908c9020 console/ops/src/update/carry.rs
-file 71134f7a18686295b044be5ae4ebd0625c611a1c5e4c2047861c9cd8c879c679 console/ops/src/update/checkout.rs
+file 2746a129b8248ebba3b4e84cb315320d13a4351a0ddf9748ee46e616bf51d237 console/ops/src/update/checkout.rs
 file 836f5408f3727635fb4b7b8f2fc986a2b3d7982c75105f186aca32ebc6a9c2d2 console/ops/src/update/entry.rs
 file fe57c7c2003453a70b35cdec720aacfd319222c1facac79845b01e448dd5ea46 console/ops/src/update/files.rs
 file 36583305ffae1077eb7637bc232e9babf1f7961f9450d13c35a7fca74b8efbe3 console/ops/src/update/findings.rs
-file abfa32bba6bf18961e1a693f021f46416015831639be81a039bc0d0fcceaacb1 console/ops/src/update/finish.rs
+file 1f41d2fa73e4a3f92d7f35bbb7830e15faa5c947f1a1e7362be42af673e41f46 console/ops/src/update/finish.rs
 file becf0bcd7c74c8156f6602d39ead25e6e767793208e6a3aa61975532f6dcd87a console/ops/src/update/host.rs
 file 39c68038a6c9b475d79d68e0c36ac6b53ffbbb9ba33ab9b80e6cca551ba085fb console/ops/src/update/judge.rs
 file 23df44792158d9c27d77c2238e5be7589e6abba95a76ff494f29b70981304f83 console/ops/src/update/kit.rs
@@ -562,9 +562,9 @@ file e6eda8afbdecfbd530f89e1e8c1f7275763db2c6138c74cc76ce848afb9ac303 console/op
 file c99c1f3a868510ac3a6464e1e74d533632e54b4cb142afc58b100713f2f5d67d console/ops/src/update/pages.rs
 file 4d8e7e46a2a85984f6fb6e42a58819c2ee492e757af89887fb244d974579e72d console/ops/src/update/pi.rs
 file 7b0634de20d8bbc9db2c9c655761df2658fb2a24e8034b2e28426f6e522ebbc4 console/ops/src/update/programs.rs
-file bb959e8cfb4c973707a9aac3dc9b93fe72edd41dec3bd4af28fd660cc0fc5ae7 console/ops/src/update/push.rs
+file 5efbfe94ae61516ac99bac126756fb3c85475f330ff757a553d9058739df36fb console/ops/src/update/push.rs
 file e72d0b1450cff9cc23d88788899d2a2a380e435cf1afc378e7511f53680e6068 console/ops/src/update/rehearsal.rs
-file 1a03adee0b3749d345126dbd9954a592eb9cc1b8c57ca76ce5c52f7e6d7a8dbb console/ops/src/update/release.rs
+file 473d48a4f946c04205a99be6ea72cdf440bb085eee16b3773eaa285a5e97ed05 console/ops/src/update/release.rs
 file 4b076d1b08e5c266706cadb4a2889ed923f6ba11c71ca33d06b242126ce7ac19 console/ops/src/update/report.rs
 file 40194d2ffba6bf5465afa62da86ca2428c880bab6f422e254d39cb6e0d8356ea console/ops/src/update/retired.list
 file 5e71f41a5f00c5f1d15df689f34e59a151bd68d9b5e6fae93bf11efd4b1a5a8c console/ops/src/update/root.rs
@@ -572,7 +572,7 @@ file 33f3430e06d3ebbb0a7e4913ab08db2518fb024e5dc342f3e14da3295df55b51 console/op
 file 466b883a5fa7ffdeefaa27471a5a0333ba6eaf205fdad4aabba8a455e7085712 console/ops/src/update/sandbox.rs
 file 8e3e80f49f6422dd75693688afc0ed98c57566f0997b342aa204c1aeaee72a83 console/ops/src/update/sources.rs
 file 59d02d9123994ff1ed8ed169266e36c0cb95af774ad657e78a03ea3639aa6dfe console/ops/src/update/steps.rs
-file 3040e2e287255d8c4ddf2cfc5b5aa87273f8f9759ad50ebd312dafbfa3bdf912 console/ops/src/update/tree.rs
+file a0e11f4fc0e5412ffb171b3221b5e43701dde0741410f8ef17bb7351056866ed console/ops/src/update/tree.rs
 file dcb3abef2bc44e9dc6da3e88593884784e75d270c4d1f78f50016b2bdb03465b console/ops/src/update/types.rs
 file c028591ed20a5ec8723d0145d22f32d9469c53f49a56d2bd5a0b2fe3212dd6f1 console/ops/src/update/wait.rs
 file 0e1fffa106fe23a44bc470876ea649e61185c11439d9ff90e4da6175200b8ff0 console/ops/src/update/way.rs
