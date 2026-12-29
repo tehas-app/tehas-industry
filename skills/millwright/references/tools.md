@@ -12,7 +12,7 @@ rules bind as if they were in `SKILL.md`. Paths are from the skill's folder.
 | `scripts/factory status` | The factory's state: running, queued, stopped, free slots, health |
 | `scripts/factory decisions [n]` | The scheduler's last decisions: what it started, skipped and why |
 | `scripts/factory history [issue]` | Ended runs, one JSON object a line |
-| `scripts/factory park-evidence <issue>` | Why the last run stopped: its cap, the failing checks, its branch, and work left uncommitted in its kept worktree |
+| `scripts/factory park-evidence <issue>` | Why the last run stopped: its cap and the failing checks. The run's branch and its uncommitted work are not read |
 | `scripts/factory follow` | Live events, one line each, until the stream ends |
 | `scripts/factory disk [--full]` | Free and total per file system; with `--full`, where the space went (`millwright-disk`) |
 | `scripts/factory clean [--dry-run]` | One run of the factory's own cleaner, or what it would take |

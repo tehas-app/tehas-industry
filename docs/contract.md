@@ -3349,7 +3349,7 @@ command line on the host is the same: `ssh` to `MW_SSH_USER` at
 `MW_SSH_HOST`, `source ~/tehas/env.sh; tehas/bin/tehas <args>`, the same
 arguments, each now single-quoted for the far side's shell
 (`factory_api::factory::quote`), so a word reaches tehas whole. The GAP reads of the factory's files (`decisions`, `follow`,
-the sweep's held issues, `park-evidence`'s workspace sections, `eras`'
+the sweep's held issues, `park-evidence`'s failing checks, `eras`'
 images) are shell lines over the same login, as before, a written
 departure to 2.1 (#2027). `clean` is the factory API's `tehasbot clean`
 (see "Adopt and the millwright's clean ask the factory API"). Settings
@@ -5260,6 +5260,14 @@ before its release, and a later patch is newer.
 | The gateway takes the label off whose name has a slash inside, for `adapter` and `person` in version 2; it answered `400` with `protocol` | behaviour | Factories behind the gateway (tehas-app/tehas-factory#5752) |
 | `industry om intake` writes a draft again only once a write whose answer was lost can no longer land: 120 s and then the settle time that the adapter's entry names, 60 s for GitHub's. Until then it says until when it waits and exits 1. It looks for an elevation among the comments of its issue before it writes one again | behaviour, exit status, log line | Operators, and scripts that run `om intake` |
 | Millwright goes by a comment of its own account or of the factory's bot only in the words that account wrote. Where another account than its writer may have edited one that says how the issue stopped, or an account that may not start an issue one that may have said that it was started, millwright starts nothing on that issue by itself: a person's `tehas:ready` starts it, and in the first case a person's answer to its question too | behaviour | People on an issue that waits |
+
+No `factory-api` item and no name of the surface changes.
+
+### What 2.3.3 changes
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| `industry-millwright factory park-evidence <issue>` over ssh ends with one section, `== the run's branch and its uncommitted work`, in the place of `== the run's branch against main` and `== uncommitted work in the kept worktree`. It says that they are not read and names the page of the factory's manual on taking work out of a kept workspace. Its exit is that of the failing checks, which was the last section's. Over MCP the verb never gave them | output removed | The millwright's agent. The skill no longer sends it to them |
 
 No `factory-api` item and no name of the surface changes.
 
