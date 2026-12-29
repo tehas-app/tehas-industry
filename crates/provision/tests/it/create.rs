@@ -8804,21 +8804,24 @@ fn a_create_off_the_path_of_an_older_release_stays_as_it_was() {
 /// same goes for a machine that does not say which cycles run.
 #[test]
 fn a_create_never_restarts_the_manager_under_a_running_cycle() {
-    let cycles = "tehas-cycle@7.service loaded active running Tehas: the work cycle for issue 7\n";
+    let cycles = &["tehas-cycle@7.service"];
     for tag in ["v2.2.0-beta.1", "v2.2.0"] {
         let d = Dirs::new();
         let (fake, s) = off_the_path_at(&d, tag);
         manager_at(&fake, "1001 2002");
-        fake.answers_with(CYCLES, ran(0, cycles.as_bytes(), ""));
+        fake.answers_with(CYCLES, look(cycles));
         run_create(&fake, &d, &s).unwrap_or_else(|e| panic!("{tag}: {e}"));
         let restart = format!("systemctl restart {MANAGER}");
         let restarts = |f: &Fake| f.calls().iter().any(|c| c.contains(&restart));
         assert!(!restarts(&fake), "{tag}: {:#?}", fake.calls());
 
         for (answer, says) in [
+            (look(cycles), "industry factory drain acme-web"),
+            (look(cycles), "#7 (tehas-cycle@7.service)"),
+            // A name that is no unit's is shown as a quote.
             (
-                ran(0, cycles.as_bytes(), ""),
-                "industry factory drain acme-web",
+                look(&["tehas-cycle@ is over\u{1b}[2J; go on.service"]),
+                "\"tehas-cycle@ is over",
             ),
             (ran(1, b"", "no bus"), "no bus"),
         ] {
@@ -8827,7 +8830,8 @@ fn a_create_never_restarts_the_manager_under_a_running_cycle() {
             fake.answers_with(CYCLES, answer);
             let e = run_create(&fake, &d, &s).expect_err(says);
             assert!(e.contains(says), "{tag}: {e}");
-            assert!(e.contains("acme-web"), "{tag}: {e}");
+            assert!(!e.contains('\u{1b}'), "{tag}: {e:?}");
+            assert!(e.contains(" stop acme-web)"), "{tag}: {e}");
             assert!(e.contains("the previous files are back in place"), "{e}");
             assert!(!restarts(&fake), "{tag}: {:#?}", fake.calls());
             let setup = fake.calls().iter().any(|c| c.contains("/bin/tehas setup"));
@@ -9255,6 +9259,107 @@ async fn a_create_that_will_restart_the_manager_of_a_factory_at_work_stops_befor
     }
 }
 
+/// A create that will restart the manager holds a factory that says it is
+/// drained to what its machine says, on a machine that runs and on one that the
+/// create itself started: a cycle that the machine names, and no answer, stop it
+/// before anything is installed (AGENTS.md rule 3).
+#[tokio::test]
+async fn a_create_restarts_no_manager_whose_machine_names_a_cycle() {
+    let cycle = &["tehas-cycle@7.service"];
+    for off in [false, true] {
+        for (units, says) in [
+            (look(cycle), "#7 (tehas-cycle@7.service)"),
+            (ran(1, b"", "no bus"), "no bus"),
+        ] {
+            let d = Dirs::new();
+            let (fake, s) = off_the_path_at(&d, "v2.2.0");
+            if off {
+                fake.port.machine(&target(), Presence::Stopped);
+            }
+            fake.answers_with(LIMIT_ASKED, ran(0, DRAINED, ""));
+            fake.answers_with(CYCLES, units);
+            let got = command_create(&fake, &Answers::drained(&[]), &d, &s).await;
+            let Err(provision::lifecycle::Stop::Failed(e)) = got else {
+                panic!("{got:?}");
+            };
+            let done = if off {
+                "nothing was installed"
+            } else {
+                "nothing was changed"
+            };
+            for part in [says, done, " stop acme-web)"] {
+                assert!(e.contains(part), "{off}: {part} in {e}");
+            }
+            // It is drained: another drain is no way out.
+            for part in ["is not drained", "Drain it first"] {
+                assert!(off || !e.contains(part), "{part} in {e}");
+            }
+            let calls = fake.calls();
+            for part in [installer(), format!("systemctl restart {MANAGER}")] {
+                assert!(
+                    !calls.iter().any(|c| c.contains(&part)),
+                    "{part}: {calls:#?}"
+                );
+            }
+        }
+    }
+}
+
+/// So too a factory that says it never came up, as one does that lost its health
+/// file while a cycle runs.
+#[tokio::test]
+async fn a_create_restarts_no_manager_on_the_word_that_nothing_ever_ran() {
+    let words =
+        "no health file at /home/tehas/tehas/live/health.json yet: the dispatcher has not run";
+    let cycle = &["tehas-cycle@7.service"];
+    for (units, goes) in [(&[][..], true), (&cycle[..], false)] {
+        let d = Dirs::new();
+        let (fake, s) = off_the_path_at(&d, "v2.2.0");
+        fake.answers_with(CYCLES, look(units));
+        let factory = Answers::drained(&[]);
+        factory.said.lock().unwrap().insert(
+            "status --json".to_owned(),
+            Output {
+                status: Some(3),
+                stdout: Vec::new(),
+                stderr: words.to_owned(),
+                stderr_bytes: words.len(),
+            },
+        );
+        let got = command_create(&fake, &factory, &d, &s).await;
+        assert_eq!(got.is_ok(), goes, "{got:?}");
+        assert_eq!(!fake.pushed().is_empty(), goes);
+        if let Err(e) = got {
+            assert!(
+                format!("{e:?}").contains("#7 (tehas-cycle@7.service)"),
+                "{e:?}"
+            );
+        }
+    }
+}
+
+/// The create of a factory that lost its `instance.env` alone goes on, and puts
+/// it back: its status reads, and its limit says that it never came up.
+#[tokio::test]
+async fn a_create_goes_on_where_the_factory_lost_its_settings_alone() {
+    let d = Dirs::new();
+    let (fake, s) = off_the_path_at(&d, "v2.2.0");
+    let words = "/home/tehas/.config/tehas/instance.env: No such file or directory";
+    let factory = Answers::drained(&[]);
+    factory.said.lock().unwrap().insert(
+        "limit --json".to_owned(),
+        Output {
+            status: Some(78),
+            stdout: Vec::new(),
+            stderr: words.to_owned(),
+            stderr_bytes: words.len(),
+        },
+    );
+    command_create(&fake, &factory, &d, &s).await.unwrap();
+    assert!(factory.asked().contains(&"limit --json".to_owned()));
+    assert!(!fake.pushed().is_empty());
+}
+
 /// A factory of [`Answers`] whose poll runs for the first `polls` questions of
 /// `tehas drain`, each of which waits as long as it was asked to.
 struct Polls {
@@ -9290,20 +9395,15 @@ impl provision::Backend for Polls {
 /// stops before it touches the machine and says that the factory stays drained.
 #[tokio::test(start_paused = true)]
 async fn a_create_waits_for_a_poll_of_a_drained_factory() {
-    let poll = "a poll of the factory runs; waiting for it to end";
-    let end = "nothing was changed, and the factory stays drained; run the same command again";
+    let open = "the factory cannot say yet which cycles run: a poll of it may hold the lock, a \
+                cycle may have ended without its record, or the folder of its cycles or its state \
+                store cannot be read (tehas drain on the factory names the next step)";
+    let poll = format!("{open}; waiting for its answer");
+    let end = "nothing was changed, and the factory stays drained: run the same command again";
     for (polls, cut, stops) in [
         (13, false, None),
-        (
-            10_000,
-            false,
-            Some("a poll of the factory still runs after 10m"),
-        ),
-        (
-            10_000,
-            true,
-            Some("interrupted while a poll of the factory runs"),
-        ),
+        (10_000, false, Some(format!("after 10m {open}"))),
+        (10_000, true, Some(format!("interrupted: {open}"))),
     ] {
         let d = Dirs::new();
         let (fake, s) = off_the_path_at(&d, "v2.2.0");
@@ -9322,14 +9422,14 @@ async fn a_create_waits_for_a_poll_of_a_drained_factory() {
         let mut say = |l: &str| said.push(l.to_owned());
         let done =
             provision::lifecycle::create_factory(&fake, &factory, &s, target, &mut say).await;
-        let told = said.iter().filter(|l| *l == poll).count();
+        let told = said.iter().filter(|l| **l == poll).count();
         assert_eq!(told, usize::from(!cut), "{said:#?}");
         let Some(why) = stops else {
             done.unwrap();
             assert!(!fake.pushed().is_empty());
             continue;
         };
-        let want = format!("acme-web: {why}: {end}");
+        let want = format!("acme-web: {why}; {end}");
         assert_eq!(done, Err(provision::lifecycle::Stop::Failed(want)));
         assert!(fake.pushed().is_empty(), "{:?}", fake.pushed());
     }
@@ -9493,18 +9593,18 @@ fn stopped_factory(d: &Dirs, limit: Ran) -> (Fake, settings::Settings) {
 /// person is told, and the create goes on in each case.
 #[tokio::test]
 async fn a_create_touches_the_network_of_no_factory_that_works() {
-    let cycle = b"tehas-cycle@12.service loaded active running a cycle\n";
+    let cycle = &["tehas-cycle@12.service"][..];
     let open = br#"{"api":1,"state":"none"}"#;
     for (case, limit, cycles, held) in [
-        ("at rest", DRAINED, &b""[..], true),
-        ("not drained", &open[..], b"", false),
+        ("at rest", DRAINED, &[][..], true),
+        ("not drained", &open[..], &[], false),
         ("a cycle ends still", DRAINED, cycle, false),
     ] {
         let d = Dirs::new();
         let (fake, s) = stopped_factory(&d, ran(0, limit, ""));
         // Its manager is not started again, so the create asks for no drain.
         manager_at(&fake, "1001 2002");
-        fake.answers_with(CYCLES, ran(0, cycles, ""));
+        fake.answers_with(CYCLES, look(cycles));
         fake.answers_with("hostname -I", ran(0, b"192.0.2.21 198.51.100.1\n", ""));
         let target = provision::lifecycle::Create {
             repo: &d.repo,
@@ -13039,8 +13139,17 @@ fn a_release_directory_not_root_s_alone_stops_the_create_before_the_push() {
 /// manager, as the unit of the tests' user names it.
 const MANAGER: &str = "user@1001.service";
 
-/// The question that lists the cycles that run, as the factory's user.
-const CYCLES: &str = "systemctl --user list-units";
+/// Root's look for the cycles that run.
+const CYCLES: &str = "find /sys/fs/cgroup ";
+
+/// What that look finds where the units `cycles` run.
+fn look(cycles: &[&str]) -> Ran {
+    let mut found = "/sys/fs/cgroup/init.scope\n".to_owned();
+    for unit in cycles {
+        found += &format!("/sys/fs/cgroup/user.slice/{unit}\n");
+    }
+    ran(0, found.as_bytes(), "")
+}
 
 /// A machine whose factory user's manager runs with the groups `groups`,
 /// the factory's instance recorded and its group's gid 2002, as the plugins

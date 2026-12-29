@@ -596,6 +596,12 @@ fn typed(project: Option<&str>, words: &str) -> String {
     format!("sudo incus {project}{words}")
 }
 
+/// What a person runs to stop the machine of the factory `name` by hand, where
+/// industry's own stop will not.
+pub(crate) fn stop_by_hand(project: Option<&str>, name: &str) -> String {
+    typed(project, &format!("stop {name}"))
+}
+
 /// The command that shows a person what lies in `places` on machine `name`.
 pub fn look_in(project: Option<&str>, name: &str, places: &[&str]) -> String {
     let places = places.join(" ");

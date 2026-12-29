@@ -185,12 +185,6 @@ pub(crate) fn tehas_script(home: &str, args: &str) -> String {
     script_of(home, "tehas/current", args)
 }
 
-/// What a person runs to stop the machine of the factory `name` by hand,
-/// where industry's own stop cannot tell whether a cycle runs.
-pub(crate) fn stop_by_hand(name: &str) -> String {
-    format!("sudo incus stop {name}")
-}
-
 /// The installed command itself, in the factory user's `home`.
 pub(crate) fn installed_tehas(home: &str) -> String {
     format!("{home}/tehas/bin/tehas")
@@ -220,6 +214,15 @@ pub(crate) fn no_program(reason: &str) -> Option<&str> {
         .strip_prefix("exit 1: it said \"runuser: failed to execute /home/")
         .and_then(|rest| rest.strip_suffix("/tehas/bin/tehas: No such file or directory"))
         .filter(|user| !user.is_empty() && !user.contains(['/', ' ']))
+}
+
+/// Whether `reason`, the failure of a factory command run through [`Incus`], is
+/// `runuser`'s own word, at its exit 1, that the machine has no such user.
+pub(crate) fn no_user(reason: &str) -> bool {
+    reason
+        .strip_prefix("exit 1: it said \"runuser: user ")
+        .and_then(|rest| rest.split_once(" does not exist"))
+        .is_some_and(|(user, _)| !user.is_empty() && !user.contains([' ', '"']))
 }
 
 /// The system part of the `PATH` a factory command run by industry gets,

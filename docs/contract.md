@@ -5444,6 +5444,26 @@ for a queue at the address where people are answered needs a sign-in now.
 | `industry-workshop queue` without the factory's socket ends with 78 | behaviour | The millwright's skill in a chat, which has the socket; a person who runs the command by hand |
 | A queue asked for without a sign-in, where people are answered, is refused with 401 | behaviour | Scripts of an adopter that asked there |
 
+### The machine is asked too whether a cycle runs
+
+Before a command goes on that ends the cycles of a factory's machine, or may,
+industry looks on the machine which `tehas-cycle@` units have a process left: as
+root, in the cgroup tree of its systemd, whichever user runs them. A look that
+does not find the tree is no answer. A cycle that a person typed in a shell has
+no unit, and shows to the factory's own `tehas drain` alone. No exit status is
+new. A planning turn is not waited for, as `tehas drain` does not wait for one
+either: a stop or an upgrade can end one that is under way, as before. Before,
+industry asked the systemd of the factory's user, and that in a few places
+alone, and went by the factory's answers elsewhere.
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| `factory drain`, and the drain of `factory upgrade`, go on waiting while the machine shows a cycle, for 30 minutes at most as before. No answer of the machine ends them with 1 and the reason, and the drain stands | behaviour, log line | Operators, and scripts that drain a factory |
+| `factory stop`, `factory adopt`, `factory upgrade` after its archive, and a `factory create` that restarts the manager of the factory's user end with 1 where the machine shows a cycle or does not answer. The refusal names the issue, what to do, and `sudo incus stop <project>`, with `--project` where `[backend] project` is set, which ends every cycle all the same | refusal | Operators, and scripts that run these |
+| Where a factory answers that it never came up, `factory stop`, `factory drain`, `factory upgrade`, that `factory create` and a `factory destroy` of a machine that runs end with 1 while the machine shows a cycle or does not answer. Else they go on as before | refusal | Operators, and scripts that run these |
+| Where the machine has no user of the name in `[backend] user`, `factory stop`, `factory drain` and `factory destroy` refuse with 1 as before, whatever the machine shows, and now name the setting and what to do: put the name right, or, where a create was cut before it made the user and the machine is to go, stop it by hand and then destroy it | log line | Operators |
+| Where a factory is not drained and names no cycle, `factory drain`, `factory stop` and that `factory create` say `the factory cannot say yet which cycles run: a poll of it may hold the lock, a cycle may have ended without its record, or the folder of its cycles or its state store cannot be read (tehas drain on the factory names the next step)`, where `stop` and `create` said that a poll of the factory runs. The times they wait are as before | log line | Operators |
+
 ## Contract changes by date
 
 Every pull request since v2.0.0-alpha.1 that changed this contract, the

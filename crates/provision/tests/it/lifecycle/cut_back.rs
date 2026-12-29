@@ -315,7 +315,7 @@ async fn a_run_after_a_cut_way_back_names_one_way_for_its_plugins() {
 /// that had changed nothing else.
 #[tokio::test(start_paused = true)]
 async fn an_upgrade_records_its_install_before_it_changes_anything() {
-    const HARMLESS: [&str; 7] = [
+    const HARMLESS: [&str; 8] = [
         "runuser -u industry -- git ",
         "sh -c ulimit ",
         "tehas@a api --json",
@@ -323,6 +323,7 @@ async fn an_upgrade_records_its_install_before_it_changes_anything() {
         "tehas@a drain ",
         "port note a ",
         "port Ids(",
+        "port exec a as Root within Within(25s): find /sys/fs/cgroup ",
     ];
     for (from, to, marked, first) in [
         (TWO_TWO, TWO_THREE, false, TWO_THREE),
