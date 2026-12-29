@@ -1,6 +1,7 @@
 //! The agent's own socket for the queue (`src/inside/mill.rs`), beside the
 //! program's: who is let in on each, and what each answers.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -11,18 +12,20 @@ use hyper::Request;
 use hyper_util::rt::TokioIo;
 use queue::{Pin, State, View};
 use serde_json::{Value, json};
+use tehas_ports::fake::{FakeSite, World};
+use tehas_ports::{AccountKind, Site, Standing};
 use testing::TestDir;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::UnixStream;
 use tokio::sync::broadcast;
-use workshop::mill_socket;
 use workshop::web::{App, BODY_MAX};
-use workshop_auth::{Auth, Person, Sites};
+use workshop::{Moment, mill_socket};
+use workshop_auth::{Person, Sites};
 use workshop_sessions::{Kind, Sink};
-use workshop_sync::Store;
+use workshop_sync::{Known, Store};
 
 use crate::doors;
-use crate::support::{Double, FACTORY, LANDING, item};
+use crate::support::{Double, FACTORY, LANDING, REPO, item};
 
 const CHAT: &str = "chat.example.org";
 /// A handle that is good on the program's socket.
@@ -34,6 +37,8 @@ struct Workshop {
     app: Arc<App>,
     store: Arc<Store>,
     session: Arc<Double>,
+    /// Whom [`HANDLE`] names.
+    person: Person,
 }
 
 /// An answer: the status, and the body as JSON, a queue's two times out.
@@ -54,10 +59,10 @@ impl Workshop {
             view.loose.insert(n, item(n, State::CanStart));
         }
         app.synced(FACTORY, view, vec![9]).await.unwrap();
+        let person = Person::new("person-1".into(), "made-up".into());
         if let Some(uid) = program {
-            let handles = Arc::new(|handle: &str| {
-                (handle == HANDLE).then(|| Person::new("person-1".into(), "made-up".into()))
-            });
+            let named = person.clone();
+            let handles = Arc::new(move |handle: &str| (handle == HANDLE).then(|| named.clone()));
             let at = dir.path().join("ui.sock");
             doors::program(&app, &at, uid, doors::LISTEN, handles);
         }
@@ -69,13 +74,35 @@ impl Workshop {
             app,
             store,
             session,
+            person,
         }
+    }
+
+    /// Its factory's repository is open to anybody, and the factory takes work
+    /// from nobody.
+    async fn opens(&self) {
+        let repos = BTreeMap::from([(FACTORY.to_owned(), REPO.to_owned())]);
+        self.app.set_known(Known {
+            factories: [FACTORY.to_owned()].into(),
+            repos,
+            endpoints: Vec::new(),
+        });
+        self.app
+            .people()
+            .open(self.person.clone(), Moment::now())
+            .unwrap();
+        let (key, login) = (self.person.key(), &*self.person.login);
+        let world = World::new().with_account(login, AccountKind::Person, Standing::Read);
+        let site: Arc<dyn Site> = Arc::new(FakeSite::new(&world.person(key, login)));
+        let sites = BTreeMap::from([(FACTORY.to_owned(), site)]);
+        self.app.keep_tickets(Vec::new(), sites.clone());
+        self.app.read_public_words(&sites).await;
     }
 
     /// People sign in at this workshop, as at every one that runs.
     fn sign_in(&self) {
         let origin = format!("https://{LANDING}");
-        self.app.sign_in_with(Arc::new(Auth::new(Sites { origin })));
+        self.app.sign_in_with(Sites::new(origin));
     }
 
     /// A socket for `factory`'s sessions, which this user may ask on.
@@ -236,6 +263,7 @@ async fn the_socket_reads_and_moves_the_queue_as_millwright() {
 #[tokio::test]
 async fn the_agent_s_socket_has_the_queue_alone_and_the_program_s_is_for_people() {
     let w = Workshop::with(Some(own_uid()), Some(own_uid())).await;
+    w.opens().await;
     let queue = workshop::mill_queue(FACTORY);
     let people = format!("/api/{FACTORY}/queue");
     let say = format!("/v1/f/{FACTORY}/say");

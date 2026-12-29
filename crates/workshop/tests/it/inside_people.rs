@@ -358,7 +358,7 @@ async fn a_sign_in_newer_than_a_refused_question_stays() {
 /// answer, for a person and for nobody signed in.
 #[tokio::test]
 async fn each_factory_has_its_own_answer() {
-    let (w, _) = Workshop::read().await;
+    let w = Workshop::read().await;
     let repos = [(FACTORY, REPO), (OFF, "acme/acme-api")];
     let named = |(f, repo): (&str, &str)| (f.to_owned(), repo.to_owned());
     w.app.set_known(workshop_sync::Known {
@@ -531,6 +531,9 @@ impl Credentials for Port {
 /// A workshop that signs people in through `row`.
 pub(crate) async fn door(row: &Arc<Row>) -> Rig {
     let r = rig(false).await;
+    // Nobody is signed in yet.
+    let own = r.w.person.as_ref().unwrap().looked_up();
+    assert!(r.w.app.people().end_refused(&own, Moment::now()));
     // The made-up site knows no one who signs in here. It hides its
     // repository from them, where it would refuse their token.
     r.persons.hide(true);
@@ -780,11 +783,11 @@ async fn a_sign_in_waits_for_its_row() {
     assert_eq!(refused(r.exchange("good").await), (503, FAILED.to_owned()));
 }
 
-/// The web and the program trade codes in the same places. A trade keeps
+/// Codes are traded in so many places at once. A trade keeps
 /// its place until it ends, also when nobody waits for it any more, and whoever
 /// then comes keeps their code.
 #[tokio::test]
-async fn the_program_trades_in_the_places_of_the_web() {
+async fn codes_are_traded_in_so_many_places() {
     let row = Row::good();
     let r = Arc::new(door(&row).await);
     let gate = row.shut();
@@ -796,11 +799,11 @@ async fn the_program_trades_in_the_places_of_the_web() {
     until(|| row.asked() == TRADES_MAX).await;
     trades.shutdown().await;
     assert_eq!(refused(r.exchange("good").await), (503, BUSY.to_owned()));
-    let auth = r.w.auth.clone().unwrap();
-    assert!(auth.trade(None).is_none(), "the web has no other");
+    let app = &r.w.app;
+    assert!(app.place_to_trade().is_none(), "there is no other");
     assert_eq!(row.asked(), TRADES_MAX);
     drop(gate);
-    until(|| auth.trade(None).is_some()).await;
+    until(|| app.place_to_trade().is_some()).await;
     assert_eq!(r.w.app.people().count(), 0, "nobody asked for them");
     assert!(r.exchange("good").await.is_ok());
 }
@@ -862,10 +865,9 @@ async fn a_trade_is_waited_for_in_its_time() {
     tokio::time::resume();
     assert_eq!(refused(asking.await.unwrap()), (503, FAILED.to_owned()));
     drop(gate);
-    let auth = r.w.auth.clone().unwrap();
     let places = || {
         (0..TRADES_MAX)
-            .map(|_| auth.trade(None))
+            .map(|_| r.w.app.place_to_trade())
             .collect::<Option<Vec<_>>>()
     };
     until(|| places().is_some()).await;

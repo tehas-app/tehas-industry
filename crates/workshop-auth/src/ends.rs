@@ -1,7 +1,5 @@
 //! The sign-ins that ended lately, for a refusal of the code host that comes
-//! after the end of the one it was asked for. The sign-ins of the web
-//! ([`crate::Auth`]) and those of the Interface's program each have one, and
-//! go by it in the same way.
+//! after the end of the one it was asked for.
 
 use std::collections::HashMap;
 use std::sync::atomic::Ordering;

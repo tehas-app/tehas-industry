@@ -966,13 +966,7 @@ mod tests {
         let rest = theirs.iter().map(String::as_str);
         let rest: Vec<&str> = rest.filter(|n| *n != health).collect();
         assert_eq!(gone(&rest), [health.to_owned()].into());
-        // The workshop's old web server has some of them too, until it leaves
-        // industry (tehas-app/tehas-interface#186).
-        let old = Code::load(&root, &[WEB]).unwrap();
-        let old = literals(old.file(WEB).unwrap());
-        let ours = [FRAMED_HEADER, RELAY_HEADER].map(str::to_owned);
-        let ours = ours.into_iter().chain(old).map(|h| format!("header {h}"));
-        let ours: BTreeSet<String> = ours.collect();
+        let ours = [FRAMED_HEADER, RELAY_HEADER].map(|h| format!("header {h}"));
         let want = rest.iter().map(|n| (*n).to_owned());
         assert_eq!(
             gone(&[health]),

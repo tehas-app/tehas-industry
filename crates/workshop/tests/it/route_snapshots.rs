@@ -10,7 +10,7 @@
 //!
 //! What is not pinned here: a stream, past its first frame. The pages, the
 //! files and the sign-in are the Interface's, which holds them against its own
-//! recordings. A few cases still ask the old web server ([`what_no_test_of_the_interface_holds_is_asked_of_the_old_address`]).
+//! recordings.
 //!
 //! The relay's pass-through cases are inline asserts below, through the Relay
 //! server the workshop's relay command runs; what it refuses is asserted beside
@@ -34,7 +34,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
 use workshop::web::{App, Sender};
-use workshop_auth::{Auth, Person, Sites, challenge};
+use workshop_auth::{Person, Sites, challenge};
 use workshop_sessions::{Relay, Sink};
 use workshop_sync::Known;
 use workshop_sync::Store;
@@ -53,11 +53,6 @@ const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
 const KEY: &str = "key-of-work-session";
 /// What a page or a link says that is none.
 const NONE: &str = "Not found.\n";
-/// The session and nonce cookie names over http, where the `__Host-`
-/// prefix would be refused.
-const SESSION: &str = "industry_session";
-const NONCE: &str = "industry_signin";
-
 use crate::web::view;
 
 fn fixture(name: &str) -> Value {
@@ -103,9 +98,6 @@ fn milestone_view() -> workshop_sync::milestones::View {
 
 struct Rig {
     _dir: TestDir,
-    app: Arc<App>,
-    auth: Arc<Auth>,
-    person: Person,
     doors: Doors,
     /// The handle of the person's sign-in.
     handle: String,
@@ -130,14 +122,10 @@ impl Rig {
             key: Secret::new(KEY),
             factories: BTreeSet::from([FACTORY.to_owned()]),
         }]);
-        let sites = Sites {
-            origin: format!("http://{INDUSTRY}"),
-        };
-        let auth = Auth::new(sites)
+        let sites = Sites::new(format!("http://{INDUSTRY}"))
             .with_factories([FACTORY.to_owned()])
             .with_host_sites(true);
-        let auth = Arc::new(auth);
-        app.sign_in_with(Arc::clone(&auth));
+        app.sign_in_with(sites);
         app.obeya_with(
             ObeyaAccess::new(OBEYA.into(), OBEYA_KEY.into()).with_factories([FACTORY.to_owned()]),
         );
@@ -185,9 +173,6 @@ impl Rig {
         let (obeya, obeya2, code) = (session().await, session().await, code().await);
         Rig {
             _dir: dir,
-            app,
-            auth,
-            person,
             doors,
             handle,
             obeya,
@@ -227,81 +212,6 @@ impl Rig {
         )
         .await
     }
-}
-
-/// One hand-off: the asking site (`site_host`, the chat's or a host site's)
-/// is asked cold and answers with the landing site's `/auth/pass` and its
-/// nonce cookie; the landing site, signed in with `cookie`, passes and
-/// gives back the one-use code. Returns the asking site's nonce cookie and
-/// the code, for [`take_hand_off`] or a case to trade.
-pub(crate) async fn hand_off(
-    addr: SocketAddr,
-    cookie: &str,
-    site_host: &str,
-    path: &str,
-) -> (String, String) {
-    let (status, headers, _) = raw(addr, "GET", site_host, path, &[], None).await;
-    assert_eq!(status, 303, "the asking site hands off");
-    let nonce = set_cookie_value(&headers, NONCE);
-    let location = headers
-        .get("location")
-        .and_then(|v| v.to_str().ok())
-        .expect("the hand-off names the landing site");
-    let at = location
-        .find("/auth/pass")
-        .expect("the hand-off asks the landing site");
-    let (status, headers, _) = raw(
-        addr,
-        "GET",
-        INDUSTRY,
-        &location[at..],
-        &[("cookie", cookie)],
-        None,
-    )
-    .await;
-    assert_eq!(status, 303, "the landing site passes");
-    let location = headers
-        .get("location")
-        .and_then(|v| v.to_str().ok())
-        .expect("the pass names the code");
-    let code = location
-        .split("code=")
-        .nth(1)
-        .expect("a code in the take link")
-        .to_owned();
-    (format!("{NONCE}={nonce}"), code)
-}
-
-/// The asking site takes a hand-off the way its own arm does: with its
-/// nonce cookie. Returns the session cookie it is given.
-pub(crate) async fn take_hand_off(
-    addr: SocketAddr,
-    site_host: &str,
-    nonce: &str,
-    code: &str,
-) -> String {
-    let (status, headers, _) = raw(
-        addr,
-        "GET",
-        site_host,
-        &format!("/auth/take?code={code}"),
-        &[("cookie", nonce)],
-        None,
-    )
-    .await;
-    assert_eq!(status, 303, "the take lands");
-    format!("{SESSION}={}", set_cookie_value(&headers, SESSION))
-}
-
-/// The value of the cookie `name` among a reply's `Set-Cookie` headers.
-fn set_cookie_value(headers: &HeaderMap, name: &str) -> String {
-    for c in headers.get_all("set-cookie") {
-        let c = c.to_str().expect("a visible cookie");
-        if let Some(rest) = c.strip_prefix(&format!("{name}=")) {
-            return rest.split(';').next().unwrap_or("").to_owned();
-        }
-    }
-    panic!("no {name} cookie set");
 }
 
 /// One request apart from the table: the status, the headers and the body.
@@ -861,69 +771,6 @@ fn cases() -> Vec<Case> {
         v.push(case(name, "GET", FACTORY_SITE, path, &[], None));
     }
     v
-}
-
-/// What the old web server alone is asked, for no test of the Interface holds
-/// it: a name in percent letters, or none, is no factory on the pages of one,
-/// the chat has no ticket without its factory, and `/health` is nothing by
-/// another method than `GET`. The person is signed in, so each is the route's
-/// own no.
-#[tokio::test]
-async fn what_no_test_of_the_interface_holds_is_asked_of_the_old_address() {
-    let r = Rig::build().await;
-    let id = r.auth.session_for(r.person.clone(), net::now()).unwrap();
-    let cookie = format!("{SESSION}={id}");
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(Arc::clone(&r.app).serve(listener));
-    let with = [("cookie", cookie.as_str())];
-    for (host, path) in [
-        (INDUSTRY, "/factory/acme-web"),
-        (INDUSTRY, "/factory/acme-web/milestones"),
-        (INDUSTRY, "/factory/acme-web/milestones.json"),
-        (INDUSTRY, "/factory/acme-web/releases"),
-        (CHAT, "/acme-web/ticket/1"),
-        (INDUSTRY, "/health"),
-    ] {
-        let (status, ..) = raw(addr, "GET", host, path, &with, None).await;
-        assert_eq!(status, 200, "{host}{path}");
-    }
-    let plain = "text/plain; charset=utf-8";
-    let none = r#"{"type":"urn:tehas:industry:not-found","title":"There is nothing here by that name.","status":404}"#;
-    for (method, host, path, kind, says) in [
-        ("GET", INDUSTRY, "/factory/acme%2dweb", plain, NONE),
-        (
-            "GET",
-            INDUSTRY,
-            "/factory/acme%2dweb/milestones",
-            plain,
-            NONE,
-        ),
-        ("GET", INDUSTRY, "/factory//milestones", plain, NONE),
-        (
-            "GET",
-            INDUSTRY,
-            "/factory//milestones.json",
-            "application/problem+json",
-            none,
-        ),
-        ("GET", INDUSTRY, "/factory//releases", plain, NONE),
-        ("GET", CHAT, "/ticket/%34%32", plain, NONE),
-        ("GET", CHAT, "/ticket//42", plain, NONE),
-        ("HEAD", INDUSTRY, "/health", plain, ""),
-        ("PUT", INDUSTRY, "/health", plain, NONE),
-    ] {
-        let (status, headers, body) = raw(addr, method, host, path, &with, None).await;
-        assert_eq!(status, 404, "{method} {host}{path}");
-        assert_eq!(body, says, "{method} {host}{path}");
-        for (name, value) in [
-            ("content-type", kind),
-            ("cache-control", "private, no-store"),
-            ("x-content-type-options", "nosniff"),
-        ] {
-            assert_eq!(headers[name], value, "{method} {host}{path}: {name}");
-        }
-    }
 }
 
 /// The workshop binary's second HTTP surface: `industry-workshop relay`,

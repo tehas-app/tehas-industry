@@ -318,7 +318,7 @@ async fn the_bar_of_each_site_has_the_annexes_views() {
     let annexes = ViewListAnnexes::of(&settings, &dir.join("repo"));
     let door = crate::inside_menu::door(crate::inside_menu::lists()).await;
     let w = Workshop::read_with_lists(&[FACTORY], annexes, door).await;
-    crate::inside_menu::read_once(&w.0.app, &dir).await;
+    crate::inside_menu::read_once(&w.app, &dir).await;
     let mut front = Front::in_front_of(w, Who::Reader, COPIES.as_ref()).await;
     for (site, path) in [
         (Site::Landing, "/".to_owned()),

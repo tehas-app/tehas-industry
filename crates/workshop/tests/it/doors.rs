@@ -2,8 +2,8 @@
 //! test: the socket of the Interface's program, the port for the annexes and
 //! the senders, and the agent's socket for the queue. Each is opened by the
 //! crate's own functions, as a start of the workshop opens it, so whatever they
-//! check of a caller is checked here too. [`Doors::ask`] takes an address of the
-//! old web server and asks where a program does. One that it does not know ends
+//! check of a caller is checked here too. [`Doors::ask`] takes an address as
+//! a people's site has it and asks where a program does. One that it does not know ends
 //! the test.
 
 use std::net::SocketAddr;
@@ -171,7 +171,7 @@ impl Doors {
         whole(self.read(path, who).await).await
     }
 
-    /// The answer to `ask`, an address of the old web server, for the sign-in of
+    /// The answer to `ask`, an address of a people's site, for the sign-in of
     /// the handle `who` or for nobody.
     pub(crate) async fn ask(
         &self,
@@ -256,7 +256,7 @@ impl Doors {
 pub(crate) const PERSON: &str = "x-industry-person";
 const VIEWER: &str = "x-industry-viewer";
 
-/// Who answers an address of the old web server.
+/// Who answers what is asked of an address of a people's site.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Door {
     /// The program's socket, for the person of a handle.
@@ -267,7 +267,7 @@ enum Door {
     Port,
 }
 
-/// Where a program asks what the old web server had at an address, and the
+/// Where a program asks what a people's site has at an address, and the
 /// window that its query names. There the site and the method are looked at
 /// too: the same path is a page on one site and a call on another. A page, a
 /// file and a step of the sign-in are the Interface's, and no call of these.

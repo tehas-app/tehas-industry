@@ -25,7 +25,9 @@ use workshop::{AnnexAccess, AnnexSocket, serve_annexes};
 
 use crate::doors::{Ask, send};
 use crate::inside::{FACTORY_SITE, PERSON, Program, Workshop};
-use crate::support::{FACTORY, LANDING, OBEYA_KEY, REPO, obeya_keys, person_grants, seconds_now};
+use crate::support::{
+    FACTORY, LANDING, OBEYA_KEY, REPO, cookie_of_a_handle, obeya_keys, person_grants, seconds_now,
+};
 
 const CHAT: &str = "chat.example.org";
 const HOST_SITE: &str = "acme-web-host.example.org";
@@ -79,10 +81,9 @@ fn on_the_port(path: &str) -> bool {
     path.starts_with("/annex/") || path.starts_with("/api/")
 }
 
-/// A workshop whose public routes all have what they ask for, and the
-/// session cookie of [`PERSON`].
-pub(crate) async fn workshop() -> (Workshop, String) {
-    let (w, cookie) = Workshop::read().await;
+/// A workshop whose public routes all have what they ask for.
+pub(crate) async fn workshop() -> Workshop {
+    let w = Workshop::read().await;
     let memo = MEMO_KEY[1].1.to_owned();
     let keys = obeya_keys().with_key("memo".to_owned(), memo);
     w.app
@@ -118,7 +119,7 @@ pub(crate) async fn workshop() -> (Workshop, String) {
         }],
         BTreeMap::from([(FACTORY.to_owned(), site)]),
     );
-    (w, cookie)
+    w
 }
 
 /// The host bridge's answer says in its `time` when it was made, to the second,
@@ -236,7 +237,7 @@ async fn at(
 }
 
 /// Every public route of the workshop, as the public list's own generator
-/// reads them from the web server's code: the line, and a call of it on the
+/// reads them from the code: the line, and a call of it on the
 /// site that has it.
 fn public_routes() -> Vec<(String, String, &'static str, String)> {
     let list = xtask::surface::generate(&xtask::root()).expect("the surface reads");
@@ -293,7 +294,7 @@ fn tapped(to: &Path) -> (PathBuf, Arc<Mutex<Vec<u8>>>) {
     (at, kept)
 }
 
-/// The lists are one: the public routes of the web server's table, and the
+/// The lists are one: the public routes of the surface, and the
 /// ones open on the socket and on the port, of which none is open on both. On
 /// the port each meets its own check: asked with nothing it wants a key, and
 /// Obeya's takes the annex's routes past that and no message. One that is not
@@ -301,7 +302,7 @@ fn tapped(to: &Path) -> (PathBuf, Arc<Mutex<Vec<u8>>>) {
 /// answer to the byte.
 #[tokio::test]
 async fn every_public_route_is_passed_on_or_says_why_not() {
-    let (mut w, _) = workshop().await;
+    let mut w = workshop().await;
     let (tap, sent) = tapped(&w.socket);
     let socket = std::mem::replace(&mut w.socket, tap);
     let program = Program::start(&w).await;
@@ -371,8 +372,9 @@ async fn every_public_route_is_passed_on_or_says_why_not() {
 /// somebody.
 #[tokio::test]
 async fn nothing_that_wants_a_person_is_reached() {
-    let (w, cookie) = workshop().await;
-    let handle = good_handle(&w, &cookie).await;
+    let w = workshop().await;
+    let handle = good_handle(&w).await;
+    let cookie = cookie_of_a_handle(&handle);
     let who = [
         ("cookie", cookie.as_str()),
         ("x-industry-person", handle.as_str()),
@@ -464,13 +466,8 @@ async fn nothing_that_wants_a_person_is_reached() {
     assert!(own.is_no_call(), "{whole}: {own:?}");
 }
 
-/// A new handle of [`PERSON`], once it and their session `cookie` are seen to
-/// be good.
-async fn good_handle(w: &Workshop, cookie: &str) -> String {
-    let origin = format!("https://{LANDING}");
-    let auth = w.auth.as_ref().unwrap();
-    let person = auth.person_at(&origin, Some(cookie), net::now());
-    assert_eq!(person.unwrap().login, PERSON, "the session");
+/// A new handle of [`PERSON`], once it is seen to be good.
+async fn good_handle(w: &Workshop) -> String {
     let doors = w.doors();
     let handle = doors.handle(w.person.clone().unwrap());
     let lines = doors.get("/v1/f/acme-web/lines", Some(&handle)).await;
@@ -478,27 +475,27 @@ async fn good_handle(w: &Workshop, cookie: &str) -> String {
     handle
 }
 
-/// Every road of the web sign-in, as the web server's own table has them.
-fn sign_in_roads() -> Vec<String> {
-    let at = xtask::root().join("crates/workshop/src/web.rs");
-    let web = std::fs::read_to_string(at).unwrap();
-    let (_, table) = web.split_once("fn auth_router()").expect("the table");
-    let (table, _) = table.split_once("\n}").expect("its end");
-    let named = table.split('"').filter(|w| w.starts_with("/auth"));
-    named.map(|w| w.replace("{*rest}", "more")).collect()
-}
+/// Every road of a browser's sign-in, which the Interface's program has.
+const SIGN_IN_ROADS: [&str; 8] = [
+    "/auth/take",
+    "/auth/signout",
+    "/auth/frame",
+    "/auth/pass",
+    "/auth/signin",
+    "/auth/callback",
+    "/auth",
+    "/auth/more",
+];
 
 /// A workshop with its three sockets is asked at them alone, and by none of
 /// them does anybody come to the web sign-in: neither at the port, nor at the
 /// program's socket, as a call of its own or as one passed on.
 #[tokio::test]
 async fn no_socket_has_a_road_to_the_web_sign_in() {
-    let (w, _) = workshop().await;
-    let roads = sign_in_roads();
-    assert_eq!(roads.len(), 8, "a road came or went: {roads:?}");
+    let w = workshop().await;
     let nonce = [("cookie", "industry_nonce=made-up")];
     let sites = [LANDING, CHAT, HOST_SITE, FACTORY_SITE, VIEW_SITE, ""];
-    for road in &roads {
+    for road in SIGN_IN_ROADS {
         for method in ["GET", "HEAD", "POST", "PUT", "DELETE", "OPTIONS"] {
             for host in sites {
                 let path = format!("{road}?code=good&state=made-up");
@@ -542,7 +539,7 @@ async fn open_at(w: &Workshop, ask: Ask<'_>, headers: &[(&str, &str)], body: &st
 /// Each public route is open on its own site alone and by its own method.
 #[tokio::test]
 async fn a_public_route_is_open_on_its_own_site_alone() {
-    let (w, _) = workshop().await;
+    let w = workshop().await;
     let bearer = format!("Bearer {SENDER_KEY}");
     let with = [KEY[0], KEY[1], ("authorization", bearer.as_str())];
     let hosts = [
@@ -607,7 +604,7 @@ async fn a_public_route_is_open_on_its_own_site_alone() {
 /// alike.
 #[tokio::test]
 async fn every_annex_s_door_is_on_the_port() {
-    let (w, _) = workshop().await;
+    let w = workshop().await;
     let served = json!({"factories": [FACTORY]}).to_string();
     for (name, key, want) in [
         ("obeya", KEY, 200),
@@ -633,8 +630,9 @@ async fn every_annex_s_door_is_on_the_port() {
 /// reaches no other route.
 #[tokio::test]
 async fn a_path_that_is_not_plain_is_refused() {
-    let (w, cookie) = workshop().await;
-    let handle = good_handle(&w, &cookie).await;
+    let w = workshop().await;
+    let handle = good_handle(&w).await;
+    let cookie = cookie_of_a_handle(&handle);
     let with = [
         KEY[0],
         KEY[1],
@@ -661,7 +659,7 @@ async fn a_path_that_is_not_plain_is_refused() {
 /// none of these is a way to a route that is there.
 #[tokio::test]
 async fn an_odd_path_reaches_no_route() {
-    let (w, _) = workshop().await;
+    let w = workshop().await;
     let session = frame_session(&w).await;
     let with = [KEY[0], KEY[1], ("x-industry-session", session.as_str())];
     let (odd, none) = ((400, "the path is not a plain one"), (404, ""));
@@ -688,7 +686,7 @@ async fn an_odd_path_reaches_no_route() {
 /// the key, and with a session.
 #[tokio::test]
 async fn an_annex_s_door_answers_with_data_alone() {
-    let (w, _) = workshop().await;
+    let w = workshop().await;
     let session = frame_session(&w).await;
     let with = [KEY[0], KEY[1], ("x-industry-session", session.as_str())];
     let (mut good, mut streams) = (0, 0);
@@ -721,7 +719,7 @@ async fn an_annex_s_door_answers_with_data_alone() {
 /// held, and a message that passes is kept once: none that is refused is.
 #[tokio::test]
 async fn a_senders_message_meets_every_check() {
-    let (w, cookie) = workshop().await;
+    let w = workshop().await;
     let bearer = format!("Bearer {SENDER_KEY}");
     let good = ("authorization", bearer.as_str());
     let post = ("POST", CHAT, "/api/acme-web/messages");
@@ -750,7 +748,8 @@ async fn a_senders_message_meets_every_check() {
         assert_eq!(got.told(), (want.0, want.1.to_owned()), "{got:?}");
     }
     // Neither a session nor a handle is a sender's key.
-    let handle = good_handle(&w, &cookie).await;
+    let handle = good_handle(&w).await;
+    let cookie = cookie_of_a_handle(&handle);
     let person = [
         ("cookie", cookie.as_str()),
         ("x-industry-person", handle.as_str()),
@@ -795,8 +794,8 @@ fn of_nobody() -> [Asked; 9] {
 /// which is refused of somebody signed in, has nobody here to be another than.
 #[tokio::test]
 async fn a_cookie_signs_nobody_in() {
-    let (w, cookie) = workshop().await;
-    good_handle(&w, &cookie).await;
+    let w = workshop().await;
+    let cookie = cookie_of_a_handle(&good_handle(&w).await);
     let signed = ("cookie", cookie.as_str());
     for (ask, with, want) in of_nobody() {
         let without = open_at(&w, ask, with, "").await;
@@ -823,7 +822,7 @@ async fn a_cookie_signs_nobody_in() {
 #[tokio::test]
 async fn a_good_handle_names_nobody_on_a_call_that_is_passed_on() {
     const HANDLE: &str = "handle-of-person-1";
-    let (w, _) = workshop().await;
+    let w = workshop().await;
     let person = w.person.clone().unwrap();
     w.people.lock().unwrap().insert(HANDLE.to_owned(), person);
     let handle = [
@@ -883,7 +882,7 @@ async fn a_good_handle_names_nobody_on_a_call_that_is_passed_on() {
 /// answered as without.
 #[tokio::test]
 async fn the_id_of_a_press_does_not_go_with_a_call_that_is_passed_on() {
-    let (mut w, _) = workshop().await;
+    let mut w = workshop().await;
     let (tap, sent) = tapped(&w.socket);
     let socket = std::mem::replace(&mut w.socket, tap);
     let program = Program::start(&w).await;
@@ -929,7 +928,7 @@ impl hyper::body::Body for Pieces {
 /// while the rest of it was never sent.
 #[tokio::test]
 async fn a_body_over_the_limit_is_refused_before_its_end() {
-    let (w, _) = workshop().await;
+    let w = workshop().await;
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<Bytes>();
     tx.send(Bytes::from(vec![b' '; BODY_MAX + 1])).unwrap();
     let body = Pieces(rx);
@@ -954,7 +953,7 @@ async fn frame_session(w: &Workshop) -> String {
 /// any call would get. What was not read is said, and not shown as nothing.
 #[tokio::test]
 async fn a_query_a_method_and_a_failure_go_over_as_they_are() {
-    let (w, _) = workshop().await;
+    let w = workshop().await;
     let session = frame_session(&w).await;
     let with = [KEY[0], KEY[1], ("x-industry-session", session.as_str())];
     for (method, path, want, says) in [
@@ -996,7 +995,7 @@ async fn a_query_a_method_and_a_failure_go_over_as_they_are() {
 /// event by event while it stays open.
 #[tokio::test]
 async fn an_annex_s_stream_comes_event_by_event() {
-    let (w, _) = workshop().await;
+    let w = workshop().await;
     let session = frame_session(&w).await;
     let with = [KEY[0], KEY[1], ("x-industry-session", session.as_str())];
     let who = at(w.annexes, ("GET", LANDING, "/annex/obeya/who"), &with, "").await;
@@ -1125,7 +1124,7 @@ async fn unfinished(w: &Workshop, key: &[(&str, &str); 2]) -> TcpStream {
 /// is free once its call and its connection end.
 #[tokio::test]
 async fn no_annex_takes_the_places_of_others() {
-    let (w, _) = workshop().await;
+    let w = workshop().await;
     let mut memo = Vec::new();
     for _ in 0..ONE_ANNEX {
         memo.push(unfinished(&w, &MEMO_KEY).await);
@@ -1179,7 +1178,7 @@ async fn no_annex_takes_the_places_of_others() {
 /// holds no place from then on.
 #[tokio::test]
 async fn a_sender_with_no_call_open_is_answered() {
-    let (w, _) = workshop().await;
+    let w = workshop().await;
     // The connections of an annex that rest, as Caddy keeps them.
     let mut rest = Vec::new();
     for n in 0..SENDERS * 2 {
@@ -1207,7 +1206,7 @@ async fn a_sender_with_no_call_open_is_answered() {
 /// and its call ends.
 #[tokio::test]
 async fn a_body_that_stops_coming_ends_the_call() {
-    let (w, _) = workshop().await;
+    let w = workshop().await;
     let from = std::time::Instant::now();
     let mut stream = unfinished(&w, &MEMO_KEY).await;
     let mut said = [0; 12];
@@ -1223,7 +1222,7 @@ async fn a_body_that_stops_coming_ends_the_call() {
 /// closed for them while it rests.
 #[tokio::test]
 async fn those_with_no_key_shut_nobody_out() {
-    let (w, _) = workshop().await;
+    let w = workshop().await;
     let mut rests = Vec::new();
     for call in [serves(&KEY), serves(&MEMO_KEY)] {
         let (said, stream) = called(&w, &call).await;
@@ -1257,7 +1256,7 @@ async fn those_with_no_key_shut_nobody_out() {
 /// the annexes or the senders, however many there are.
 #[tokio::test]
 async fn a_wrong_key_takes_no_place() {
-    let (w, _) = workshop().await;
+    let w = workshop().await;
     let wrong = [KEY[0], ("x-industry-annex-key", "wrong")];
     let of_another = [MEMO_KEY[0], KEY[1]];
     let (first, _) = LANDING.split_once('.').unwrap();
@@ -1288,7 +1287,7 @@ async fn a_wrong_key_takes_no_place() {
 /// are all answered.
 #[tokio::test]
 async fn many_calls_at_once_are_all_answered() {
-    let (w, _) = workshop().await;
+    let w = workshop().await;
     let mut calls = tokio::task::JoinSet::new();
     for n in 0..200 {
         let (at, call) = (w.annexes, serves(if n % 2 == 0 { &KEY } else { &MEMO_KEY }));
@@ -1308,7 +1307,7 @@ async fn many_calls_at_once_are_all_answered() {
 /// said to be there.
 #[tokio::test]
 async fn a_good_key_does_not_let_a_stranger_in() {
-    let (w, _) = workshop().await;
+    let w = workshop().await;
     for bridge in [
         None,
         Some([192, 0, 2, 1].into()),

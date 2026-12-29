@@ -6,19 +6,18 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use net::now;
 use serde_json::{Value, json};
 use testing::TestDir;
 use tokio::sync::broadcast;
 use workshop::web::App;
-use workshop_auth::{Auth, Person, Sites, challenge};
+use workshop_auth::{Person, Sites, challenge};
 use workshop_sessions::Sink;
 use workshop_sync::Known;
 use workshop_sync::Store;
 use workshop_sync::obeya::{AnnexKeys, ObeyaAccess};
 
 use crate::doors::{Answer, Doors};
-use crate::support::{FACTORY, LANDING, OBEYA, OBEYA_KEY, OFF, Quiet, REPO};
+use crate::support::{FACTORY, LANDING, OBEYA, OBEYA_KEY, OFF, Quiet, REPO, cookie_of_a_handle};
 
 const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
 const PERSON_TOKEN: &str = crate::ports_fake::USER_TOKEN;
@@ -28,8 +27,7 @@ struct Rig {
     doors: Doors,
     /// The handle of jules's sign-in by the program.
     handle: String,
-    /// The cookie of a session of jules's on the landing site, which no door
-    /// here takes.
+    /// A cookie of it, which no door here takes.
     cookie: String,
 }
 
@@ -47,10 +45,7 @@ async fn rig_over(obeya: bool, markers: &[&str], hooks: crate::ports_forward::Ho
     let (notify, _) = broadcast::channel(8);
     let sink: Arc<dyn Sink> = Arc::new(Quiet);
     let app = App::new(store, notify, vec![(FACTORY.to_string(), sink)]);
-    let auth = Arc::new(Auth::new(Sites {
-        origin: format!("http://{LANDING}"),
-    }));
-    app.sign_in_with(Arc::clone(&auth));
+    app.sign_in_with(Sites::new(format!("http://{LANDING}")));
     if obeya {
         app.obeya_with(
             ObeyaAccess::new(OBEYA.into(), OBEYA_KEY.into()).with_factories([FACTORY.to_string()]),
@@ -90,14 +85,13 @@ async fn rig_over(obeya: bool, markers: &[&str], hooks: crate::ports_forward::Ho
             )) as Arc<dyn tehas_ports::Site>,
         )]),
     );
-    let id = auth.session_for(jules.clone(), now()).unwrap();
     let doors = Doors::of(&app, dir.path());
     let handle = doors.handle(jules);
     Rig {
         _dir: dir,
         doors,
+        cookie: cookie_of_a_handle(&handle),
         handle,
-        cookie: format!("industry_session={id}"),
     }
 }
 

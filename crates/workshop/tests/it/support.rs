@@ -32,6 +32,14 @@ pub fn person(login: &str, token: &str) -> Person {
     Person::signed_in(login.into(), number, token.into(), i64::MAX)
 }
 
+/// The good `handle` of a sign-in in a session's cookie, by both names that one
+/// has. A cookie names nobody at the workshop's own doors.
+pub fn cookie_of_a_handle(handle: &str) -> String {
+    ["industry_session", "__Host-industry_session"]
+        .map(|name| format!("{name}={handle}"))
+        .join("; ")
+}
+
 /// The grants the rigs give Obeya: every one a person's route asks, so
 /// a route's test meets the route and not a grant's refusal (#2271).
 /// `factory.read` is left out: an annex reading as itself is its own test.

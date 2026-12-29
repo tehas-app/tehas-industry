@@ -19,7 +19,7 @@ use tokio::net::{TcpStream, UnixStream};
 use workshop::Moment;
 use workshop::web::BODY_MAX;
 use workshop_auth::presence::Window;
-use workshop_auth::{Auth, Person, Sites};
+use workshop_auth::{Person, Sites};
 use workshop_sessions::{Input, Keep, Kind};
 use workshop_sync::ticket_chat::{self, Fut, Setup};
 use workshop_sync::{AnswerFault, Answering, Floor, GatePlace as Place, Known, Whose};
@@ -28,7 +28,7 @@ use crate::doors::{line_on, send, send_on};
 use crate::inside::{Workshop, own_uid};
 use crate::ports_fake::PersonSite;
 use crate::ports_forward::{Hooks, PassSite};
-use crate::support::{FACTORY, LANDING, REPO, item, post_late};
+use crate::support::{FACTORY, LANDING, REPO, cookie_of_a_handle, item, post_late};
 use crate::web::{managed, milestones_world, report};
 
 mod alike;
@@ -63,8 +63,6 @@ pub(crate) struct Rig {
     world: World,
     /// The handle of each person's sign-in.
     people: BTreeMap<&'static str, String>,
-    /// The cookie of [`PERSON`] at the workshop's own web address.
-    cookie: String,
     /// What the code host knows [`PERSON`]'s sign-in by handle by.
     key: String,
 }
@@ -163,7 +161,6 @@ async fn rig_at(
     on: impl FnOnce(FakeSite) -> Arc<dyn Site>,
 ) -> Rig {
     let origin = format!("{scheme}://{LANDING}");
-    let session = workshop_auth::cookie_names(&origin).0;
     let w = Workshop::bare_of(own_uid(), factories).await;
     for f in factories {
         let mut view = queue::View::default();
@@ -181,10 +178,8 @@ async fn rig_at(
             .collect(),
         endpoints: Vec::new(),
     });
-    let auth = Auth::new(Sites { origin });
-    let auth = auth.with_factories([FACTORY.to_owned()]);
-    let auth = Arc::new(auth.with_host_sites(true));
-    w.app.sign_in_with(Arc::clone(&auth));
+    let sites = Sites::new(origin).with_factories([FACTORY.to_owned()]);
+    w.app.sign_in_with(sites.with_host_sites(true));
     let person = |login: &str| {
         // The number the World gives the account.
         account(login, &format!("id-{login}"))
@@ -200,9 +195,6 @@ async fn rig_at(
     let world = world.private();
     let world = world.with_account(READER, AccountKind::Person, Standing::Read);
     let world = world.ticket(9, |t| t.title("Issue 9").author(who));
-    let web = person(who);
-    world.clone().person(web.key(), who);
-    let id = auth.session_for(web, net::now()).unwrap();
     let mut people = BTreeMap::new();
     for (login, p) in [(who, first), (READER, person(READER))] {
         world.clone().person(p.key(), login);
@@ -239,7 +231,6 @@ async fn rig_at(
         w,
         world,
         people,
-        cookie: format!("{session}={id}"),
         key,
     }
 }
@@ -607,9 +598,10 @@ async fn a_press_is_for_one_person_who_is_signed_in() {
             let none = r.sent_to("no-such", p.path, &headers, p.text()).await;
             assert_eq!(none, (status, v), "{}", p.n);
         }
-        // The web's own names of a person and a window are nobody's here.
+        // A browser's names of a person and a window are nobody's here.
+        let cookie = cookie_of_a_handle(one);
         let web = [
-            ("cookie", &*r.cookie),
+            ("cookie", &*cookie),
             ("x-viewer", WINDOW),
             ("x-industry-login", PERSON),
         ];

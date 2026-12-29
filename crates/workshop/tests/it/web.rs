@@ -1,21 +1,17 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
-use hyper::Request;
 use hyper::body::Incoming;
-use hyper_util::rt::TokioIo;
 use queue::{Epic, Item, Order, Pin, State, Unnamed, View};
 use serde_json::{Value, json};
 use testing::TestDir;
-use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
 use workshop::web::{App, BODY_MAX, MESSAGE_MAX, MESSAGES_PER_HOUR, Sender, TAIL_MAX};
-use workshop_auth::{Auth, Person, Seat, Sites, challenge};
+use workshop_auth::{Person, Sites};
 use workshop_sessions::{Input, Keep, Kind, Line, Sink};
 use workshop_sync::Store;
 
@@ -151,12 +147,7 @@ async fn rig() -> Rig {
 async fn rig_of(jules: Person, listed: Option<&[&str]>, site: Arc<dyn tehas_ports::Site>) -> Rig {
     let dir = dir();
     let (db, store, session, app) = made(&dir).await;
-    app.sign_in_with(Arc::new(
-        Auth::new(Sites {
-            origin: format!("http://{LANDING}"),
-        })
-        .with_factories([FACTORY.to_owned()]),
-    ));
+    app.sign_in_with(Sites::new(format!("http://{LANDING}")).with_factories([FACTORY.to_owned()]));
     app.set_known(known());
     app.keep_tickets(
         listed.map(setup_of).into_iter().collect(),
@@ -2112,19 +2103,6 @@ async fn a_raw_path_that_climbs_or_hides_a_slash_is_400_before_any_route() {
     assert_eq!(s.answer(Some(KEY), "a.b").await.0, 404);
 }
 
-/// The guide says how many calls the workshop answers at once for all who come
-/// through the proxy, and what the next one reads.
-#[test]
-fn the_guide_names_the_bound_of_everybody_behind_the_proxy() {
-    let guide = concat!(env!("CARGO_MANIFEST_DIR"), "/../../deploy/README.md");
-    let guide = std::fs::read_to_string(guide).unwrap();
-    let guide = guide.split_whitespace().collect::<Vec<_>>().join(" ");
-    let most = net::WORKSHOP_MOST;
-    let says = format!("{most} calls at once are the limit for everybody together");
-    assert!(guide.contains(&says), "{says}");
-    assert!(guide.contains(&format!("reads 503 and `{}`", net::TOO_MANY)));
-}
-
 /// What a person reads whose message did not arrive in time.
 const LATE: &str =
     "This did not arrive whole in time, and nothing was done with it. Send it again.";
@@ -2230,9 +2208,7 @@ async fn a_slow_body_is_read_for_ten_minutes_at_most() {
     assert!(said.contains(LATE), "{said}");
 }
 
-// --- What still asks the old web server ---------------------------------------
-
-const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+// --- The sign-in's code -------------------------------------------------------
 
 /// The person's session token the credential port answers for the good
 /// code.
@@ -2317,177 +2293,5 @@ impl workshop::web::CredentialOpener for CredOpener {
 
     fn home_row(&self) -> workshop::web::HomeRow {
         workshop::web::HomeRow::Takes
-    }
-}
-
-/// The old web server, whose people sign in on `http`.
-struct Server {
-    addr: SocketAddr,
-    _dir: TestDir,
-}
-
-async fn server() -> (Server, Arc<Auth>) {
-    let dir = dir();
-    let (_, _, _, app) = made(&dir).await;
-    let sites = Sites {
-        origin: format!("http://{LANDING}"),
-    };
-    let auth = Arc::new(Auth::new(sites).with_factories([FACTORY.to_owned()]));
-    app.sign_in_with(Arc::clone(&auth));
-    app.sign_in_via("client-id".into());
-    app.credential_via(Arc::new(CredOpener(CredPort::default())));
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(app.serve(listener));
-    (Server { addr, _dir: dir }, auth)
-}
-
-/// An answer as a browser meets it: its status, where it leads, the
-/// cookies it sets as `name=value`, and its body.
-struct Met {
-    status: u16,
-    location: String,
-    set: Vec<String>,
-    body: String,
-}
-
-/// A request to `host` with the `Cookie` header's bytes as they are, and
-/// the site's own origin on a POST.
-async fn meet(s: &Server, method: &str, host: &str, path: &str, cookie: &[u8]) -> Met {
-    let stream = TcpStream::connect(s.addr).await.unwrap();
-    let (mut tx, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
-        .await
-        .unwrap();
-    tokio::spawn(conn);
-    let mut req = Request::builder()
-        .method(method)
-        .uri(path)
-        .header("host", host);
-    if !cookie.is_empty() {
-        let bytes = hyper::header::HeaderValue::from_bytes(cookie).unwrap();
-        req = req.header("cookie", bytes);
-    }
-    if method == "POST" {
-        req = req.header("origin", format!("http://{host}"));
-    }
-    let resp = tx
-        .send_request(req.body(Full::new(Bytes::new())).unwrap())
-        .await
-        .unwrap();
-    let text = |name: &str| -> Vec<String> {
-        resp.headers()
-            .get_all(name)
-            .iter()
-            .map(|v| v.to_str().unwrap().to_owned())
-            .collect()
-    };
-    let location = text("location").concat();
-    let set = text("set-cookie")
-        .iter()
-        .map(|c| c.split(';').next().unwrap().to_owned())
-        .collect();
-    let status = resp.status().as_u16();
-    let body = resp.into_body().collect().await.unwrap().to_bytes();
-    Met {
-        status,
-        location,
-        set,
-        body: String::from_utf8_lossy(&body).into_owned(),
-    }
-}
-
-/// The path and query of a link to one of the sites.
-fn path_in(link: &str) -> &str {
-    let rest = link.split_once("://").unwrap().1;
-    &rest[rest.find('/').unwrap()..]
-}
-
-/// A sign-in on the landing site in a browser that holds `held`: what the
-/// callback answered.
-async fn signs_in(s: &Server, held: &str) -> Met {
-    let began = meet(s, "GET", LANDING, "/auth/signin?back=%2F", held.as_bytes()).await;
-    assert_eq!(began.status, 303, "{}", began.body);
-    let state = began.location.split("state=").nth(1).unwrap();
-    let state = state.split('&').next().unwrap();
-    let cookie = format!("{held}; {}", began.set[0]);
-    let path = format!("/auth/callback?code=good&state={state}");
-    let done = meet(s, "GET", LANDING, &path, cookie.as_bytes()).await;
-    assert_eq!(done.status, 303, "{}", done.body);
-    done
-}
-
-/// The chat's page asked for by the browser signed in with `landing`, up
-/// to the take: its path with the code, and the nonce's cookie.
-async fn handed(s: &Server, landing: &str) -> (String, String) {
-    let asked = meet(s, "GET", CHAT, "/", b"").await;
-    assert_eq!(asked.status, 303, "{}", asked.body);
-    let path = path_in(&asked.location);
-    let passed = meet(s, "GET", LANDING, path, landing.as_bytes()).await;
-    assert_eq!(passed.status, 303, "{}", passed.body);
-    (path_in(&passed.location).to_owned(), asked.set[0].clone())
-}
-
-/// The chat's cookie of the browser signed in with `landing`.
-async fn chat_cookie(s: &Server, landing: &str) -> String {
-    let (path, nonce) = handed(s, landing).await;
-    let took = meet(s, "GET", CHAT, &path, nonce.as_bytes()).await;
-    assert_eq!(took.status, 303, "{}", took.body);
-    took.set[0].clone()
-}
-
-/// What the chat answers the holder of `cookie`: 200 signed in, 401 not.
-async fn chat_status(s: &Server, cookie: &str) -> u16 {
-    meet(s, "GET", CHAT, "/api/factories", cookie.as_bytes())
-        .await
-        .status
-}
-
-/// A frame session of `person`, as Obeya's page takes one.
-fn framed(auth: &Auth, person: &Person) -> String {
-    let at = seconds_now();
-    let code = auth.frame_code(Seat::Obeya, person, &challenge(VERIFIER), at);
-    auth.frame_take(Seat::Obeya, &code.unwrap(), VERIFIER, at)
-        .unwrap()
-}
-
-/// Another person's sign-in in a browser ends the one before, its frames
-/// too. The same person's again leaves their frames open.
-#[tokio::test]
-async fn a_browser_is_one_persons_at_a_time() {
-    let (s, auth) = server().await;
-    let mate = Person::new("teammate".into(), "gho_other".into());
-    let landing = auth.session_for(mate.clone(), seconds_now()).unwrap();
-    let landing = format!("industry_session={landing}");
-    let chat = chat_cookie(&s, &landing).await;
-    let theirs = framed(&auth, &mate);
-    let first = signs_in(&s, &landing).await.set[0].clone();
-    assert_eq!(chat_status(&s, &landing).await, 401);
-    assert_eq!(chat_status(&s, &chat).await, 401, "the chat's session");
-    let alive = |frame: &str| auth.frame_alive(Seat::Obeya, frame, seconds_now());
-    assert!(!alive(&theirs), "the other person's frame");
-    let jules = auth.person(Some(&first), seconds_now()).unwrap();
-    let ours = framed(&auth, &jules);
-    signs_in(&s, &first).await;
-    assert!(alive(&ours), "the same person's frame");
-}
-
-/// The port and the case of a name are set aside, and a closing dot. A name of
-/// the machine itself is no site's.
-#[tokio::test]
-async fn a_site_s_name_has_one_meaning_however_it_is_written() {
-    let (s, _auth) = server().await;
-    for host in [
-        "INDUSTRY.Example.org",
-        "industry.example.org:8490",
-        "industry.example.org.",
-    ] {
-        assert_eq!(meet(&s, "GET", host, "/", b"").await.status, 200, "{host}");
-    }
-    for (host, path) in [
-        ("chat.localhost", "/api/factories"),
-        ("industry.localhost", "/"),
-    ] {
-        let got = meet(&s, "GET", host, path, b"").await;
-        assert_eq!(got.status, 404, "{host}: {}", got.body);
     }
 }

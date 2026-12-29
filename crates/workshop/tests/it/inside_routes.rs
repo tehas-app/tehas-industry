@@ -362,7 +362,7 @@ impl Front {
             let mut used = fixture("usage.json");
             used["unreadable"] = serde_json::json!(2);
             let used = serde_json::from_value(used).unwrap();
-            w.0.app.set_usage(used, NOW - 20).unwrap();
+            w.app.set_usage(used, NOW - 20).unwrap();
         }
         Front::in_front_of(w, who, COPIES.as_ref()).await
     }
@@ -374,17 +374,13 @@ impl Front {
 
     /// The program in front of `w`, with the copies of the annexes' views in
     /// `copies`.
-    pub(crate) async fn in_front_of(
-        w: (Workshop, String),
-        who: Who,
-        copies: &std::path::Path,
-    ) -> Front {
+    pub(crate) async fn in_front_of(w: Workshop, who: Who, copies: &std::path::Path) -> Front {
         Front::by(w, who, copies, SignsIn::Provider).await
     }
 
     /// The same, where `signs_in` answers the program.
     pub(crate) async fn by(
-        w: (Workshop, String),
+        w: Workshop,
         who: Who,
         copies: &std::path::Path,
         signs_in: SignsIn,
@@ -400,7 +396,7 @@ impl Front {
     }
 
     async fn over(
-        (w, reached): ((Workshop, String), bool),
+        (w, reached): (Workshop, bool),
         who: Who,
         copies: &std::path::Path,
         signs_in: SignsIn,

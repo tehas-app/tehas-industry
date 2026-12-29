@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use tokio::sync::broadcast;
 use workshop::web::App;
-use workshop_auth::{Auth, Sites};
+use workshop_auth::Sites;
 use workshop_sessions::Sink;
 use workshop_sync::Store;
 use workshop_sync::obeya::{KEY_REFUSED, ObeyaAccess};
@@ -61,9 +61,7 @@ async fn rig() -> Rig {
     let (notify, _) = broadcast::channel(8);
     let sink: Arc<dyn Sink> = Arc::new(Quiet);
     let app = App::new(store, notify, vec![(FACTORY.to_string(), sink)]);
-    app.sign_in_with(Arc::new(Auth::new(Sites {
-        origin: format!("http://{LANDING}"),
-    })));
+    app.sign_in_with(Sites::new(format!("http://{LANDING}")));
     app.obeya_with(
         ObeyaAccess::new(OBEYA.into(), OBEYA_KEY.into()).with_factories([FACTORY.to_string()]),
     );

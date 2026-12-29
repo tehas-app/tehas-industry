@@ -5,16 +5,14 @@
 //! The program is another process and another user of the same container. Only
 //! that user is answered ([`peer`]); there is no token and no port. An answer
 //! is a page model of the Interface's, filled by [`crate::ui`], or the JSON
-//! and the events a page's script reads, from the function that answers them
-//! on the people's address. Every refusal of its own is the one error
+//! and the events a page's script reads, of `web.rs`. Every refusal of its own is the one error
 //! shape; what the server under it refuses before a call is asked, as a path
 //! that is no text, is not. The socket is internal: both sides come of one
 //! release, and nothing outside it may lean on these paths.
 //!
 //! What writes is a person's presses ([`presses`]), the public addresses that
 //! are passed on ([`public`]), and a person's sign-in and sign-out
-//! ([`people`]): the first two do what they do at the people's address. A call
-//! of an annex's framed view goes to that annex, which may write ([`relay`]).
+//! ([`people`]). A call of an annex's framed view goes to that annex, which may write ([`relay`]).
 //! The code for an annex's page is kept in memory alone ([`frame`]).
 //! The chat's stream has its window here while it is held, and a ticket is read
 //! from the code host when what is kept of it is old. A sign-in whose token the
@@ -96,6 +94,28 @@ pub async fn serve_program(
         handles,
     });
     axum::serve(listener, router(state)).await
+}
+
+/// The answer of the program's calls to `req`, of the person of `handle` and of
+/// one window, without a socket.
+#[cfg(test)]
+pub(crate) async fn asked(
+    app: &Arc<App>,
+    handle: &str,
+    mut req: axum::extract::Request,
+) -> Response {
+    let of = [(who::PERSON, handle), (who::VIEWER, "window-1")];
+    for (name, value) in of {
+        let value = HeaderValue::from_str(value).expect("it reads");
+        req.headers_mut().insert(name, value);
+    }
+    let state = Arc::new(Inside {
+        app: Arc::clone(app),
+        listen: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
+        handles: handles_of(app.people()),
+    });
+    let answer = tower_service::Service::call(&mut router(state), req).await;
+    answer.unwrap_or_else(|never| match never {})
 }
 
 fn router(state: Arc<Inside>) -> Router {
@@ -292,9 +312,9 @@ fn origins(app: &App, landing: &str, factories: &[String]) -> Vec<hello::Origin>
     use hello::OriginSite::{AnnexView, Chat, Factory, Host, Landing};
     let mut sites = vec![(Some(landing.to_owned()), Landing), (app.chat_site(), Chat)];
     for factory in factories {
-        let auth = app.auth.get();
-        let host = auth.and_then(|a| a.host_site(factory));
-        let own = auth.and_then(|a| a.factory_site(factory));
+        let named = app.sites.get();
+        let host = named.and_then(|sites| sites.host_site(factory));
+        let own = named.and_then(|sites| sites.factory_site(factory));
         let factory = factory.clone();
         sites.push((
             host,
@@ -389,10 +409,10 @@ mod tests {
         let app = App::new(store, notify, Vec::new());
         let annex = settings::view::annex::NAME;
         let origin = "http://industry.example.org:8080".to_owned();
-        let auth = workshop_auth::Auth::new(workshop_auth::Sites { origin })
+        let sites = workshop_auth::Sites::new(origin)
             .with_factories(["acme-web".to_owned()])
             .with_host_sites(true);
-        app.sign_in_with(Arc::new(auth));
+        app.sign_in_with(sites);
         app.view_list_annexes(ViewListAnnexes::serving(&[(annex, "v1.0.0")]));
         let landing = app.landing_site().unwrap();
         let got = origins(&app, &landing, &["acme-web".to_owned()]);

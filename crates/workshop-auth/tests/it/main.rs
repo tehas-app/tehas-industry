@@ -3,5 +3,6 @@
 //! every dependency in it again.
 
 mod auth;
+mod ends;
 mod presence;
 mod secrets;
