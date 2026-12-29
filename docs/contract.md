@@ -355,6 +355,14 @@ is as before this change. Three things hold:
 
 The samples are `tickets.left-out.json` and `releases.left-out.json`.
 
+**A queue without a next start.** From 2.4 (`obeya` 2.4) the queue has a
+top-level `unsure` where `next` is empty because the factory's status is stale:
+which slots are free is not known then. It is a sentence for a person and is not
+parsed. `GET` and `POST /annex/obeya/f/<f>/queue` and the `queue` event of
+`/annex/obeya/f/<f>/events` have it, and the key is absent else, so any other
+answer is as it was. An Obeya that asks for `obeya` 2.0 to 2.3 still fits: a
+later minor only adds. The sample is `queue.unsure.json`.
+
 **Chat items.** The items of a ticket's `chat` on `/annex/obeya/*` follow
 one rule. Since 2.3 they are the presses and the ticket's history alone ("The
 chat about a ticket is removed"). A chat item always carries `text`, a
@@ -472,14 +480,15 @@ its `crates/obeya/tests/industry-samples/MANIFEST` lists, copied from
 industry at 9e2458b0 (50 `.json` files and `events.sse`), and the six it
 asked for, recorded with this rule (`report.can.json`,
 `report.can.false.json`, `report.json`, `report.refused.json`,
-`releases.unplanned.json`, `skills.missing.json`): 57 in all. Nine more
+`releases.unplanned.json`, `skills.missing.json`): 57 in all. Ten more
 files in the directory are recorded only, since Obeya does not copy them:
 `debug.json`, `act.pending.refused.json`, `act.reply.json` and
 `ticket.stopped.json`, two of a ticket in a plugin's phase,
 `ticket.phase.json` and `tickets.phase.json`,
 `ticket.changes-unread.json`, a ticket whose closing changes did not
-read, and two of tickets the sync left out, `tickets.left-out.json`
-and `releases.left-out.json`. A recorded-only sample becomes public
+read, `queue.unsure.json`, a queue at a stale status, and two of tickets
+the sync left out, `tickets.left-out.json` and `releases.left-out.json`. A
+recorded-only sample becomes public
 by the same rule, once Obeya pins it. `events.envelopes.sse`, the stream with industry's
 events, is public from 2.0.0, agreed in tehas-obeya#102. The five samples
 of the answer press below
@@ -528,6 +537,7 @@ keeps its `error`.
 | `prepare.json` | 200 | `ok`, `said`, `version`, `pull` | public, in the MANIFEST |
 | `prepare.refused.json` | 409 | `type`, `title`, `status` | public, in the MANIFEST |
 | `queue.json` | 200 | `order`, `view`, `next`, `held`, `paused`, `generatedAt`, `age` | public, in the MANIFEST |
+| `queue.unsure.json` | 200 | `order`, `view`, `next`, `held`, `paused`, `generatedAt`, `age`, `unsure` | recorded only: a stale status, so `next` is empty, and `unsure` says why ("A queue without a next start") |
 | `release.gained.json` | 409 | `type`, `title`, `status` | public, in the MANIFEST |
 | `release.json` | 200 | `ok`, `said`, `version`, `pull` | public, in the MANIFEST |
 | `release.refused.json` | 409 | `type`, `title`, `status` | public, in the MANIFEST |
@@ -5519,7 +5529,7 @@ status is no whole list either.
 | A factory's health page that names its cycles as not read is a stale status, as `factory_status` says it | behaviour | The people of a factory; readers of the status over MCP |
 | The workshop shows no free slot and no next start from a stale status, and holds no issue as refused by it. `busy` of a factory's `slots` in the line's record does not go down until the status is not stale, but over a restart of the workshop | behaviour | The people of a factory; readers of the line's record |
 | `busy_unsure` is `true` in a factory's `slots` in the line's record, on `industry status --json` too, where `busy` was counted by a stale status; it is left out else. The text says `(not sure)` behind the number | snapshot field, added; words | Readers of the snapshot and of the line's record |
-| `unsure` in the queue's answer (`/api/<factory>/queue` and `industry-workshop queue`) is the reason why `next` is empty for a stale status; it is left out else | field, added | The queue's page; the millwright in a chat |
+| `unsure` in the queue's answer (`/api/<factory>/queue`, `industry-workshop queue`, `GET` and `POST /annex/obeya/f/<f>/queue`, and the `queue` event of `/annex/obeya/f/<f>/events`) is the reason why `next` is empty for a stale status; it is left out else. The served API `obeya` is 2.4 with it | field, added | The queue's page; the millwright in a chat; Obeya |
 | A factory of 2.4 that leaves `runningKnown` out of a status that is not stale has no whole list | behaviour | The people of a pool; readers of the snapshot |
 | A ticket's page says that the factory could not read all of its running cycles, where the ticket's run or update is not among them | behaviour | The people of a factory |
 | A pull request from `finish/issue-<n>` counts against the factory's `wip` and gets its state label | behaviour | The host's owner; the people of a factory |

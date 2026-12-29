@@ -1754,7 +1754,7 @@ async fn stall_sync(
     decisions: Option<Value>,
     stalls: &queue::Stalls,
 ) -> open_work::SyncReport {
-    stall_sync_of(pages, decisions, stalls, (false, 0)).await
+    stall_sync_of(pages, decisions, stalls, (false, 0, 0)).await
 }
 
 /// [`stall_sync`] with a status that says `stale`, after a sync that saw
@@ -1763,13 +1763,14 @@ async fn stall_sync_of(
     pages: Vec<Value>,
     decisions: Option<Value>,
     stalls: &queue::Stalls,
-    (stale, known): (bool, u32),
+    (stale, known, listed): (bool, u32, u64),
 ) -> open_work::SyncReport {
     let orders = FakeOrders::default();
     let (q, _world) = support::queue_of(&support::issues_of_pages(&pages));
+    let cycles = (0..listed).map(|n| json!({"issue": 90 + n, "running": true}));
     let status = json!({
         "status": "pass", "stale": stale, "repo": REPO, "paused": false,
-        "queue": {"inLine": 1, "building": 0}, "cycles": [],
+        "queue": {"inLine": 1, "building": 0}, "cycles": cycles.collect::<Vec<_>>(),
         "time": "2026-11-19T12:00:00Z",
     });
     let mut script = fake_mcp::Script::default().tool(FactoryTool::Status.name(), status);
@@ -1845,14 +1846,20 @@ async fn an_issue_the_factory_keeps_skipping_leaves_the_order() {
 /// one that is refused while a slot is free.
 #[tokio::test]
 async fn a_stale_status_shows_no_free_slot() {
-    for (stale, known, runs, next) in [
-        (true, 2, 2, vec![]),
-        (true, 0, 0, vec![]),
-        (false, 2, 0, vec![5]),
+    for (stale, known, listed, runs, next) in [
+        (true, 2, 0, 2, vec![]),
+        (true, 0, 0, 0, vec![]),
+        // It lists more than was known: they run.
+        (true, 1, 3, 3, vec![]),
+        (false, 2, 0, 0, vec![5]),
     ] {
         let pages = pages_one_ready(5);
-        let r = stall_sync_of(pages, None, &Default::default(), (stale, known)).await;
-        assert_eq!((r.running, r.next), (runs, next), "{stale} {known}");
+        let r = stall_sync_of(pages, None, &Default::default(), (stale, known, listed)).await;
+        assert_eq!(
+            (r.running, r.next),
+            (runs, next),
+            "{stale} {known} {listed}"
+        );
         assert_eq!(r.runs_whole, !stale);
         // The order goes to the factory all the same.
         assert_eq!(r.ranked, vec![5]);
@@ -1864,7 +1871,7 @@ async fn a_stale_status_shows_no_free_slot() {
         "2026-11-19T10:01:00Z",
         "2026-11-19T10:02:00Z",
     ] {
-        let r = stall_sync_of(pages_one_ready(5), skipped(at), &stalls, (true, 0)).await;
+        let r = stall_sync_of(pages_one_ready(5), skipped(at), &stalls, (true, 0, 0)).await;
         assert_eq!(r.ranked, vec![5], "{at}: {:?}", r.skipped);
         stalls = r.stalls;
     }
