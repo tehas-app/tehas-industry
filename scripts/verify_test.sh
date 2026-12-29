@@ -36,12 +36,17 @@ case "$*" in
   "nextest run"*)
     echo "$*" >>"$T/calls"
     [ ! -e "$T/before" ] || cat "$T/before"
+    # As the tests that need a sandbox do. nextest puts spaces before the words.
+    if [ -e "$T/on.no-sandbox-tests" ]; then
+      [ "${MW_REQUIRE_SANDBOX:-}" != 1 ] || { echo "        FAIL [   0.1s] crate tests::sandboxed"; exit 100; }
+      printf '    %s\n' '*** SKIPPED: one: no sandbox ***' '*** SKIPPED two: no sandbox ***'
+    fi
     [ -e "$T/on.no-summary" ] || echo "     Summary [   1.000s] 3 tests run: 3 passed, 0 skipped"
     [ ! -e "$T/reds" ] || { cat "$T/reds"; exit 100; }
     [ ! -e "$T/on.tests" ] || { echo "        FAIL [   0.1s] crate tests::bad"; exit 100; }
     ;;
   "test --workspace"*)
-    echo "$*" >>"$T/calls"
+    echo "sandbox ${MW_REQUIRE_SANDBOX:-}: $*" >>"$T/calls"
     [ ! -e "$T/redtest" ] || { cat "$T/redtest"; exit 100; }
     ;;
   *"-- hop 2.1"*)
@@ -135,6 +140,38 @@ unset INDUSTRY_HOPS_JOB
 run
 check "with no job named, a run on GitHub fails without a sandbox" [ "$rc" = 1 ]
 unset GITHUB_ACTIONS
+# The tests that need a sandbox go the same ways. The hops have theirs here.
+rm "$T/on.no-sandbox"
+touch "$T/on.no-sandbox-tests"
+left="tests that need a sandbox"
+run
+check "the whole gate fails where the tests find no sandbox" [ "$rc" = 1 ]
+check "and names the test" has "$out" "crate tests::sandboxed"
+export MW_REQUIRE_SANDBOX=0
+run
+check "no caller lets the tests off" [ "$rc" = 1 ]
+unset MW_REQUIRE_SANDBOX
+touch "$T/on.no-nextest"
+run
+check "without nextest they are asked for too" has "$calls" "sandbox 1: test --workspace"
+rm "$T/on.no-nextest"
+run --changed
+check "the light check passes without them" [ "$rc" = 0 ]
+check "and says how many" has "$out" "skip  2 $left"
+export INDUSTRY_HOPS_JOB=hops GITHUB_ACTIONS=true
+run
+check "where a job has them, the whole gate passes" [ "$rc" = 0 ]
+check "and says who runs them" has "$out" "skip  the $left, where there is none: the job hops of this workflow runs them all"
+run --alpha
+check "an alpha's gate leaves them to the job too" [ "$rc" = 0 ]
+check "and the hops, which it says" has "$out" "skip  the hops from the released versions: the job hops"
+unset INDUSTRY_HOPS_JOB
+run --alpha
+check "with no job named, an alpha's gate fails without a sandbox" [ "$rc" = 1 ]
+unset GITHUB_ACTIONS
+rm "$T/on.no-sandbox-tests"
+run --changed
+check "a light check that passed over none says nothing of it" lacks "$out" "$left"
 touch "$T/on.hop"
 run --changed
 check "a failure stays one, whatever else was left out" [ "$rc" = 1 ]
@@ -245,6 +282,10 @@ run
 check "the run's file holds the time of every test" has "$(grep '^nextest run' <<<"$calls")" "--status-level pass --final-status-level fail"
 check "a red run prints the failed test first" [ "$(grep -A1 '^FAIL  tests' <<<"$out" | tail -n 1 | awk '{print $NF}')" = obeya_routes::a_press ]
 check "and none of those that passed" lacks "$out" "ticket_page::passed_"
+sed 's/^/ /' "$T/before" >>"$T/reds"
+run --changed
+check "nor in the light check, whose run repeats them after its summary" lacks "$out" "ticket_page::passed_"
+check "which names the failed one" has "$out" "obeya_routes::a_press"
 rm -f "$T/reds"
 run
 check "a green run prints no test" lacks "$out" "ticket_page::passed_"

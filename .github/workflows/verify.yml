@@ -6,8 +6,8 @@
 # request (a head branch train/..., choo-choore-... or epic-express-...) and
 # every push get the whole gate, and release.yml runs it again before it
 # builds a release. The whole gate has two jobs: `hops` runs the upgrades from
-# the released versions, which need a sandbox that the org's runners do not
-# have, and `verify` runs all the rest. The one secret
+# the released versions and the tests that need a sandbox, which the org's
+# runners do not have, and `verify` runs all the rest. The one secret
 # it may use is GENERIC_NAMES, the private list of names for
 # scripts/check-generic.sh; a run without it checks addresses only and says
 # so. The tests run a script in Node, which a step here installs. The pages'
@@ -136,8 +136,9 @@ jobs:
           HEAD_REF: ${{ github.head_ref }}
           INDUSTRY_VERIFY_BASE: origin/${{ github.base_ref }}
         run: |
-          # The whole gate leaves the hops to the job of that name, which runs
-          # for the same events (crates/testing/tests/it/workflows.rs).
+          # The whole gate leaves the hops, and the tests that need a sandbox, to
+          # the job `hops`, which runs for the same events
+          # (crates/testing/tests/it/workflows.rs).
           case "$EVENT:$HEAD_REF" in
             pull_request:train/* | pull_request:choo-choore-* | pull_request:epic-express-*) INDUSTRY_HOPS_JOB=hops scripts/verify.sh ;;
             pull_request:*) scripts/verify.sh --changed ;;
@@ -147,9 +148,10 @@ jobs:
         if: always()
         run: rm -f scripts/check-generic.names
   hops:
-    # The upgrades from the released versions to this tree (cargo xtask hop), for
-    # each run that has the whole gate. A GitHub-hosted machine of its own, gone
-    # after the job: there bubblewrap can be installed.
+    # The upgrades from the released versions to this tree (cargo xtask hop), and
+    # the tests that need a sandbox (cargo xtask sandboxed), for each run that has
+    # the whole gate. A GitHub-hosted machine of its own, gone after the job:
+    # there bubblewrap can be installed.
     if: (github.event.action != 'labeled' || github.event.label.name == 'express-lane') && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name == 'push' || startsWith(github.head_ref, 'train/') || startsWith(github.head_ref, 'choo-choore-') || startsWith(github.head_ref, 'epic-express-'))
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -189,3 +191,28 @@ jobs:
           # A hop that finds no sandbox fails, and is not passed over.
           MW_REQUIRE_SANDBOX: 1
         run: cargo run -q -p xtask --locked -- hop
+      - name: cargo nextest at the pinned version
+        env:
+          # A new version: its release's cargo-nextest-<version>-x86_64-
+          # unknown-linux-gnu.tar.gz and the sha256 GitHub gives for it.
+          NEXTEST_VERSION: 0.9.152
+          NEXTEST_SHA256: d039b43c3e0958441b6ad0a39c8884d018b3d2e8fb9928f209074b1100b5e17a
+        run: |
+          # The runner of the workspace's tests (scripts/verify.sh). The sum
+          # is checked before anything is unpacked, and only the program is.
+          dir=$RUNNER_TEMP/nextest
+          rm -rf "$dir" && mkdir -p "$dir"
+          curl -q -fsSL --proto '=https' --tlsv1.2 --retry 3 --retry-all-errors \
+            -o "$dir/nextest.tar.gz" \
+            "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-$NEXTEST_VERSION/cargo-nextest-$NEXTEST_VERSION-x86_64-unknown-linux-gnu.tar.gz"
+          echo "$NEXTEST_SHA256  $dir/nextest.tar.gz" | sha256sum -c -
+          tar -xzf "$dir/nextest.tar.gz" -C "$dir" --no-same-owner cargo-nextest
+          rm -f "$dir/nextest.tar.gz"
+          "$dir/cargo-nextest" nextest --version | head -n 1 | grep -qF "cargo-nextest $NEXTEST_VERSION "
+          echo "$dir" >> "$GITHUB_PATH"
+      - name: every test that needs a sandbox, none passed over
+        env:
+          # A test that finds no sandbox fails, and does not pass itself over.
+          MW_REQUIRE_SANDBOX: 1
+        # Red too when fewer ran than crates/xtask/src/sandboxed.rs says there are.
+        run: cargo run -q -p xtask --locked -- sandboxed
