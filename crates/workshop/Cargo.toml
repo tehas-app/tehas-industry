@@ -15,10 +15,6 @@ name = "industry-workshop"
 path = "src/main.rs"
 
 [[test]]
-name = "page_readers"
-path = "tests/page_readers.rs"
-
-[[test]]
 name = "it"
 path = "tests/it/main.rs"
 

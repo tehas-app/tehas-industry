@@ -50,7 +50,7 @@ impl Page {
         };
         tokio::spawn(workshop::serve_mill(Arc::clone(&r.w.app), mill));
         if by == By::Workshop {
-            let cookie = &r.people[PERSON].1;
+            let cookie = &r.cookie;
             let cookies = SITES.map(|site| (site, cookie.clone())).into();
             return Page {
                 program: None,

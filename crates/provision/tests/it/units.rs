@@ -67,6 +67,24 @@ fn paths_follow_the_layout() {
     );
 }
 
+/// A pull that is killed soon after each start does not start for ever, and the
+/// timer's next start finds the limit's time over.
+#[test]
+fn a_settings_pull_that_is_killed_each_time_waits_for_its_timer() {
+    let l = Layout::system();
+    let units = units(&l, &l.settings(), None);
+    let number = |name: &str, key: &str, end: &str| -> u64 {
+        let text = &units.iter().find(|(n, _)| n == name).unwrap().1;
+        let line = text.lines().find_map(|l| l.strip_prefix(key)).unwrap();
+        line.strip_suffix(end).unwrap().parse().unwrap()
+    };
+    let service = "industry-pull.service";
+    let within = number(service, "StartLimitIntervalSec=", "");
+    let most = number(service, "StartLimitBurst=", "");
+    let every = 60 * number("industry-pull.timer", "OnUnitActiveSec=", "min");
+    assert!(within < every && most < every / 20, "{most} in {within} s");
+}
+
 #[test]
 fn millwright_units_only_when_asked() {
     let names = |m: bool| all(m).into_iter().map(|(n, _)| n).collect::<Vec<_>>();

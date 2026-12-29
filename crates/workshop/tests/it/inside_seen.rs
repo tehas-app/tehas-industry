@@ -649,6 +649,10 @@ async fn what_they_may_read_is_whole() {
             (&json!(""), &nobody, &json!(10)),
         ];
         assert_eq!(others, want, "{part}");
+        // The local work of a factory's own people names them to its readers.
+        let own = rows.iter().find(|r| r["factory"] == OFF);
+        let person = format!("person-of-{OFF}");
+        assert_eq!(own.expect("their own row")["person"], person, "{part}");
         assert!(
             rows.iter()
                 .all(|r| r["factory"] == OFF || r["issue"].is_null())

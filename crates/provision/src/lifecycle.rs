@@ -1112,8 +1112,8 @@ pub enum Stop {
 /// Refuse while `file` has a change that is not committed in the settings
 /// checkout, other than the tag `tag` that an upgrade is to write there: an
 /// earlier run may have written it, and there is nothing left to write.
-/// Industry never commits, so it refuses instead: `industry-pull` runs `git pull --ff-only`, and a checkout it cannot move is left as it
-/// is. The pull passes over a change here that is the one that comes in,
+/// Industry never commits, so it refuses instead: `industry-pull` only
+/// fast-forwards, and a checkout it cannot move is left as it is. The pull passes over a change here that is the one that comes in,
 /// and over no other: a second tag written over a first that waits for its
 /// merge would block every pull after that merge.
 fn checkout_is_clean<R: Runner>(

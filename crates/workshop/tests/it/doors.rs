@@ -78,6 +78,12 @@ impl Answer {
     pub(crate) fn json(&self) -> Value {
         serde_json::from_slice(&self.body).unwrap_or_default()
     }
+
+    /// The status of a refusal, and its kind.
+    pub(crate) fn refusal(&self) -> (u16, String) {
+        let kind = self.json()["type"].as_str().unwrap_or_default().to_owned();
+        (self.status, kind.rsplit(':').next().unwrap().to_owned())
+    }
 }
 
 impl Doors {
@@ -144,6 +150,20 @@ impl Doors {
         let ask = (call.0, "ui.sock", call.1);
         let body = Full::new(Bytes::from(body));
         whole(send(stream, ask, &[(PERSON, handle)], body).await).await
+    }
+
+    /// The answer to a read of the socket by its own `path`, for the sign-in of
+    /// the handle `who` or for nobody, as far as its head.
+    pub(crate) async fn read(&self, path: &str, who: Option<&str>) -> Response<Incoming> {
+        let person = who.map(|handle| (PERSON, handle));
+        let stream = self.socket_line().await;
+        let none = Full::new(Bytes::new());
+        send(stream, ("GET", "ui.sock", path), person.as_slice(), none).await
+    }
+
+    /// [`Doors::read`], whole.
+    pub(crate) async fn get(&self, path: &str, who: Option<&str>) -> Answer {
+        whole(self.read(path, who).await).await
     }
 
     /// The answer to `ask`, an address of the old web server, for the sign-in of

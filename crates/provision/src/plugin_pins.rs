@@ -53,13 +53,32 @@ pub fn refused<R: Runner + ?Sized>(
     at: &Path,
     say: &mut dyn FnMut(&str),
 ) -> Vec<String> {
+    refused_as(r, s, &check_confirms(at), say)
+}
+
+/// [`refused`], where `confirms` is what a person runs for the record to
+/// follow what the repositories say now, in a refusal's words: for a tree
+/// that is no folder on the host, such as a commit the settings pull
+/// refused, the folder of the settings says nothing of it.
+pub fn refused_as<R: Runner + ?Sized>(
+    r: &R,
+    s: &settings::Settings,
+    confirms: &str,
+    say: &mut dyn FnMut(&str),
+) -> Vec<String> {
     for p in s.plugins.iter().filter(|p| p.version.is_none()) {
         say(&format!(
             "plugin {}: it names no version, so it is held by its commit alone",
             p.name
         ));
     }
-    judged(r, s.plugins.iter(), BOUND, at, say)
+    judged(r, s.plugins.iter(), BOUND, confirms, say)
+}
+
+/// The command that confirms the plugins' versions of the settings in `at`.
+fn check_confirms(at: &Path) -> String {
+    let at = std::path::absolute(at).unwrap_or_else(|_| at.to_owned());
+    format!("`sudo industry settings check --repo {}`", at.display())
 }
 
 /// Holds the entries that are on for factory `f` to their versions, before
@@ -90,7 +109,7 @@ pub(crate) fn hold<R: Runner + ?Sized>(
     }
     takes_plugins(s, f)?;
     let on = s.plugins.iter().filter(|p| p.factories.contains(&f.name));
-    let problems = judged(r, on, BOUND, at, say);
+    let problems = judged(r, on, BOUND, &check_confirms(at), say);
     if problems.is_empty() {
         Ok(())
     } else {
@@ -353,7 +372,7 @@ fn judged<'a, R: Runner + ?Sized>(
     r: &R,
     plugins: impl Iterator<Item = &'a settings::Plugin>,
     bound: Duration,
-    at: &Path,
+    confirms: &str,
     say: &mut dyn FnMut(&str),
 ) -> Vec<String> {
     let held: Vec<(&str, Pair)> = plugins
@@ -371,10 +390,9 @@ fn judged<'a, R: Runner + ?Sized>(
         .map(|(_, pair)| (pair.repo.as_str(), format!("v{}", pair.version)))
         .collect();
     let told = crate::releases::told_tags(r, &asked, bound);
-    let at = std::path::absolute(at).unwrap_or_else(|_| at.to_owned());
     let host = Host {
         file: &r.plugin_records().join("confirmed.json"),
-        confirms: &format!("`sudo industry settings check --repo {}`", at.display()),
+        confirms,
     };
     held.iter()
         .zip(told)

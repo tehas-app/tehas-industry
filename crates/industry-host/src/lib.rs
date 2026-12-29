@@ -58,7 +58,11 @@ pub use ops::Op;
 pub use prompt::{Never, NoAnswer, Prompt, Terminal};
 pub use release::{Goes, PUBLIC_KEY, host_programs, programs, verify};
 pub use settings_phase::{Needs, load, run as settings_phase_run, settings_dir};
-pub use settings_pull::finish as finish_pull;
+pub use settings_pull::{
+    Comes as PullComes, bring as pull_bring, clear as pull_clear, fetch as pull_fetch,
+    finish as finish_pull, open as pull_open, refuse as pull_refuse, refused as pull_refused,
+    stage as pull_stage, unmoved,
+};
 pub use skill_repos::{installed, pending};
 pub use sockets::{LAST_2_3, workshop_refused};
 

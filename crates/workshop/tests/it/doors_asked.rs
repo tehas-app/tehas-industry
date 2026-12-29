@@ -9,7 +9,7 @@ use serde_json::json;
 use testing::TestDir;
 use workshop_auth::{Person, challenge};
 
-use crate::doors::{Answer, Doors};
+use crate::doors::Doors;
 use crate::inside::{FACTORY_SITE, Workshop};
 use crate::inside_public::{KEY, VERIFIER, workshop};
 use crate::support::{FACTORY, LANDING, OBEYA};
@@ -27,12 +27,6 @@ async fn doors() -> (TestDir, Workshop, Doors, String) {
     (dir, w, doors, handle)
 }
 
-/// The status of a refusal, and its kind.
-fn refusal(got: &Answer) -> (u16, String) {
-    let kind = got.json()["type"].as_str().unwrap_or_default().to_owned();
-    (got.status, kind.rsplit(':').next().unwrap().to_owned())
-}
-
 /// Each door answers a whole call, and refuses it with any one of its
 /// required values left out or wrong.
 #[tokio::test]
@@ -48,7 +42,7 @@ async fn a_call_that_leaves_out_a_required_value_is_refused() {
         (who, &[window[0], window[0]], (400, "bad-request")),
     ] {
         let got = doors.ask(("POST", CHAT, &say), who, window, word).await;
-        assert_eq!(refusal(&got), (want.0, want.1.to_owned()), "{got:?}");
+        assert_eq!(got.refusal(), (want.0, want.1.to_owned()), "{got:?}");
     }
     let got = doors.ask(("POST", CHAT, &say), who, &window, word).await;
     assert_eq!((got.status, got.json()), (200, json!({"ok": true})));
