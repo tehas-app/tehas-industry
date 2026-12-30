@@ -38,6 +38,8 @@ struct Ground {
     keys: PathBuf,
     shared: PathBuf,
     memory: PathBuf,
+    /// The folder of the records, which most of these tests have none of.
+    records: PathBuf,
     /// What the unit gives the agent beside the folders.
     more: Vec<&'static str>,
 }
@@ -65,6 +67,7 @@ fn ground(tag: &str) -> Ground {
         keys: at("keys"),
         shared: at("shared"),
         memory: at("memory/memory.db"),
+        records: PathBuf::from("/made-up/records"),
         more: Vec::new(),
         _dir: dir,
     }
@@ -96,12 +99,9 @@ fn started_at(g: &Ground, mut program: Command, stderr: Stdio, front: &str) -> (
         .arg(&g.scratch)
         .arg("--keys")
         .arg(&g.keys)
-        .args([
-            "--read-records",
-            "/made-up/records",
-            "--read-keys",
-            "/made-up/read-keys",
-        ])
+        .arg("--read-records")
+        .arg(&g.records)
+        .args(["--read-keys", "/made-up/read-keys"])
         .arg("--shared")
         .arg(&g.shared)
         .arg("--memory")
@@ -603,6 +603,37 @@ fn an_agent_whose_records_are_elsewhere_says_so_and_starts_pi() {
             assert!(why.contains("does not read the factory's records"), "{why}");
         }
     }
+}
+
+/// A factory that is read over HTTPS is read by the host's forwarder, wherever its MCP
+/// server is: the agent says nothing of that one. Once it is read by MCP again, it does.
+#[test]
+fn an_agent_whose_factory_is_read_over_https_says_nothing_of_its_mcp_server() {
+    let reads = super::support::Reads::over_mcp("acme-web");
+    let fake = testing::FakeRead::start(testing::ReadScript::default());
+    let told = |tag: &str| {
+        let mut g = ground(tag);
+        g.records = reads.records();
+        std::fs::write(&g.pi, MARKING_PI).unwrap();
+        let line = "{\"model\":\"m\",\"env\":{\"MW_FACTORY\":\"acme-web\",\
+                    \"MW_MCP_URL\":\"https://acme-web.example.org/mcp\"}}\n";
+        let (mut child, mut stream) = started(&g, workshop_fenced(&g.home), Stdio::piped());
+        stream.write_all(line.as_bytes()).unwrap();
+        stream.shutdown(std::net::Shutdown::Write).unwrap();
+        let lines = said(&mut stream);
+        waited(&mut child, Duration::from_secs(30)).expect("the agent ended");
+        assert!(
+            g.home.join("pi-started").exists(),
+            "{tag}: pi was not started"
+        );
+        let shut = "does not read the factory's records";
+        lines.iter().filter(|l| l.contains(shut)).count()
+    };
+    assert_eq!(told("by-mcp"), 1);
+    reads.go_over_https("acme-web", &fake);
+    assert_eq!(told("over-https"), 0);
+    reads.go_back_to_mcp("acme-web");
+    assert_eq!(told("mcp-again"), 1);
 }
 
 /// A repository of the factory's that has no socket for this session: the

@@ -2336,7 +2336,7 @@ fn the_doctor_names_callers_with_one_key() {
     assert_eq!(told(&s, ["1", "1", "2", "3"]), (vec![], vec![]));
 }
 
-const WORKSHOP: &str = "[workshop]\nlisten = \"127.0.0.1:8490\"\nfactories = [\"acme-web\"]\n\
+pub const WORKSHOP: &str = "[workshop]\nlisten = \"127.0.0.1:8490\"\nfactories = [\"acme-web\"]\n\
     model = \"qwen3.8-flash-next\"\npool = \"main\"\n";
 const OBEYA: &str = "[annex.obeya]\nurl = \"http://obeya.tehas\"\nlisten = \"0.0.0.0:8493\"\n\
     \n[annex.obeya.plant]\nmodel = \"qwen3.8-flash-next\"\npool = \"main\"\n";
@@ -2399,7 +2399,7 @@ fn the_doctor_tells_an_unreadable_layer_that_it_asks_nothing_of() {
 }
 
 /// Adds `text` at the end of `file` in the host's settings.
-fn add(l: &Layout, file: &str, text: &str) {
+pub fn add(l: &Layout, file: &str, text: &str) {
     let at = l.settings().join(file);
     let had = std::fs::read_to_string(&at).unwrap();
     std::fs::write(&at, format!("{had}\n{text}")).unwrap();

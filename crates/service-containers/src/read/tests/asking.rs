@@ -281,6 +281,56 @@ async fn what_is_only_off_is_started_and_not_confirmed() {
     assert!(asked.is_empty() && why.contains("set the clock"), "{why}");
 }
 
+/// Reading that a person switched off at the factory is told as that before any question,
+/// and a yes would not start it: its unit stays as it is, whether the port could open or its
+/// state is an old one. Switched on again, the same command asks and starts it.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_is_switched_off_is_told_before_a_question_and_not_started() {
+    for word in ["good", "old"] {
+        let town = on();
+        town.of(ACME, |f| {
+            f.stop();
+            (f.is_set, f.word) = (false, word);
+        });
+        let steps = town.log().len();
+        let (done, said, asked) = confirm(&town, Some(&[true, true]));
+        let why = done.unwrap_err();
+        assert!(
+            why.contains("do not have TEHAS_READ_SERVER=on, so nothing was started")
+                && why.contains("switched off on purpose, leave it so"),
+            "{word}: {why}"
+        );
+        assert!(asked.is_empty(), "{word}: {asked:?}, {said:?}");
+        let log = town.log();
+        assert!(
+            !log[steps..]
+                .iter()
+                .any(|l| l.contains(ON) || l.ends_with("tehas read confirm")),
+            "{word}: {:#?}",
+            &log[steps..]
+        );
+        assert!(town.of(ACME, |f| f.runs.is_none() && f.word == word));
+
+        town.of(ACME, |f| f.is_set = true);
+        assert_eq!(confirm(&town, Some(&[true, true])).0, Ok(()), "{word}");
+        assert!(town.of(ACME, |f| f.runs.is_some()), "{word}");
+    }
+}
+
+/// Settings that cannot be read are not taken for ones that switch reading off: a person is
+/// asked as ever, and a yes starts the server.
+#[tokio::test(flavor = "multi_thread")]
+async fn settings_that_cannot_be_read_are_not_taken_for_switched_off() {
+    let town = on();
+    town.of(ACME, |f| {
+        f.stop();
+        f.hides_settings = true;
+    });
+    let (done, said, asked) = confirm(&town, Some(&[true, true]));
+    assert_eq!((done, asked.len()), (Ok(()), 2), "{said:?}");
+    assert!(town.of(ACME, |f| f.runs.is_some()));
+}
+
 /// A server that a yes started is read by the same command. What a person mends fails it
 /// however well the read went, and so does what passes by itself where nothing was read.
 #[tokio::test(flavor = "multi_thread")]

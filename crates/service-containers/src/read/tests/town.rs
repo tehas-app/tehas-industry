@@ -93,6 +93,8 @@ pub(super) struct Factory {
     /// What its port shows, where that is another certificate.
     pub(super) shows: Option<Pair>,
     pub(super) is_set: bool,
+    /// The file with its settings cannot be read.
+    pub(super) hides_settings: bool,
     /// Its read server ends with this status when it is started.
     pub(super) ends_with: Option<i32>,
     pub(super) reasons: Vec<String>,
@@ -569,6 +571,7 @@ impl Town {
                 shows: None,
                 read: ReadCommands::new(made),
                 is_set: true,
+                hides_settings: false,
                 ends_with: None,
                 reasons: Vec::new(),
                 runs: None,
@@ -645,8 +648,12 @@ impl Town {
                     Some(ended(status, String::new()))
                 }
                 ("grep", _) => {
-                    let is_set = open(&factories)[on.name()].is_set;
-                    Some(ended(i32::from(!is_set), String::new()))
+                    let all = open(&factories);
+                    let status = match &all[on.name()] {
+                        f if f.hides_settings => 2,
+                        f => i32::from(!f.is_set),
+                    };
+                    Some(ended(status, String::new()))
                 }
                 (_, ["--user", "show", ..]) if program == systemctl => {
                     let all = open(&factories);

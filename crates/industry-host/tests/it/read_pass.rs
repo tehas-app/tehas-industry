@@ -7,6 +7,7 @@ use factory_read::{Cert, CertPin, HttpsRoad, KeyId, Keys, Pinned, Record, Writin
 use industry_host::init::{Outcome, run, units_only};
 use industry_host::{Never, check_run, doctor};
 use provision::layout::{Layout, READ_FORWARD, READ_PASS};
+use provision::{Presence, Target};
 
 use crate::common::Host;
 use crate::host_init::ready;
@@ -207,4 +208,28 @@ fn an_upgrade_looks_after_the_timer() {
         assert_eq!(h.ran(&again), https && is_on, "{https} {is_on}");
         assert_eq!(h.ran(&on), https && !is_on, "{https} {is_on}");
     }
+}
+
+/// The doctor tells of a session that does not reach its factory's MCP server only while
+/// the factory is read by it. Over HTTPS the session goes by the host's forwarder.
+#[test]
+fn the_doctor_looks_at_the_mcp_address_only_while_mcp_is_read() {
+    let (_r, l, h) = ready();
+    std::fs::create_dir_all(l.read_lock().parent().unwrap()).unwrap();
+    let env = l.settings().join("factories/acme-web/millwright.env");
+    std::fs::write(env, "MW_MCP_URL=https://acme-web.example.org/mcp\n").unwrap();
+    crate::host_init::add(&l, "industry.toml", crate::host_init::WORKSHOP);
+    let s = settings::load(&l.settings()).unwrap();
+    let workshop = Target::Service(provision::Service::Workshop);
+    h.port().machine(&workshop, Presence::Running);
+    let is_named = || {
+        let said = doctor(&h, &l, &s, &mut quiet()).err().unwrap_or_default();
+        said.iter()
+            .any(|x| x.contains("does not read the factory's records"))
+    };
+    assert!(is_named(), "by MCP, as each factory's first record says");
+    to_https(&l);
+    assert!(!is_named(), "over HTTPS");
+    to_mcp(&l);
+    assert!(is_named(), "by MCP again");
 }

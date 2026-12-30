@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use port_site::sites::is_mill_user;
 use provision::create::{Runner, Step, run_steps};
+use provision::layout::Layout;
 use provision::{Ended, MachineState, Machines, Presence, Run, Service, Target};
 
 use crate::machine::{self, Built, root, unless};
@@ -335,11 +336,13 @@ pub(crate) fn uid<R: Runner>(r: &R, user: &str) -> Built<u32> {
 
 /// The name a session of each of the workshop's factories reads its records
 /// by, beside that factory's, all of them the host's front, and a line for each factory whose records are
-/// elsewhere: its session does not reach them. A name in industry's own block
+/// elsewhere: its session does not reach them. One that is read over HTTPS has none:
+/// its session goes by the forwarder, wherever its MCP server is. A name in industry's own block
 /// of the container's hosts file is one of the front's, whatever address the
 /// bridge had when it was written: asked for, it would answer from there.
 pub(crate) fn records<R: Runner>(
     r: &R,
+    l: &Layout,
     s: &settings::Settings,
     bridge: IpAddr,
 ) -> (Vec<(String, String)>, Vec<String>) {
@@ -364,6 +367,7 @@ pub(crate) fn records<R: Runner>(
         });
         match found {
             Ok(found) => names.push((name.clone(), found)),
+            Err(_) if crate::read::is_https(l, name) => {}
             Err(why) => shut.push(format!(
                 "factory {name}: its session in the chat does not read the factory's records: \
                  {why}. Set MW_MCP_URL in factories/{name}/millwright.env to the factory's name \
@@ -377,8 +381,13 @@ pub(crate) fn records<R: Runner>(
 }
 
 /// The lines of [`records`] for the doctor.
-pub fn records_shut<R: Runner>(r: &R, s: &settings::Settings, bridge: IpAddr) -> Vec<String> {
-    records(r, s, bridge).1
+pub fn records_shut<R: Runner>(
+    r: &R,
+    l: &Layout,
+    s: &settings::Settings,
+    bridge: IpAddr,
+) -> Vec<String> {
+    records(r, l, s, bridge).1
 }
 
 const BEGIN: &str = "# industry workshop create: names behind the network fence";
