@@ -96,7 +96,8 @@ const USAGE: &str = "usage: industry-mcp call <tool> [<json args>]
   MW_READ_RECORDS  a folder with the record that says how the factory
                    MW_FACTORY is read, which the workshop sets in pi's
                    environment. Over HTTPS there are no tools to call by name
-                   and no health page. Unset, the factory is read over MCP
+                   and no health page. With neither this nor MW_READ_KEYS
+                   the factory is read over MCP; one alone ends with 78
   MW_READ_KEYS     the folder of the keys for that, set beside it
   MW_SETTINGS_DIR  a directory holding industry.toml, for the two millwright
                    verbs: the index, millwright's login and the factories
@@ -414,27 +415,54 @@ fn var(name: &str) -> Option<String> {
 /// Anything missing stops here, before a request is made (rule 2).
 ///
 /// In a session of the workshop's the environment names the folder with the factory's
-/// record too, and then the record says by which road the factory is read. Elsewhere there
-/// is none, and it is read over MCP.
+/// record too, and then the record says by which road the factory is read. What MCP needs
+/// is asked for only where it says MCP. Elsewhere there is no record, and it is read over
+/// MCP. Half of what a session is given is a fault, and no reason to take the other road.
 fn reads() -> Result<(Arc<Reads>, String), String> {
-    let need = |name: &str| var(name).ok_or(format!("{name} is not set"));
+    let mcp = mcp_pair();
+    let reads = match (given("MW_READ_RECORDS")?, given("MW_READ_KEYS")?) {
+        (None, None) => {
+            let (url, _, key) = mcp.as_ref().map_err(String::clone)?;
+            Arc::new(Reads::over_mcp(url, key).map_err(|e| format!("MW_MCP_URL: {e}"))?)
+        }
+        (Some(records), Some(keys)) => {
+            let name = need("MW_FACTORY")?;
+            let pair = mcp.as_ref().ok();
+            let pair = pair.map(|(url, _, key)| (url.clone(), key.clone()));
+            let (records, keys) = (records.into(), keys.into());
+            let factory = Factory::new(records, &name, Reader::Session, keys, pair);
+            factory.reads().map_err(|e| match (&e, &mcp) {
+                (ReadError::NoMcp, Err(why)) => why.clone(),
+                _ => e.to_string(),
+            })?
+        }
+        (Some(_), None) => return Err("MW_READ_RECORDS is set and MW_READ_KEYS is not".into()),
+        (None, Some(_)) => return Err("MW_READ_KEYS is set and MW_READ_RECORDS is not".into()),
+    };
+    let dialed = mcp.map_or_else(|_| String::new(), |(url, path, _)| dialed(&url, &path));
+    Ok((reads, dialed))
+}
+
+/// What the environment has under `name`. Without it nothing is read.
+fn need(name: &str) -> Result<String, String> {
+    given(name)?.ok_or(format!("{name} is not set"))
+}
+
+/// [`var`], where a value that is no text is a fault and not one that is missing.
+fn given(name: &str) -> Result<Option<String>, String> {
+    match std::env::var(name) {
+        Err(std::env::VarError::NotUnicode(_)) => Err(format!("{name} is not text")),
+        _ => Ok(var(name)),
+    }
+}
+
+/// The URL of the factory's MCP server, the file with its key, and the key.
+fn mcp_pair() -> Result<(String, String, Secret), String> {
     let url = need("MW_MCP_URL")?;
     let path = need("MW_MCP_KEY_FILE")?;
     let key = settings::secrets::secret(std::path::Path::new(&path))
         .map_err(|e| format!("MW_MCP_KEY_FILE {e}"))?;
-    let key = Secret::new(key);
-    let over_mcp = Reads::over_mcp(&url, &key).map_err(|e| format!("MW_MCP_URL: {e}"))?;
-    let reads = match var("MW_READ_RECORDS") {
-        None => Arc::new(over_mcp),
-        Some(records) => {
-            let (keys, name) = (need("MW_READ_KEYS")?, need("MW_FACTORY")?);
-            let mcp = Some((url.clone(), key));
-            let (records, keys) = (records.into(), keys.into());
-            let factory = Factory::new(records, &name, Reader::Session, keys, mcp);
-            factory.reads().map_err(|e| e.to_string())?
-        }
-    };
-    Ok((reads, dialed(&url, &path)))
+    Ok((url, path, Secret::new(key)))
 }
 
 /// How a refused request names the pair it used, so a key sent to the wrong

@@ -150,7 +150,8 @@ when the server refuses a request.
 In a session of industry's workshop the same verbs go by the factory's record: where
 that says HTTPS, `industry-mcp` reads the factory's read interface with a key of the
 session's own, and never falls back to MCP. The workshop sets `MW_READ_RECORDS` and
-`MW_READ_KEYS` for it; set neither by hand. Each verb of the table is there on both
+`MW_READ_KEYS` for it; set neither by hand. One without the other is 78, and what MCP
+needs is asked for only where the record says MCP. Each verb of the table is there on both
 roads, with these differences:
 
 - `industry-mcp call <tool>` has no such read over HTTPS and exits 69. That does not
@@ -222,7 +223,8 @@ industry's secret `INDUSTRY_MCP_KEY_<FACTORY>`, the key `industry init`
 makes for each factory in `[workshop]`, which `industry factory create` gives
 the factory's server. A session of a person's own places
 `<factory>.mcp-key` by hand. A missing URL, a missing or unreadable key file,
-or one named for another factory stops the verb with 78 before any call.
+or one named for another factory stops the verb with 78 before any call. In a session
+that has `MW_READ_RECORDS` they are asked for only where the factory's record says MCP.
 
 ### Who starts a cycle
 

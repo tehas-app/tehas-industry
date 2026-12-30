@@ -21,7 +21,7 @@ use std::process::{Command, Stdio};
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
 
 /// How many tests need a sandbox. The number stands here alone.
-const TESTS: usize = 51;
+const TESTS: usize = 53;
 
 /// Set to 1 where a test that finds no sandbox has to fail.
 const MUST: &str = "MW_REQUIRE_SANDBOX";

@@ -2540,7 +2540,7 @@ fn create_all<R: Runner>(
         let forget = forget_applied().map_err(Stop::Failed)?;
         run_steps(r, &[forget], say).map_err(Stop::Failed)?;
     }
-    let (names, shut) = fence::records(r, s, bridge.into());
+    let (names, shut) = fence::records(r, l, s, bridge.into());
     shut.iter().for_each(|line| say(line));
     // These keep the annexes' port root's before Caddy sends anybody there.
     run_steps(r, &rest, say).map_err(Stop::Failed)?;

@@ -226,12 +226,16 @@ fn say(why: impl std::fmt::Display) {
     eprintln!("millwright: {why}");
 }
 
+/// The words of a note that a run without the gate writes before it reads on. It is no
+/// reason why a read failed.
+pub(crate) const NO_GATE: &str = "no gate to industry's host";
+
 /// Says that `what` goes through industry's gate, which this run does not
 /// hold, and `so`, what it leaves undone. An agent session of the workshop
 /// holds none: the gate is a host's, above the agent's scope.
 fn no_gate(what: &str, so: &str) {
     say(format!(
-        "{what}: no gate to industry's host: MW_GATE is unset, as in an agent session of the \
+        "{what}: {NO_GATE}: MW_GATE is unset, as in an agent session of the \
          workshop, which holds none; {so}"
     ));
 }
@@ -790,15 +794,18 @@ impl<'a> Tehas<'a> {
             }
             // Checked here as well as in industry-mcp, so follow, which reads
             // every other failure as the stream ending, stops on a setting
-            // before it starts.
+            // before it starts. Where the factory's record is named, the record
+            // says whether they are needed: industry-mcp reads it, and ends
+            // with 78 where one is missing then.
+            let by_record = !env.get("MW_READ_RECORDS").is_empty();
             for key in ["MW_MCP_URL", "MW_MCP_KEY_FILE"] {
-                if env.get(key).is_empty() {
+                if !by_record && env.get(key).is_empty() {
                     say(format!("MW_REACH=mcp needs {key}"));
                     return Err(exit(78));
                 }
             }
             let key = env.get("MW_MCP_KEY_FILE");
-            if std::fs::File::open(key).is_err() {
+            if !by_record && std::fs::File::open(key).is_err() {
                 say(format!("MW_MCP_KEY_FILE is not readable: {key}"));
                 return Err(exit(78));
             }

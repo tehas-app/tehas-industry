@@ -227,7 +227,11 @@ pub fn answer(factory: &str, code: u8, r: &Reading, stderr: &str) -> Answer {
             cut(refused, 300)
         ));
     }
-    let why = stderr.lines().next().unwrap_or("");
+    // A run without the gate says so first, and goes on: that is not why it failed.
+    let mut lines = stderr.lines();
+    let why = lines
+        .find(|l| !l.contains(crate::factory::NO_GATE))
+        .unwrap_or("");
     let why = cut(why.strip_prefix("millwright: ").unwrap_or(why), 300);
     let why = if why.is_empty() {
         String::new()
