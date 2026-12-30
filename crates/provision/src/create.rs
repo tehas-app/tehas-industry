@@ -5246,7 +5246,9 @@ pub fn create<R: Runner>(
     repo: &Path,
     secrets: &Path,
     name: &str,
-    industry_version: &str,
+    // With it the folder of the release, where the command fetched and checked
+    // it already; without one the create fetches it itself.
+    (industry_version, checked): (&str, Option<&Path>),
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
     if let Some(f) = settings.factories.get(name) {
@@ -5265,9 +5267,7 @@ pub fn create<R: Runner>(
         industry_version,
         // The create asks the road's three calls itself, below.
         None,
-        // The create fetches and checks the release itself, below, before
-        // anything of the machine is touched.
-        None,
+        checked,
         // The create reads its Apps itself, below, before anything is
         // touched.
         None,
@@ -6746,9 +6746,10 @@ pub fn install<R: Runner>(
     // and a checkout upgrade's: the road's calls are asked here instead.
     bot_login: Option<Option<&str>>,
     // The folder holding the release this run fetched and checked before
-    // its bump: the only bytes an upgrade's root step works from. The
-    // create passes `None` and fetches its own, into a folder of this
-    // install's own; an upgrade whose root step has no folder in front of
+    // its bump: the only bytes an upgrade's root step works from. A
+    // create passes one where the release was looked at first
+    // ([`crate::patch_line`]), and `None` to fetch its own, into a folder of
+    // this install's own; an upgrade whose root step has no folder in front of
     // it refuses rather than fetching after the drain
     // (tehas-app/tehas-industry#2664).
     checked: Option<&Path>,
@@ -7142,7 +7143,7 @@ pub fn install<R: Runner>(
             // made before the bump, and downloads nothing here
             // (tehas-app/tehas-industry#2664).
             let work_dir = work.0.join(RELEASE_FOLDER);
-            let dir: &Path = if upgrade {
+            let dir: &Path = if upgrade || checked.is_some() {
                 checked.unwrap_or(&work_dir)
             } else {
                 std::fs::create_dir(&work_dir)
@@ -7835,7 +7836,7 @@ fn read_release<R: Runner>(
 /// else the last refusal, which is what a person sees, so a
 /// trusted-comment refusal of a fixture-signed tarball reads as the key
 /// that matches the bytes would.
-fn checked_tarball(dir: &Path, tag: &str) -> Result<Vec<u8>, String> {
+pub(crate) fn checked_tarball(dir: &Path, tag: &str) -> Result<Vec<u8>, String> {
     let mut refusal = String::new();
     for key in trusted_tehas_keys() {
         match crate::layout::checked_tehas_tarball(dir, &key, tag) {

@@ -2050,7 +2050,7 @@ fn a_fresh_factory_is_cloned_made_and_installed() {
         &d.repo,
         &d.secrets,
         "acme-web",
-        INDUSTRY_VERSION,
+        (INDUSTRY_VERSION, None),
         &mut |l: &str| ran.push(l.to_owned()),
     )
     .unwrap();
@@ -2085,7 +2085,7 @@ fn a_failing_install_check_fails_the_create() {
         &d.repo,
         &d.secrets,
         "acme-web",
-        INDUSTRY_VERSION,
+        (INDUSTRY_VERSION, None),
         &mut |_: &str| {},
     )
     .unwrap_err();
@@ -2103,7 +2103,7 @@ fn a_failed_clone_touches_no_machine() {
         &d.repo,
         &d.secrets,
         "acme-web",
-        INDUSTRY_VERSION,
+        (INDUSTRY_VERSION, None),
         &mut |_: &str| {},
     )
     .unwrap_err();
@@ -2121,7 +2121,7 @@ fn an_unknown_factory_touches_nothing() {
         &d.repo,
         &d.secrets,
         "nope",
-        INDUSTRY_VERSION,
+        (INDUSTRY_VERSION, None),
         &mut |_: &str| {},
     )
     .unwrap_err();
@@ -2211,7 +2211,7 @@ fn the_tokens_files_are_private_and_outside_the_repository() {
         &d.repo,
         &inside,
         "acme-web",
-        INDUSTRY_VERSION,
+        (INDUSTRY_VERSION, None),
         &mut |_: &str| {},
     )
     .unwrap_err();
@@ -2276,7 +2276,7 @@ fn a_create_refuses_the_container_of_an_annex() {
                 &d.repo,
                 &d.secrets,
                 "acme-web",
-                INDUSTRY_VERSION,
+                (INDUSTRY_VERSION, None),
                 &mut |_: &str| {},
             )
         };
@@ -2311,7 +2311,7 @@ fn create_again_keeps_adopted_state() {
             &d.repo,
             &d.secrets,
             "acme-web",
-            INDUSTRY_VERSION,
+            (INDUSTRY_VERSION, None),
             &mut |_: &str| {},
         )
         .unwrap();
@@ -2350,7 +2350,7 @@ fn create_puts_what_the_machine_table_names_on_the_machine_from_either_source() 
             &d.repo,
             &d.secrets,
             "acme-web",
-            INDUSTRY_VERSION,
+            (INDUSTRY_VERSION, None),
             &mut |_: &str| {},
         )
         .unwrap();
@@ -2737,7 +2737,7 @@ fn create_pushes_industrys_models_when_the_factory_has_none() {
         &d.repo,
         &d.secrets,
         "acme-web",
-        INDUSTRY_VERSION,
+        (INDUSTRY_VERSION, None),
         &mut |_: &str| {},
     )
     .unwrap();
@@ -2763,7 +2763,7 @@ fn create_pushes_industrys_models_when_the_factory_has_none() {
         &d.repo,
         &d.secrets,
         "acme-web",
-        INDUSTRY_VERSION,
+        (INDUSTRY_VERSION, None),
         &mut |_: &str| {},
     )
     .unwrap_err();
@@ -2917,7 +2917,7 @@ fn run_create(fake: &Fake, d: &Dirs, s: &settings::Settings) -> Result<Vec<Strin
         &d.repo,
         &d.secrets,
         "acme-web",
-        INDUSTRY_VERSION,
+        (INDUSTRY_VERSION, None),
         &mut |l: &str| {
             if fake.mark_check.get() && l.starts_with("check the tarball of tehas") {
                 fake.keep_said(l);
@@ -5313,7 +5313,7 @@ fn a_refused_setup_puts_the_previous_files_back_byte_for_byte() {
         &d.repo,
         &d.secrets,
         "acme-web",
-        INDUSTRY_VERSION,
+        (INDUSTRY_VERSION, None),
         &mut |l: &str| said.push(l.to_owned()),
     )
     .unwrap_err();
@@ -7441,7 +7441,7 @@ fn an_install_writes_the_version_it_is_given() {
         &d.repo,
         &d.secrets,
         "acme-web",
-        version,
+        (version, None),
         &mut |_: &str| {},
     )
     .unwrap();
