@@ -1,7 +1,8 @@
 //! What the crates' tests share: the helper that writes a script and then
 //! runs it, a scratch directory that removes itself, a held port, a fake
 //! host that answers command lines and records them, and the runner of the
-//! scripts' Node tests, the way to a real Caddy, and the reading of a directory's files for a pure
+//! scripts' Node tests, the check that a reading takes time near a line's length, the way to a
+//! real Caddy, and the reading of a directory's files for a pure
 //! crate. With
 //! the `fakes` feature, the fake servers too: a factory's MCP server and a
 //! plain server that answers each path what the test gives it, a paused
@@ -39,6 +40,7 @@ pub mod fake_mcp;
 #[cfg(feature = "read")]
 mod fake_read;
 mod keep_rules;
+mod linear;
 pub mod node;
 #[cfg(feature = "fakes")]
 mod port;
@@ -70,6 +72,7 @@ pub use calls::calls_answered;
 #[cfg(feature = "fakes")]
 pub use clock::standing;
 pub use keep_rules::{Keeper, keeps_as_the_store_does};
+pub use linear::near_linear;
 #[cfg(feature = "fakes")]
 pub use units::{
     ANSWERS, AS_ROOT, Sockets, Units, WITHIN, lacks_sandbox, own_address, sandboxed, signal,

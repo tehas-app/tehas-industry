@@ -642,8 +642,7 @@ mod tests {
 
     /// The mask, the mask told where joins are, and the console's clean
     /// read any line without a panic, and a long line in time near its
-    /// length: one sixteen times as long takes at most 48 times what the
-    /// shorter took, and 5 s of room for a busy machine.
+    /// length.
     #[test]
     fn any_line_is_read_without_a_panic_and_in_near_linear_time() {
         let mut lines = Lines(0x9e37_79b9_7f4a_7c15);
@@ -662,17 +661,8 @@ mod tests {
                 "{line:?} shows as {shown:?}"
             );
         }
-        let small = lines.line(16 * 1024, &pieces);
-        let large = lines.line(256 * 1024, &pieces);
-        let t = std::time::Instant::now();
-        read_all(&small);
-        let bound = t.elapsed() * 48 + std::time::Duration::from_secs(5);
-        let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            read_all(&large);
-            let _ = tx.send(());
-        });
-        assert!(rx.recv_timeout(bound).is_ok(), "took over {bound:?}");
+        let made = |n| lines.line(n, &pieces);
+        testing::near_linear("any line", 256 * 1024, made, read_all);
     }
 
     #[test]

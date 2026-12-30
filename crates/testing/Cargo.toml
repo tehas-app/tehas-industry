@@ -21,8 +21,8 @@ read-scenes = ["read-commands", "schema", "dep:serde"]
 read = ["fakes", "dep:rustls", "dep:tokio-rustls"]
 
 [dependencies]
-# A terminal of a test's own ([`terminal`]).
-nix = { workspace = true, features = ["fs", "term"] }
+# A terminal of a test's own ([`terminal`]), and the processor time of a thread.
+nix = { workspace = true, features = ["fs", "term", "time"] }
 bytes = { workspace = true, optional = true }
 chrono = { workspace = true, optional = true }
 http-body-util = { workspace = true, optional = true }
