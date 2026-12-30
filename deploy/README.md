@@ -864,7 +864,10 @@ older than v2.0.0-alpha.1, the lowest tehas industry manages (every v2.0.0
 prerelease and every later release is in range), is refused with 78
 before any machine is touched. A tag newer than the tehas industry carries is
 refused with 78 too, with `factory.toml` as it was: upgrade industry first, then
-its factories (`sudo industry upgrade`, then the same command again). Without
+its factories (`sudo industry upgrade`, then the same command again). A later
+patch of the final that industry carries is taken all the same, unless its
+package brings other plugin lists or needs a later industry: the line then says
+which, and nothing is changed either. Without
 `--tag` the same holds for the newest release that is out. Where the factory
 runs an older release than industry carries, the line names the `--tag` that
 goes to that one; where it runs that one or a newer, the `--tag` that finishes
@@ -888,8 +891,8 @@ stops it before anything is written. Without
 
 Without `--tag`, an upgrade from a release first asks the code host for the newest
 release of `release_repo`, with no token, so that repository must be public.
-When it is newer than the tag in `factory.toml`, and not newer than the tehas
-industry carries, the upgrade writes it into the file as `--tag` would, and you
+When it is newer than the tag in `factory.toml`, and industry takes a factory to
+it, the upgrade writes it into the file as `--tag` would, and you
 commit that change. A tag in the file
 that is the same or newer, such as a release candidate, is kept. When the code host
 cannot be asked, the upgrade stops before it touches the machine: pass
@@ -901,7 +904,9 @@ prerelease, which a plain `tehas update` passes over, so only a factory whose
 file names one runs it. Moving on to the next candidate or to the release is
 another `upgrade --tag`.
 
-Update industry first, then the factories behind its gateway. The gateway
+Update industry first, then the factories behind its gateway; a patch of the
+tehas that industry carries needs no other industry where its package fits, and
+the upgrade looks. The gateway
 passes on the stored queries of the release its own adapter is of, and
 answers one it does not know with `403` and `unknown-query`, so a factory
 that is ahead of its industry is refused what is new in its release until
@@ -2807,7 +2812,9 @@ drained stays drained. Run `sudo industry upgrade`, then the same command again.
 Until then the line names what goes on without it: the upgrade with the `--tag`
 of the release that industry carries or that the factory runs, which also
 finishes an install that did not end, and the undrain where an upgrade that
-failed left the drain. A factory that runs a newer tehas than industry carries
+failed left the drain. Once a later minor of tehas is out, an upgrade without
+`--tag` finds that one: name a patch of the minor that industry carries with
+`--tag vX.Y.N`. A factory that runs a newer tehas than industry carries
 keeps its commands: `create` and `upgrade --tag` at the tag it runs, `drain`,
 `undrain`, `stop` and `start`. When its machine is stopped, the line may ask you
 to start it first.

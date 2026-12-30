@@ -51,6 +51,7 @@ mod incus;
 mod installed;
 mod journal;
 mod machines;
+mod patch_line;
 mod plugin_at;
 mod plugin_change;
 mod plugin_clone;
