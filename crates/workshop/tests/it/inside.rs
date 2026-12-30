@@ -1054,6 +1054,7 @@ impl Program {
             exchange: Box::new(|_| exchange),
             bar: default_bar(),
             clock: Arc::new(move || told.load(Ordering::SeqCst)),
+            size: interface_auth::places::Size::WHOLE,
         };
         let (socket, copies) = (w.socket.clone(), copies.to_owned());
         let life = tokio::spawn(async move {
