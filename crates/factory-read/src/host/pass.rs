@@ -308,21 +308,29 @@ impl<B: Backend + Sync, P: KeyPlace + Sync> Visit<'_, '_, B, P> {
         Ok(())
     }
 
+    /// Writes the word for the keys of `list` that the record does not name.
+    fn list_read(&mut self, list: &KeyList) -> Result<(), Fault> {
+        let own = self.road.keys.ids();
+        self.host.names_left(self.held, list, &own)?;
+        self.passed.is_list_read = true;
+        Ok(())
+    }
+
     async fn whole(&mut self, renew: Renew) -> Result<(), Fault> {
         let words = self.compared_words().await;
         // A server that ended for its keys leaves a time that grows old, and no yes to
         // that opens the port.
         if let Err(Fault::PortShut(PortWord::Old | PortWord::Ahead | PortWord::Missing)) = &words {
-            let list = self.host.open_store(self.asked.name).await;
-            if let Some(broken) = list.err().filter(Fault::is_of_the_store) {
-                return Err(broken);
+            match self.host.open_store(self.asked.name).await {
+                Ok(list) => self.list_read(&list)?,
+                Err(broken) if broken.is_of_the_store() => return Err(broken),
+                Err(_) => {}
             }
         }
         let (current, next) = words?;
         let list = self.host.open_store(self.asked.name).await;
         if let Ok(list) = &list {
-            let own = self.road.keys.ids();
-            self.host.names_left(self.held, list, &own)?;
+            self.list_read(list)?;
         }
         let broken = list.as_ref().err().filter(|f| f.is_of_the_store()).cloned();
         // A person's word gives new keys whatever became of the old ones, so

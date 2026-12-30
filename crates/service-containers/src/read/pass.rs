@@ -131,27 +131,45 @@ async fn visit<M: Machines + Sync, B: Backend + Sync>(
     mark: &Mark,
     f: &settings::Factory,
 ) -> Pass {
-    let mut shown = Vec::new();
-    let mut pass = looked(l, on, backend, mark, f, &mut shown).await;
+    let mut seen = Seen::default();
+    let mut pass = looked(l, on, backend, mark, f, &mut seen).await;
     let records = l.read_records();
     let record = Record::read(&records, &f.name, Utc::now());
     // One that never had a record has no key. Of one that is read by MCP the pass over
     // what was left tells itself.
     let is_new = matches!(known(l), Ok(Some(names)) if !names.contains(&f.name));
     if !(is_new || record.is_ok_and(|r| *r.road() == Road::Mcp)) {
-        pass.waits.extend(keys_left(&records, &f.name, &shown));
+        let left = keys_left(&records, &f.name, &seen.shown);
+        // A key that is told of already is no question any more.
+        if seen.is_unlisted && left.is_none() && !seen.shown.iter().any(Fault::is_of_a_key_left) {
+            pass.said.push(format!(
+                "factory {}: whether it has a key of this host's to its read port that no record \
+                 names is not known. The next pass that can ask it looks",
+                f.name
+            ));
+        }
+        pass.waits.extend(left);
     }
     pass
 }
 
-/// Gives in `shown` the faults that have a line.
+/// What a look at a factory that is read over HTTPS came to, beside its lines.
+#[derive(Default)]
+struct Seen {
+    /// The faults that have a line.
+    shown: Vec<Fault>,
+    /// Whether it ended before the factory's list of keys was read.
+    is_unlisted: bool,
+}
+
+/// Gives in `seen` what its lines do not.
 async fn looked<M: Machines + Sync, B: Backend + Sync>(
     l: &Layout,
     (machines, project): On<'_, M>,
     backend: &B,
     mark: &Mark,
     f: &settings::Factory,
-    shown: &mut Vec<Fault>,
+    seen: &mut Seen,
 ) -> Pass {
     let (records, name) = (l.read_records(), f.name.as_str());
     let mut pass = Pass::default();
@@ -196,6 +214,7 @@ async fn looked<M: Machines + Sync, B: Backend + Sync>(
         Ok(on) => on,
         Err(_) => return pass,
     };
+    seen.is_unlisted = true;
     // Without an address of its own the record's would be the forwarder's, which
     // takes nothing from the host.
     let at = match provision::address_held(machines, &on) {
@@ -234,7 +253,10 @@ async fn looked<M: Machines + Sync, B: Backend + Sync>(
     if passed.faults.is_empty() {
         pass.good = 1;
     }
-    *shown = passed.faults;
+    *seen = Seen {
+        is_unlisted: !passed.is_list_read,
+        shown: passed.faults,
+    };
     stopped_or_not(l, name, pass)
 }
 
