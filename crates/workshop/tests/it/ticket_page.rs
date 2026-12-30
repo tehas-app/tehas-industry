@@ -15,18 +15,17 @@ use queue::ticket::Source;
 use queue::{Epic, Pin, State, View};
 use serde_json::{Value, json};
 use testing::TestDir;
-use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
 use workshop::pages;
 use workshop::web::{self, App};
 use workshop::{Moment, TICKET_JS};
-use workshop_auth::{Auth, COOKIE, HOST_COOKIE, Person, Sites};
+use workshop_auth::{Person, Sites};
 use workshop_sessions::Sink;
 use workshop_sync::{By, Floor, GatePlace as Place, Places};
 
-use crate::doors::{Doors, send};
+use crate::doors::Doors;
 use crate::ports_fake;
-use crate::support::{Quiet, item, page_file, person, seconds};
+use crate::support::{Quiet, cookie_of_a_handle, item, page_file, person, seconds};
 use workshop_sync::ticket_chat::{self, Fut, Setup};
 use workshop_sync::{ChatKind, ChatRow, HistoryRow, Store, Whose};
 
@@ -406,7 +405,6 @@ fn view() -> View {
 struct Server {
     _dir: TestDir,
     app: Arc<App>,
-    auth: Arc<Auth>,
     doors: Doors,
     store: Arc<Store>,
     fake: Arc<Fake>,
@@ -471,12 +469,10 @@ async fn server_read(
     );
     app.synced(MANAGED, view(), Vec::new()).await.unwrap();
     app.synced(LABELS, view(), Vec::new()).await.unwrap();
-    let auth = Arc::new(
-        Auth::new(Sites {
-            origin: landing.into(),
-        })
-        .with_factories([MANAGED.to_owned(), LABELS.to_owned()])
-        .with_host_sites(host_sites),
+    app.sign_in_with(
+        Sites::new(landing.into())
+            .with_factories([MANAGED.to_owned(), LABELS.to_owned()])
+            .with_host_sites(host_sites),
     );
     let jules = person("jules", "tok-jules");
     // Each has an account of their own: a refusal of a token ends each sign-in
@@ -484,7 +480,6 @@ async fn server_read(
     let ghost = person("ghost", "tok-ghost");
     let mate = person("teammate", "tok-mate");
     let reader = person("reader", "tok-reader");
-    app.sign_in_with(auth.clone());
     let fake = Arc::new(Fake::default());
     // The World knows each by the key of their own sign-in. `ghost` is
     // signed in to the workshop, and GitHub no longer takes their token:
@@ -538,7 +533,6 @@ async fn server_read(
     Server {
         _dir: d,
         app,
-        auth,
         doors,
         store,
         fake,
@@ -2680,10 +2674,10 @@ async fn the_page_reads_its_ticket_from_one_stream_alone() {
 #[tokio::test]
 async fn with_host_sites_a_factory_site_holds_no_session_and_links_on() {
     let s = server_on("https://industry.example.org", true).await;
-    // The landing session, as if another site were handed it.
-    let cookies = [COOKIE, HOST_COOKIE].map(|name| format!("{name}={}", s.jules));
+    // A good handle in it, by either name that a session's cookie has.
+    let cookie = cookie_of_a_handle(&s.jules);
     let there = "https://industry.example.org/f/acme-web/t/398";
-    for cookie in [None, Some(&cookies[0]), Some(&cookies[1])] {
+    for cookie in [None, Some(&cookie)] {
         let mut headers = vec![("origin", "https://acme-web.example.org")];
         headers.extend(cookie.map(|c| ("cookie", c.as_str())));
         for (method, path, want) in [
@@ -4601,66 +4595,5 @@ async fn a_cut_holds_note_is_known_by_its_id_and_its_authors_number() {
         assert_eq!(writes.len(), notes, "{number:?}: {writes:?}");
         let ready = queue::ticket::mark_of("tehas:ready");
         assert!(!marks_of(&s, 398).contains(&ready), "{number:?}");
-    }
-}
-
-// --- at the old address ------------------------------------------------------
-
-/// The two rules below are the Interface's by now. Until the one that industry pins
-/// has a test of them they ask the old web server, with the cookie of a sign-in of
-/// jules: the address and that cookie.
-async fn old_address(s: &Server) -> (std::net::SocketAddr, String) {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(s.app.clone().serve(listener));
-    let jules = person("jules", "tok-jules");
-    s.fake.sign_in(&jules);
-    let id = s.auth.open_session(jules, seconds()).unwrap();
-    (addr, format!("{HOST_COOKIE}={id}"))
-}
-
-/// A script elsewhere reads nothing: no answer names another origin as one that
-/// may read it.
-#[tokio::test]
-async fn a_read_is_lent_to_no_other_origin() {
-    let s = server_on("https://industry.example.org", true).await;
-    let (addr, cookie) = old_address(&s).await;
-    for (host, path) in [
-        ("acme-web-host.example.org", "/api/ticket/398"),
-        ("acme-web-host.example.org", "/ticket/398"),
-        (LANDING, "/api/acme-web/ticket/398"),
-        (LANDING, "/f/acme-web/t/398"),
-    ] {
-        for origin in [
-            "https://acme-web.example.org",
-            "https://uat-7.acme-web.example.org",
-        ] {
-            let line = TcpStream::connect(addr).await.unwrap();
-            let with = [("cookie", cookie.as_str()), ("origin", origin)];
-            let got = send(line, ("GET", host, path), &with, Full::new(Bytes::new())).await;
-            assert_eq!(got.status(), 200, "{host}{path}");
-            let lent = |k: &hyper::header::HeaderName| k.as_str().starts_with("access-control-");
-            assert!(!got.headers().keys().any(lent), "{host}{path}: {got:?}");
-        }
-    }
-}
-
-/// The name of a factory and the number of a ticket are read as the raw path
-/// spells them.
-#[tokio::test]
-async fn the_shell_ticket_page_goes_by_the_address_as_it_is_spelled() {
-    let s = server_on("https://industry.example.org", true).await;
-    let (addr, cookie) = old_address(&s).await;
-    for (path, want) in [
-        ("/f/acme-web/t/398", 200),
-        ("/f/ACME-WEB/t/398", 404),
-        ("/f/acme%2Dweb/t/398", 404),
-        ("/f/acme-web/t/%33%39%38", 400),
-        ("/f/acme-web/t/398x", 400),
-    ] {
-        let line = TcpStream::connect(addr).await.unwrap();
-        let with = [("cookie", cookie.as_str())];
-        let got = send(line, ("GET", LANDING, path), &with, Full::new(Bytes::new())).await;
-        assert_eq!(got.status(), want, "{path}");
     }
 }

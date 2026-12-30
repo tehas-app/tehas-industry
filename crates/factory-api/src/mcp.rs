@@ -582,15 +582,24 @@ pub(crate) const HEALTH_STALE_SECONDS: i64 = 600;
 /// tehas `tehasbot health`), at `now`, seconds since the epoch. The page
 /// keeps the queue, the cycles, the demand, the limit and the pause under
 /// `checks`. A page whose time is missing, unreadable or more than
-/// [`HEALTH_STALE_SECONDS`] before `now` is stale. A page with no status is
-/// an error: it says nothing of the factory.
+/// [`HEALTH_STALE_SECONDS`] before `now` is stale, and so is one that names
+/// its cycles in `checks.unknown`, the list of what it could not read (tehas
+/// 2.4): its list of cycles may leave some out, and the factory's MCP server
+/// says `stale` of it too. A page with no status is an error: it says nothing
+/// of the factory.
 pub fn status_of_health(page: &Value, now: i64) -> Result<Value, String> {
     let state = page["status"]
         .as_str()
         .filter(|s| !s.is_empty())
         .ok_or("health: the page has no status")?;
     let checks = &page["checks"];
-    let stale = page["time"]
+    let cycles_unread = checks.get("unknown").is_some_and(|unread| {
+        // Of another form, it does not say what was read.
+        unread
+            .as_array()
+            .is_none_or(|fields| fields.iter().any(|f| f.as_str() == Some("cycles")))
+    });
+    let is_old = page["time"]
         .as_str()
         .and_then(|t| DateTime::parse_from_rfc3339(t).ok())
         .is_none_or(|t| now - t.timestamp() > HEALTH_STALE_SECONDS);
@@ -602,7 +611,7 @@ pub fn status_of_health(page: &Value, now: i64) -> Result<Value, String> {
     let mut answer = serde_json::json!({
         "status": state,
         "output": page["output"],
-        "stale": stale,
+        "stale": is_old || cycles_unread,
         "paused": paused,
         "limit": checks["limit"],
         "queue": checks["queue"],

@@ -10,7 +10,7 @@ use factory_api::factory::Backend;
 use super::*;
 use crate::client::tests::server::Pair;
 use crate::commands::{CertPin, Place, PortWord};
-use crate::host::{KeyPlace, PlaceFault};
+use crate::host::{Command, KeyPlace, PlaceFault};
 use crate::record::{Reader, Record, RecordError, Road};
 use crate::writing::Writing;
 
@@ -161,7 +161,34 @@ async fn a_port_that_is_shut_or_silent_is_told() {
         assert_eq!(passed, only(&[], &[Fault::Probe(ProbeFault::Slow)]));
         assert_eq!(bench.written(NAME), before);
     };
-    tokio::join!(shut, silent);
+    // It takes each connection and ends it: at once, or when it has heard the first word.
+    let ends = async |hears: bool| {
+        let bench = Bench::new().await;
+        let port = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let at = port.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = port.accept().await {
+                if hears {
+                    use tokio::io::AsyncReadExt as _;
+                    tokio::spawn(async move { stream.read(&mut [0; 1]).await });
+                }
+            }
+        });
+        let asked = crate::host::Asked {
+            at: Some(at),
+            ..bench.asked()
+        };
+        let fault = if hears {
+            ProbeFault::Cut
+        } else {
+            ProbeFault::Shut
+        };
+        let passed = bench.host().pass(&asked).await;
+        assert_eq!(passed, only(&[], &[Fault::Probe(fault)]));
+        let keeps = crate::takes(at, std::time::Duration::from_secs(2)).await;
+        assert_eq!(keeps, hears);
+    };
+    tokio::join!(shut, silent, ends(false), ends(true));
 }
 
 #[tokio::test]
@@ -170,14 +197,16 @@ async fn a_command_that_does_not_answer_well_changes_nothing() {
     let signs = "{\"api\": 1, \"now\": \"\u{1b}[2J\u{202e}\"}".to_owned();
     for (lie, fault) in [
         (Lie::Prints(huge), Unasked::TooLarge),
+        (Lie::TooLong, Unasked::TooLarge),
         (Lie::Prints(signs), Unasked::NotUnderstood),
         (Lie::Prints(String::new()), Unasked::NotUnderstood),
         (
             Lie::Prints(r#"{"api": 2}"#.to_owned()),
             Unasked::NotUnderstood,
         ),
-        (Lie::Exits(75), Unasked::Ended(Some(75))),
+        (Lie::Exits(75), Unasked::Busy),
         (Lie::NotRun, Unasked::NotRun),
+        (Lie::TimedOut, Unasked::Slow),
     ] {
         let bench = Bench::new().await;
         bench.all_due();
@@ -186,6 +215,96 @@ async fn a_command_that_does_not_answer_well_changes_nothing() {
         assert_eq!(told, [Fault::Unasked(fault)]);
         assert!(bench.world().state().sent.is_empty(), "{fault:?}");
     }
+}
+
+/// What each exit of the factory's commands means, by its contract. Whether the machine
+/// runs is asked after the two alone that the host's own way there gives too.
+#[tokio::test]
+async fn an_exit_has_the_meaning_that_the_contract_gives_it() {
+    let refused = Unasked::Refused;
+    for (command, status, up, off) in [
+        (
+            "read-cert show",
+            1,
+            refused(Command::CertShow),
+            Unasked::Off(1),
+        ),
+        (
+            "read-key list",
+            1,
+            refused(Command::KeyList),
+            Unasked::Off(1),
+        ),
+        (
+            "read-key make",
+            1,
+            refused(Command::KeyMake),
+            Unasked::Off(1),
+        ),
+        (
+            "read-cert make",
+            1,
+            refused(Command::CertMake),
+            Unasked::Off(1),
+        ),
+        (
+            "read-cert switch",
+            1,
+            refused(Command::CertSwitch),
+            Unasked::Off(1),
+        ),
+        (
+            "read-cert show",
+            255,
+            Unasked::Ended(Some(255)),
+            Unasked::Off(255),
+        ),
+        ("read-cert show", 75, Unasked::Busy, Unasked::Busy),
+        ("read-key make", 75, Unasked::Busy, Unasked::Busy),
+        ("read-key list", 78, Unasked::Unset, Unasked::Unset),
+        (
+            "read-key list",
+            64,
+            Unasked::Ended(Some(64)),
+            Unasked::Ended(Some(64)),
+        ),
+        (
+            "read-key make",
+            137,
+            Unasked::Ended(None),
+            Unasked::Ended(None),
+        ),
+        (
+            "read-key list",
+            2,
+            Unasked::Ended(Some(2)),
+            Unasked::Ended(Some(2)),
+        ),
+    ] {
+        // A release that answers what nobody understands says nothing of the machine.
+        for (is_up, api) in [
+            (true, None),
+            (false, Some(Lie::Exits(1))),
+            (false, Some(Lie::Prints("junk".to_owned()))),
+        ] {
+            let when = format!("{command}, {status}, {is_up}");
+            let bench = Bench::new().await;
+            bench.all_due();
+            let mut lies = vec![(command, Lie::Exits(status))];
+            // The host's own word for each command, once the machine is off.
+            lies.extend(api.map(|api| ("api", api)));
+            bench.world().state().lies = lies;
+            let faults = bench.host().pass(&bench.asked()).await.faults;
+            let want = Fault::Unasked(if is_up { up } else { off });
+            assert!(faults.contains(&want), "{when}: {faults:?}");
+            let asked = bench.world().count("api");
+            assert_eq!(asked > 0, matches!(status, 1 | 255), "{when}");
+        }
+    }
+    let bench = Bench::new().await;
+    bench.all_due();
+    assert_eq!(bench.host().pass(&bench.asked()).await.faults, []);
+    assert_eq!(bench.world().count("api"), 0, "a pass that is good");
 }
 
 #[tokio::test(start_paused = true)]
@@ -391,7 +510,7 @@ async fn a_factory_read_over_mcp_is_left_alone() {
     let missing = Fault::Record(RecordError::Missing);
     assert_eq!(lost, only(&[], &[missing]));
     let held = Writing::take_now(&bench.records(), NAME).unwrap();
-    Record::first_mcp(&held, real_now()).unwrap();
+    Record::first_mcp(&held, crate::Before::NoKey, real_now()).unwrap();
     drop(held);
     let passed = bench.host().pass(&bench.asked()).await;
     assert_eq!(passed, only(&[], &[]));
@@ -412,7 +531,7 @@ async fn the_facts_are_the_records_and_the_last_passes() {
     host.pass(&bench.asked()).await;
     let ends = bench.world().state().keys[1].ends;
     bench.world().state().lies = vec![("read-cert show", Lie::Exits(1))];
-    let fault = Fault::Unasked(Unasked::Ended(Some(1)));
+    let fault = Fault::Unasked(Unasked::Refused(Command::CertShow));
     assert_eq!(
         host.pass(&bench.asked()).await.faults,
         std::slice::from_ref(&fault)

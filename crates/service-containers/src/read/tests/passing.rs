@@ -9,10 +9,11 @@ use factory_read::Mark;
 use super::leaving::mark;
 use super::town::{ACME, BETA, Pair, Town};
 use super::*;
+use crate::read::doctor::told_by;
 use crate::read::words::NEXT;
-use crate::read::{Pass, doctor, moved_back, pass};
+use crate::read::{Pass, moved_back, pass};
 
-fn passed(town: &Town) -> Pass {
+pub(super) fn passed(town: &Town) -> Pass {
     let all = town.s.factories.values();
     let done = std::thread::scope(|threads| {
         let run = || pass(&town.l, &town.machines, None, town, &mark(), all);
@@ -24,12 +25,50 @@ fn passed(town: &Town) -> Pass {
     done
 }
 
+/// Another command holds the factory's lock while a person renews the keys: one line for
+/// all three, which names the same command, and the doctor's names the pass.
+#[tokio::test(flavor = "multi_thread")]
+async fn one_cause_for_three_keys_is_told_once() {
+    let town = both();
+    town.of(ACME, |f| f.exits = vec![("read-key make", Some(75))]);
+    let why = super::asking::keys(&town, 0).unwrap().0.unwrap_err();
+    assert_eq!(why.lines().count(), 1, "{why}");
+    let again = "Next: the same command again in a moment: sudo industry read keys acme-web";
+    assert!(
+        why.contains("ended with 75, as another command") && why.ends_with(again),
+        "{why}"
+    );
+    // How a make ends says nothing of the key, so that is told beside the cause.
+    let (wrong, _) = told(&town);
+    assert_eq!(wrong.len(), 2, "{wrong:?}");
+    let waits = |l: &String| l.ends_with("Next: none now, the next hourly pass looks again");
+    assert!(wrong.iter().all(waits), "{wrong:?}");
+    assert!(wrong[1].contains("may be good there still"), "{wrong:?}");
+    town.of(ACME, |f| f.exits.clear());
+    assert_eq!(super::asking::keys(&town, 0).unwrap().0, Ok(()));
+    town.is_settled(ACME, "the lock is free");
+}
+
+/// Without a mark no pass runs, and the doctor names the step for that, but only on a host
+/// that reads a factory over HTTPS.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_doctor_names_a_host_without_an_id() {
+    let asks = |town: &Town| told_by(town, &town.machines, &town.l, &town.s, || None).0;
+    assert_eq!(asks(&Town::new()), Vec::<String>::new());
+    let said = asks(&both());
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(
+        said[0].ends_with("Next: sudo systemd-machine-id-setup"),
+        "{said:?}"
+    );
+}
+
 /// The doctor's lines, those that are wrong and those that are not. Each has one
 /// next step.
-fn told(town: &Town) -> (Vec<String>, Vec<String>) {
+pub(super) fn told(town: &Town) -> (Vec<String>, Vec<String>) {
     let (steps, (wrong, notes)) = (
         town.log().len(),
-        doctor(town, &town.machines, &town.l, &town.s),
+        told_by(town, &town.machines, &town.l, &town.s, || Some(mark())),
     );
     for line in wrong.iter().chain(&notes) {
         assert_eq!(line.matches(NEXT).count(), 1, "{line}");
@@ -41,7 +80,7 @@ fn told(town: &Town) -> (Vec<String>, Vec<String>) {
 }
 
 /// Both read over HTTPS.
-fn both() -> Town {
+pub(super) fn both() -> Town {
     let town = Town::new();
     for name in [ACME, BETA] {
         assert_eq!(town.turned_on(name).0, Ok(()));
@@ -49,7 +88,7 @@ fn both() -> Town {
     town
 }
 
-fn compared(town: &Town, name: &str) -> DateTime<Utc> {
+pub(super) fn compared(town: &Town, name: &str) -> DateTime<Utc> {
     match road(&town.l, name) {
         Ok(Road::Https(road)) => road.compared,
         other => panic!("{other:?}"),
@@ -57,7 +96,7 @@ fn compared(town: &Town, name: &str) -> DateTime<Utc> {
 }
 
 /// The record of `name` as it would be `days` ago.
-fn age(town: &Town, name: &str, days: i64) {
+pub(super) fn age(town: &Town, name: &str, days: i64) {
     let Ok(Road::Https(mut road)) = road(&town.l, name) else {
         panic!("not HTTPS");
     };
@@ -81,7 +120,7 @@ async fn a_silent_factory_holds_no_other_up() {
     let done = passed(&town);
     let counts = (done.good, done.waits.len(), done.wrong.len());
     assert_eq!(counts, (1, 1, 0), "{done:?}");
-    assert!(done.waits[0].starts_with("factory acme-web: the factory's command could not"));
+    assert!(done.waits[0].starts_with("factory acme-web: the factory's command ended with 1, and"));
     assert!(now() - compared(&town, BETA) < TimeDelta::minutes(1));
     assert!(now() - compared(&town, ACME) > TimeDelta::hours(23));
     assert_eq!(list(&town.l), two);
@@ -160,14 +199,15 @@ fn eight_factories_are_visited_at_once() {
     assert_eq!(first, want);
 }
 
-/// One over MCP is asked nothing, and on a host where none is read over HTTPS the pass
+/// One over MCP is asked for the keys that it has alone, and on a host where none is read over HTTPS the pass
 /// writes no list. A lost record is told and not made anew.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_factory_of_mcp_is_left_alone() {
     let town = Town::new();
     let done = passed(&town);
     assert_eq!(done, Pass::default());
-    assert_eq!(town.of(ACME, |f| f.ran.len()), 0);
+    let ran = town.of(ACME, |f| f.ran.clone());
+    assert_eq!(ran, ["read-key list --json"]);
     assert!(!town.l.read_factories().exists());
     fs::remove_file(town.l.read_records().join("acme-web/record.json")).unwrap();
     let done = passed(&town);
@@ -199,6 +239,9 @@ async fn keys_that_a_cut_step_left_are_removed_by_the_pass() {
         let is_it =
             |l: &String| l.contains("left by a step that was cut off") && l.contains("acme-web");
         assert!(wrong.iter().any(is_it), "{wrong:?}");
+        // No pass takes the line away before, so the wait is said with it.
+        let waits = |l: &String| is_it(l) && l.contains("Next: wait ten minutes");
+        assert!(wrong.iter().any(waits), "{wrong:?}");
         let before = (town.files(), town.of(ACME, |f| f.keys.len()));
         let held = Writing::take_now(&town.l.read_records(), ACME).unwrap();
         passed(&town);
@@ -209,7 +252,13 @@ async fn keys_that_a_cut_step_left_are_removed_by_the_pass() {
         passed(&town);
         assert_eq!(town.of(ACME, |f| f.keys.len()), 0, "cut at {at}");
         assert!(has_word(), "cut at {at}: it is ended too soon");
+        assert!(told(&town).0[0].contains("Next: wait ten minutes"));
         town.an_hour_later(ACME);
+        let line = &told(&town).0[0];
+        assert!(
+            line.contains("Next: sudo systemctl start") && !line.contains("wait"),
+            "{line}"
+        );
         let done = passed(&town);
         assert_eq!(done.wrong, Vec::<String>::new(), "cut at {at}");
         assert_eq!(done.waits, Vec::<String>::new(), "cut at {at}");
@@ -227,7 +276,7 @@ async fn keys_that_a_cut_step_left_are_removed_by_the_pass() {
 async fn the_word_of_a_step_ends_when_its_keys_have_ended() {
     let town = Town::new();
     fs::write(town.l.read_records().join("acme-web/first-step"), "").unwrap();
-    town.of(ACME, |f| f.exits = Some(Some(1)));
+    town.of(ACME, |f| f.exits = vec![("", Some(1))]);
     town.hours_later(ACME, 90 * 24);
     passed(&town);
     assert_eq!(told(&town).0.len(), 1);
@@ -241,8 +290,8 @@ async fn the_word_of_a_step_ends_when_its_keys_have_ended() {
 /// the word stays: the doctor names the factory until a pass has removed the keys.
 #[tokio::test(flavor = "multi_thread")]
 async fn no_end_of_a_command_is_the_last_word_on_keys() {
-    let ends = [Some(1), Some(255), Some(75), Some(64), None].map(Some);
-    for exits in ends.into_iter().chain([None]) {
+    let ends = [Some(1), Some(255), Some(75), Some(64), None].map(|status| vec![("", status)]);
+    for exits in ends.into_iter().chain([Vec::new()]) {
         // With the word of a cut step, or with nothing but its files.
         for has_word in [true, false] {
             let when = format!("{exits:?}, {has_word}");
@@ -260,11 +309,25 @@ async fn no_end_of_a_command_is_the_last_word_on_keys() {
             assert_eq!(town.of(ACME, |f| f.keys.len()), 3);
 
             // With no status it is the store that is closed.
-            town.of(ACME, |f| (f.exits, f.closed) = (exits, exits.is_none()));
+            town.of(ACME, |f| {
+                (f.exits, f.closed) = (exits.clone(), exits.is_empty())
+            });
+            // What passes by itself is asked again, and what a person mends fails the pass.
+            let passes = exits.iter().any(|(_, status)| *status != Some(64));
             for _ in 0..2 {
                 let done = passed(&town);
                 let asks = |l: &String| l.contains("The next hourly pass asks it again");
-                assert!(done.said.iter().any(asks), "{when}: {done:?}");
+                assert_eq!(done.said.iter().any(asks), passes, "{when}: {done:?}");
+                assert_eq!(done.wrong.len(), usize::from(!passes), "{when}: {done:?}");
+                let is_there = |l: &String| {
+                    l.contains(&format!(
+                        "{NEXT}as the factory's user in its machine: tehas"
+                    ))
+                };
+                assert!(
+                    exits.len() == 1 || done.wrong.iter().all(is_there),
+                    "{done:?}"
+                );
                 assert_eq!(town.files(), Vec::<String>::new(), "{when}");
                 let named = Record::may_have_keys(&town.l.read_records(), ACME, now());
                 assert!(named, "{when}: nothing names the keys any more");
@@ -272,7 +335,7 @@ async fn no_end_of_a_command_is_the_last_word_on_keys() {
                 assert_eq!(wrong.len(), 1, "{when}: {wrong:?}");
             }
 
-            town.of(ACME, |f| (f.exits, f.closed) = (None, false));
+            town.of(ACME, |f| (f.exits, f.closed) = (Vec::new(), false));
             town.an_hour_later(ACME);
             passed(&town);
             assert_eq!(town.of(ACME, |f| f.keys.len()), 0, "{when}");
@@ -280,6 +343,24 @@ async fn no_end_of_a_command_is_the_last_word_on_keys() {
             assert_eq!(passed(&town), Pass::default(), "{when}");
         }
     }
+}
+
+/// A key that was ordered just now may land yet. A pass that cannot ask the factory leaves
+/// that as young as it was, or the next one would take the keys for settled too soon.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pass_that_hears_nothing_ages_no_order_of_a_key() {
+    let town = Town::new();
+    assert_eq!(town.turned_on(ACME).0, Ok(()));
+    let records = town.l.read_records();
+    let held = Writing::take_now(&records, ACME).unwrap();
+    let without = factory_read::Features::Without;
+    assert_eq!(Record::back_to_mcp(&held, without, now()), Ok(()));
+    Record::first_step(&held).unwrap();
+    drop(held);
+    town.of(ACME, |f| f.exits = vec![("read-key", Some(64))]);
+    assert!(Record::may_land(&records, ACME, now()));
+    passed(&town);
+    assert!(Record::may_land(&records, ACME, now()), "it was aged");
 }
 
 /// The factory has moved, and others can write in its folder: that wants a person, and
@@ -459,7 +540,7 @@ async fn the_doctor_has_one_line_and_one_step_for_each_state() {
                 passed(t);
                 age(t, ACME, 4);
             },
-            "that is good for three days. The last pass: the factory's command could not be run",
+            "that is good for three days. The last pass: the factory's command ended with 1, and",
             "sudo industry factory start acme-web",
         ),
         (
@@ -510,7 +591,7 @@ async fn the_doctor_has_one_line_and_one_step_for_each_state() {
                 passed(t);
             },
             "store of the readers' keys is closed",
-            "what the factory's manual says of a closed store of keys; no command",
+            "as the factory's user in its machine: tehas read-key remove --all, and run it again",
         ),
         (
             "no pass for a day",
@@ -547,9 +628,12 @@ async fn the_doctor_has_one_line_and_one_step_for_each_state() {
         assert_eq!(told(&town), (Vec::new(), Vec::new()), "{when}");
         harm(&town);
         let (said, notes) = told(&town);
-        let [line] = said.as_slice() else {
-            panic!("{when}: {said:#?}");
-        };
+        // A record that does not read names none of the keys that it had.
+        let is_unread = matches!(when, "a lost record" | "a damaged record");
+        let (line, keys) = said.split_first().unwrap();
+        assert_eq!(keys.len(), usize::from(is_unread), "{when}: {said:#?}");
+        let after = "may be good there still. Next: mend its record first, then";
+        assert!(keys.iter().all(|l| l.contains(after)), "{when}: {keys:?}");
         assert!(line.contains(wrong), "{when}: {line}");
         assert!(
             line.split_once(NEXT).unwrap().1.starts_with(next),
@@ -629,7 +713,7 @@ async fn the_mask_changes_no_line_of_industrys_own() {
         f.keys.clear();
         f.served = Some(Pair::make());
     });
-    town.of(BETA, |f| f.exits = Some(Some(1)));
+    town.of(BETA, |f| f.exits = vec![("", Some(1))]);
     of(town.does(0, None, renew).unwrap());
     let done = passed(&town);
     lines.extend([done.said, done.waits, done.wrong].concat());
@@ -646,5 +730,60 @@ async fn the_mask_changes_no_line_of_industrys_own() {
     }
     for line in &lines {
         assert_eq!(&redact::mask(line), line);
+    }
+}
+
+/// What only a person can mend ends no pass with good, and no line on it says that a pass
+/// looks again; the doctor says the same.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pass_is_not_good_where_only_a_person_mends() {
+    type Harm = fn(&mut super::town::Factory);
+    let harms: [(&str, Harm); 6] = [
+        ("a broken certificate", |f| f.is_broken = true),
+        ("a closed store", |f| f.closed = true),
+        ("a closed store, and its server ended", |f| {
+            f.closed = true;
+            f.stop();
+        }),
+        ("a closed store, and it stood", |f| {
+            f.closed = true;
+            f.word = "old";
+            f.stop();
+        }),
+        ("a broken list", |f| {
+            f.exits = vec![("read-key list", Some(1))]
+        }),
+        ("no home", |f| f.exits = vec![("read-", Some(78))]),
+    ];
+    for (when, harm) in harms {
+        let town = both();
+        town.of(ACME, harm);
+        let done = passed(&town);
+        assert_eq!(
+            (done.good, done.wrong.len(), done.waits.len()),
+            (1, 1, 0),
+            "{when}: {done:?}"
+        );
+        let line = &done.wrong[0];
+        assert!(
+            !line.contains("hourly pass") && !line.contains("factory start"),
+            "{when}: {line}"
+        );
+        assert!(
+            line.contains("as the factory's user in its machine: tehas"),
+            "{when}: {line}"
+        );
+        assert_eq!(told(&town).0, done.wrong, "{when}");
+        // One order wherever it is told.
+        if when.contains("store") {
+            let step = |line: &str| line.split_once(NEXT).unwrap().1.to_owned();
+            let renewed = super::asking::keys(&town, 0).unwrap().0.unwrap_err();
+            let confirmed = super::asking::confirm(&town, Some(&[])).0;
+            assert_eq!(step(&renewed), step(line), "{when}");
+            match when.contains("its server") || when.contains("stood") {
+                true => assert_eq!(step(&confirmed.unwrap_err()), step(line), "{when}"),
+                false => assert_eq!(confirmed, Ok(())),
+            }
+        }
     }
 }

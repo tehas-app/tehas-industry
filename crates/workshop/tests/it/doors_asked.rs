@@ -19,7 +19,7 @@ const CHAT: &str = "chat.example.org";
 /// Doors of a workshop where everything asked below is there, and the handle of
 /// its person.
 async fn doors() -> (TestDir, Workshop, Doors, String) {
-    let (w, _) = workshop().await;
+    let w = workshop().await;
     let dir = TestDir::new("doors");
     let doors = Doors::of(&w.app, dir.path());
     let person: Person = w.person.clone().unwrap();

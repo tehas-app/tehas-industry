@@ -49,7 +49,7 @@ tehas-ports.workspace = true
 # The made-up GitHub of the hop from 2.1 encodes what it hands out.
 base64.workspace = true
 # The made-up factory the hops from 2.1 and 2.2 give the releases.
-testing = { path = "../testing", features = ["fakes"] }
+testing = { path = "../testing", features = ["fakes", "read-scenes"] }
 tokio.workspace = true
 wire = { path = "../wire" }
 workshop = { path = "../workshop" }

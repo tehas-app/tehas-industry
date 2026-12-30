@@ -24,7 +24,7 @@ use crate::client::tests::{answer, pin_text};
 use crate::commands::{CertPin, KeyId};
 use crate::pin::Pinned;
 use crate::reads::Factory;
-use crate::record::{HttpsRoad, Keys, Reader, Record, Road};
+use crate::record::{HttpsRoad, Keys, Reader, Record, RecordError, Road};
 use crate::time;
 use crate::writing::Writing;
 
@@ -98,6 +98,9 @@ pub(super) struct State {
     pub(super) life: i64,
     /// Ids of keys that somebody else removes just after a list named them.
     pub(super) going: Vec<String>,
+    /// Its store of keys is lost with the next removal, which names no key.
+    pub(super) loses: bool,
+    is_lost: bool,
     /// The keys that its port was sent.
     pub(super) sent: Vec<String>,
 }
@@ -107,6 +110,10 @@ pub(super) enum Lie {
     Prints(String),
     Exits(i32),
     NotRun,
+    /// The host's own way ended its side at its bound.
+    TimedOut,
+    /// The host's own way read no further than its bound.
+    TooLong,
     /// A signal ended it.
     Killed,
     Never,
@@ -173,6 +180,8 @@ impl World {
             says: None,
             life: 90,
             going: Vec::new(),
+            loses: false,
+            is_lost: false,
             sent: Vec::new(),
         };
         Arc::new_cyclic(|world: &std::sync::Weak<World>| {
@@ -254,6 +263,8 @@ impl World {
                    "ends": time::text(of.ends), "certificate": "made up"})
         };
         let answer = match (words[0], words[1]) {
+            ("api", _) => json!({"api": 1, "tehas": "v2.4.0", "repo": self.repo,
+                                 "features": [crate::FEATURE]}),
             ("read-cert", "show") => {
                 let mut shown = json!({"api": 1, "now": time::text(now),
                                        "state": {"word": state.word}});
@@ -306,7 +317,10 @@ impl World {
                            "rights": k.rights.split(',').collect::<Vec<_>>(),
                            "made": time::text(k.made), "ends": time::text(k.ends)})
                 });
-                let list = json!({"api": 1, "keys": rows.collect::<Vec<_>>()});
+                let mut list = json!({"api": 1, "keys": rows.collect::<Vec<_>>()});
+                if state.is_lost {
+                    list["unlisted"] = json!({"word": "list-lost", "step": "any"});
+                }
                 // One that was taken out is in the one list that finds it.
                 let going = std::mem::take(&mut state.going);
                 let stays = |k: &Row| k.state != "removed" && !going.contains(&k.id);
@@ -331,6 +345,10 @@ impl World {
             }
             ("read-key", "remove") => {
                 let id = words[2];
+                if state.loses {
+                    state.is_lost = true;
+                    state.keys.clear();
+                }
                 let gone: Vec<_> = state.keys.iter().filter(|k| k.id == id).cloned().collect();
                 state.keys.retain(|k| k.id != id);
                 let gone = gone.iter().map(|k| json!({"id": k.id, "name": k.name}));
@@ -449,6 +467,8 @@ impl Backend for Bench {
             Some(Lie::Exits(status)) => (Some(status), "\u{1b}[2J".to_owned()),
             Some(Lie::Killed) => (None, String::new()),
             Some(Lie::NotRun) => return Err(std::io::Error::other("\u{1b}[2J")),
+            Some(Lie::TooLong) => return Err(std::io::ErrorKind::FileTooLarge.into()),
+            Some(Lie::TimedOut) => return Err(std::io::ErrorKind::TimedOut.into()),
             Some(Lie::Never) => std::future::pending().await,
         };
         world.state().ran.push(line);
@@ -591,6 +611,11 @@ impl Bench {
             compared: real_now() - TimeDelta::days(1),
         };
         let held = Writing::take_now(&self.records(), &world.name).unwrap();
+        // Each factory of a host is read by MCP first.
+        match Record::first_mcp(&held, crate::Before::NoKey, real_now()) {
+            Ok(()) | Err(RecordError::Stands) => {}
+            Err(e) => panic!("{e}"),
+        }
         let record = Record::https(&world.name, road);
         record.write(&held, real_now()).unwrap();
     }

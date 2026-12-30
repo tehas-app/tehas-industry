@@ -31,11 +31,13 @@ const DECISIONS: &str = "/v1/decisions";
 /// A marker of an earlier read.
 const MARKER: &str = "1.7.0.0.0000000000000000.0.0.0.0000000000000000";
 
-/// The sample of a status, as the factory of [`REPO`] gives it by each road.
+/// The sample of a status, as the factory of [`REPO`] gives it by each road,
+/// of now: a stale one says nothing of a free slot.
 fn status() -> (Value, Value) {
     let (mut https, mut mcp) = sampled("status.full");
     for answer in [&mut https, &mut mcp] {
         answer["repo"] = json!(REPO);
+        answer["stale"] = json!(false);
     }
     (https, mcp)
 }
@@ -191,6 +193,7 @@ async fn sync(factory: &factory_read::Factory, stalls: &Stalls) -> (SyncReport, 
     };
     let rules = open_work::Rules {
         lanes: 9,
+        known_running: 0,
         reserved: &BTreeSet::new(),
         markers: &["acme-owner".to_owned()].into(),
         managed: None,
@@ -370,6 +373,15 @@ async fn a_factory_whose_read_fails_is_read_by_no_other_door() {
             said.starts_with(start) && said.contains(why),
             "{wrong:?}: {said}"
         );
+        // Only the host can tell whether another certificate is the factory's own.
+        let is_of_the_cert = matches!(wrong, Wrong::Pin | Wrong::Ended);
+        assert!(
+            !is_of_the_cert
+                || said.ends_with(
+                    "Next, on the host: sudo industry doctor, which says the step for it"
+                ),
+            "{said}"
+        );
         assert!(!has_view, "{wrong:?}");
         assert!(w.asked.lock().unwrap().is_empty(), "{wrong:?}");
         assert!(w.session.0.lock().unwrap().is_empty(), "{wrong:?}");
@@ -429,6 +441,77 @@ async fn a_record_that_changes_counts_at_the_next_read_and_the_marker_goes_on() 
     pass().await.unwrap();
     assert_eq!(read.connections(), over_https);
     watch.abort();
+}
+
+/// The cycles that a pass saw count at the next one, where the factory's status is stale: it says
+/// nothing of what runs now.
+#[tokio::test]
+async fn a_stale_status_leaves_the_cycles_of_the_last_pass() {
+    let w = Workshop::new(&[FACTORY]);
+    let host = Host::over_mcp(FACTORY);
+    let f = w.watched(FACTORY, &host);
+    let runs = |cycles: &[u64], stale: bool| {
+        let mut status = status().1;
+        status["stale"] = json!(stale);
+        status["queue"]["building"] = json!(0);
+        status["cycles"] = cycles
+            .iter()
+            .map(|n| json!({"issue": n, "running": true}))
+            .collect();
+        server().tool(FactoryTool::Status.name(), status)
+    };
+    for (cycles, stale, counted) in [
+        (&[1, 2][..], false, 2),
+        (&[], true, 2),
+        (&[], true, 2),
+        (&[3], false, 1),
+    ] {
+        w.mcp.set(runs(cycles, stale));
+        workshop_sync::queue_pass(&*w.app, &w.store, &f)
+            .await
+            .unwrap();
+        assert_eq!(
+            workshop_sync::Hub::board(&*w.app).running(FACTORY),
+            counted,
+            "{cycles:?}"
+        );
+        assert_eq!(unsure(&w), stale, "{cycles:?}");
+        // Whoever is told that the queue was read finds the doubt with it.
+        let told = w.app.told_unsure.lock().unwrap().last().copied();
+        assert_eq!(told, Some(stale), "{cycles:?}");
+    }
+    // A workshop that starts anew knows no last count, and says that it is not sure.
+    let again = Workshop::new(&[FACTORY]);
+    again.mcp.set(runs(&[], true));
+    let host = Host::over_mcp(FACTORY);
+    let f = again.watched(FACTORY, &host);
+    workshop_sync::queue_pass(&*again.app, &again.store, &f)
+        .await
+        .unwrap();
+    assert!(unsure(&again));
+}
+
+/// Over HTTPS too: the read interface gives a status that may be old, and says so.
+#[tokio::test]
+async fn a_stale_status_over_https_shows_no_next_start() {
+    for stale in [false, true] {
+        let host = Host::over_mcp(FACTORY);
+        let mut old = status().0;
+        old["stale"] = json!(stale);
+        let read = FakeRead::start(interface().answer(STATUS, 200, old));
+        host.goes_over_https(&read);
+        let mcp = fake_mcp::start(server());
+        let (report, _) = sync(&host.factory(&mcp.url), &Stalls::default()).await;
+        assert_eq!(report.next.is_empty(), stale);
+        assert_eq!(report.runs_whole, !stale);
+        assert!(!report.ranked.is_empty() && mcp.seen().is_empty());
+    }
+}
+
+/// Whether the count of the last pass is said as not sure.
+fn unsure(w: &Workshop) -> bool {
+    let tab = &workshop_sync::Hub::board(&*w.app).tabs[FACTORY];
+    tab.synced.lock().unwrap().runs_unsure
 }
 
 /// Without its own key the watch asks nothing, whichever others are there.

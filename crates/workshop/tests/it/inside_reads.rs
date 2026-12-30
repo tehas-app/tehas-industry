@@ -43,7 +43,6 @@ const SOON: Duration = Duration::from_secs(10);
 
 pub(crate) struct Rig {
     pub(crate) w: Workshop,
-    pub(crate) cookie: String,
     pub(crate) inside: Inside,
     pub(crate) world: World,
     /// The site as a person reaches it, which can hide its repository.
@@ -62,7 +61,7 @@ pub(crate) async fn rig(public: bool) -> Rig {
 }
 
 /// [`rig`] of a workshop that is there already.
-pub(crate) async fn rig_of(read: (Workshop, String), public: bool) -> Rig {
+pub(crate) async fn rig_of(read: Workshop, public: bool) -> Rig {
     rig_with(read, public, true, Default::default()).await
 }
 
@@ -70,7 +69,7 @@ pub(crate) async fn rig_of(read: (Workshop, String), public: bool) -> Rig {
 /// ahead of the calls, or never yet, and whose factory takes work from
 /// `markers`.
 pub(crate) async fn rig_with(
-    read: (Workshop, String),
+    read: Workshop,
     public: bool,
     heard: bool,
     markers: BTreeSet<String>,
@@ -81,7 +80,7 @@ pub(crate) async fn rig_with(
 /// [`rig_with`], where the workshop has a way to the code host for its first
 /// factory only if that is `reached`.
 pub(crate) async fn rig_reached(
-    (w, cookie): (Workshop, String),
+    w: Workshop,
     (public, heard): (bool, bool),
     markers: BTreeSet<String>,
     reached: bool,
@@ -142,7 +141,6 @@ pub(crate) async fn rig_reached(
     let inside = Inside::new(&w.socket);
     Rig {
         w,
-        cookie,
         inside,
         world,
         persons,
@@ -623,10 +621,6 @@ async fn a_refused_read_ends_the_handles_of_its_person() {
         assert!(later.iter().all(|handle| lives(handle).is_some()));
         later.push(open());
     }
-    let auth = r.w.auth.as_ref().unwrap();
-    let origin = format!("https://{LANDING}");
-    let session = auth.person_at(&origin, Some(&r.cookie), net::now());
-    assert!(session.is_some());
 }
 
 /// What `path` answers the header lines `lines`, sent as they are.
@@ -1141,11 +1135,12 @@ async fn the_program_s_streams_are_in_no_account_s_share() {
     }
 }
 
-/// A line too old to draw is none: the stream opens with no line.
+/// A line too old to draw is none, one second past its thirty: the stream opens
+/// with no line.
 #[tokio::test]
 async fn an_old_live_line_is_not_sent() {
     let r = rig(true).await;
-    r.w.app.board().set_live(line(1), net::now() - 60);
+    r.w.app.board().set_live(line(1), net::now() - 31);
     let mut s = r.inside.live(None, None, &Call::none()).await.unwrap();
     seen(&mut s).await;
     let nothing = tokio::time::timeout(Duration::from_millis(300), s.next()).await;
@@ -1167,13 +1162,36 @@ fn of_the_factory(line: &LiveLine) -> LiveLine {
 /// were read, and then the line of the gate with every factory's requests.
 #[tokio::test]
 async fn the_landing_s_stream_has_the_gate_s_line() {
-    let (w, _) = Workshop::open(State::Read).await;
+    let w = Workshop::open(State::Read).await;
     set_live(&w.app, 3);
     let program = Program::start(&w).await;
     let blocks = blocks(program.addr, &program.sign_in().await, 2).await;
     let line = &blocks[1];
     assert!(line.contains("now, 6 requests in flight"), "{line}");
     assert!(line.contains("peak"), "{line}");
+    program.stop().await;
+}
+
+/// A page goes out as it is to a browser that takes gzip, and the files it loads
+/// are packed.
+#[tokio::test]
+async fn a_page_is_not_packed_and_its_files_are() {
+    let w = Workshop::open(State::Read).await;
+    let program = Program::start(&w).await;
+    let cookie = program.sign_in().await;
+    let with = [("cookie", cookie.as_str()), ("accept-encoding", "gzip")];
+    let one = format!("/factory/{FACTORY}");
+    for (path, packed) in [
+        ("/", false),
+        (&one, false),
+        (interface_pages::assets::CHAT_CSS, true),
+    ] {
+        let (status, headers, body) = raw(program.addr, "GET", LANDING, path, &with, None).await;
+        assert_eq!(status, 200, "{path}");
+        let how = headers.get("content-encoding").map(|v| v.to_str().unwrap());
+        assert_eq!(how, packed.then_some("gzip"), "{path}");
+        assert!(packed || body.starts_with(b"<!doctype html>"), "{path}");
+    }
     program.stop().await;
 }
 
@@ -1192,12 +1210,32 @@ fn used(rows: &[(&str, &str, u64)]) -> wire::Answer {
     .unwrap()
 }
 
+/// The workshop keeps which model has which colour over its own restart, where
+/// another model is the biggest now.
+#[tokio::test]
+async fn the_workshop_keeps_the_colours_over_its_restart() {
+    let dir = testing::TestDir::new("inside-colours");
+    let start = |rows: &[(&str, &str, u64)]| {
+        let open = || workshop_sync::Store::open(&dir.path().join("chat.db")).unwrap();
+        let notify = tokio::sync::broadcast::channel(64).0;
+        let app = App::new(std::sync::Arc::new(open()), notify, Vec::new());
+        app.set_usage(used(rows), net::now()).unwrap();
+        drop(app);
+        let [first, second, ..] = open().colours().unwrap();
+        (first, second)
+    };
+    let (small, large) = (Some("small".to_owned()), Some("large".to_owned()));
+    assert_eq!(start(&[(FACTORY, "small", 9)]), (small.clone(), None));
+    let grown = [(FACTORY, "small", 1), (FACTORY, "large", 90)];
+    assert_eq!(start(&grown), (small, large));
+}
+
 /// A model has one colour on every page, which the workshop gives it: after each start
 /// of the program and whichever page is asked for first, where another model is the
 /// biggest now, where one is gone, and where there are more models than colours.
 #[tokio::test]
 async fn a_model_has_the_same_colour_over_a_restart() {
-    let (w, _) = Workshop::open(State::Read).await;
+    let w = Workshop::open(State::Read).await;
     let before = [(OFF, "gone", 90), (OFF, "large", 80), (FACTORY, "small", 7)];
     w.app.set_usage(used(&before), net::now()).unwrap();
     let now = [(OFF, "large", 5), (FACTORY, "small", 70)];
@@ -1279,7 +1317,7 @@ async fn blocks(addr: std::net::SocketAddr, cookie: &str, count: usize) -> Vec<S
 /// the factory they may read.
 #[tokio::test]
 async fn the_room_has_its_reader_s_bar() {
-    let (w, _) = Workshop::open(State::Read).await;
+    let w = Workshop::open(State::Read).await;
     let program = Program::start(&w).await;
     let cookie = program.sign_in().await;
     let with = [("cookie", cookie.as_str())];

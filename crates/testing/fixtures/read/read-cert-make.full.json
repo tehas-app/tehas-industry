@@ -1,15 +1,15 @@
 {
-  "candidate": "A candidate, made by industry from the specification and held to the schemas of that commit. The factory has no sample of its own yet; its own takes this one's place.",
-  "factoryCommit": "1f7247fd1d5ec0b2885b8eca3796a2c57f6a82a6",
+  "candidate": "The factory's own sample, api/read-cert-make.sample.json, its values as they are, from a commit that is in no release yet. The vendored one of a release takes its place.",
+  "factoryCommit": "ee88dab96f7e53298436cf38a41c8f02ac6f384b",
   "specification": "docs/specs/2026-12-24-read-interface.md",
   "sentence": "`make` writes `next.pem`. If one is there already, it changes nothing and gives that one.",
   "answer": {
     "api": 1,
     "as": "next",
     "new": true,
-    "pin": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-    "made": "2026-12-27T22:30:00Z",
-    "ends": "2027-03-27T22:30:00Z",
-    "certificate": "-----BEGIN CERTIFICATE-----\nMIIBsample\n-----END CERTIFICATE-----\n"
+    "pin": "4d4ffbd8175a70fc2602ea52afb67e3f0e1ff209bfc89ac5ffa64cf54cf8526d",
+    "made": "2026-12-27T23:09:55Z",
+    "ends": "2027-03-27T23:09:55Z",
+    "certificate": "-----BEGIN CERTIFICATE-----\nMIIBdDCCARqgAwIBAgIQaBcXINCwA0S2bRRy4OEoMTAKBggqhkjOPQQDAjAVMRMw\nEQYDVQQDDAp0ZWhhcy1yZWFkMB4XDTI2MTIyNzIzMDk1NVoXDTI3MDMyNzIzMDk1\nNVowFTETMBEGA1UEAwwKdGVoYXMtcmVhZDBZMBMGByqGSM49AgEGCCqGSM49AwEH\nA0IABIvVlKZo9vQE4S+XNCRRaqGNga1S2NvIoolGyQDq0L/D0LbvqCdmDF4myEz4\nLNkm85UghALT/9owimdalFztLJCjTDBKMAwGA1UdEwEB/wQCMAAwDgYDVR0PAQH/\nBAQDAgeAMBMGA1UdJQQMMAoGCCsGAQUFBwMBMBUGA1UdEQQOMAyCCnRlaGFzLXJl\nYWQwCgYIKoZIzj0EAwIDSAAwRQIhAJqvE/jYY0rkCrpsG5R1GB5YLK2O8E1TgGJD\nruOzUQFtAiAViG1dF9+sRkIT/6P0mBEzLF11iz886qjS/1rGwaXAWw==\n-----END CERTIFICATE-----\n"
   }
 }

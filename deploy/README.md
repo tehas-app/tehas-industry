@@ -376,7 +376,7 @@ write them.
 | `industry-archive@<project>.timer` | `industry factory archive <project>`, once a day at a random time in the first four hours after midnight. A template: every host has it and `init` enables no instance. See "Archiving a factory's history" |
 | `industry-om.timer` | `industry om intake` every five minutes: files tehas-om's field reports for each factory with `[om]`. Every host has it and `init` does not enable it. See "Field reports from tehas-om" |
 | `industry-read-forward.service` | The way from the workshop's container to the factories' read ports over HTTPS: it listens on the bridge at port 8483, for that container alone, and passes each connection on, unopened, to the factory that its TLS hello names. Its list is `/var/lib/industry-read/factories`. `industry workshop create` writes it, and it starts with the first `industry read on`. It has a user of its own and no rights |
-| `industry-read-pass.timer` | `industry read pass` every hour, as root: compares each factory that is read over HTTPS with its record, renews its certificate and its readers' keys when they are due, and writes that list. Every host has it, and it starts with the first `industry read on`. A pass ends with 1 where a person has to act, and `industry doctor` says all that it found, with the next step |
+| `industry-read-pass.timer` | `industry read pass` every hour, as root: compares each factory that is read over HTTPS with its record, renews its certificate and its readers' keys when they are due, and writes that list. It asks each factory that is read by MCP for keys of this host's that were left there, and removes them. Every host has it, and it starts with the first `industry read on`. A pass ends with 1 where a person has to act, and `industry doctor` says what that is, with the next step. That a factory read by MCP did not say whether it has such a key stands in the pass's own log alone |
 
 `sudo industry init --units-only` writes the units from this program and
 the current settings, and has systemd read them when one changed, or when a run
@@ -864,7 +864,10 @@ older than v2.0.0-alpha.1, the lowest tehas industry manages (every v2.0.0
 prerelease and every later release is in range), is refused with 78
 before any machine is touched. A tag newer than the tehas industry carries is
 refused with 78 too, with `factory.toml` as it was: upgrade industry first, then
-its factories (`sudo industry upgrade`, then the same command again). Without
+its factories (`sudo industry upgrade`, then the same command again). A later
+patch of the final that industry carries is taken all the same, unless its
+package brings other plugin lists or needs a later industry: the line then says
+which, and nothing is changed either. Without
 `--tag` the same holds for the newest release that is out. Where the factory
 runs an older release than industry carries, the line names the `--tag` that
 goes to that one; where it runs that one or a newer, the `--tag` that finishes
@@ -888,8 +891,8 @@ stops it before anything is written. Without
 
 Without `--tag`, an upgrade from a release first asks the code host for the newest
 release of `release_repo`, with no token, so that repository must be public.
-When it is newer than the tag in `factory.toml`, and not newer than the tehas
-industry carries, the upgrade writes it into the file as `--tag` would, and you
+When it is newer than the tag in `factory.toml`, and industry takes a factory to
+it, the upgrade writes it into the file as `--tag` would, and you
 commit that change. A tag in the file
 that is the same or newer, such as a release candidate, is kept. When the code host
 cannot be asked, the upgrade stops before it touches the machine: pass
@@ -901,7 +904,9 @@ prerelease, which a plain `tehas update` passes over, so only a factory whose
 file names one runs it. Moving on to the next candidate or to the release is
 another `upgrade --tag`.
 
-Update industry first, then the factories behind its gateway. The gateway
+Update industry first, then the factories behind its gateway; a patch of the
+tehas that industry carries needs no other industry where its package fits, and
+the upgrade looks. The gateway
 passes on the stored queries of the release its own adapter is of, and
 answers one it does not know with `403` and `unknown-query`, so a factory
 that is ahead of its industry is refused what is new in its release until
@@ -1687,26 +1692,6 @@ started by hand or by an older unit has. A factory with more than about 23
 cycles of four streams then has calls refused, so give such a gateway more
 descriptors. It never takes fewer than 16. When it takes fewer than 1536, it
 says so once at its start, with both numbers and the descriptors it has.
-
-The workshop's web server keeps up to 384 connections open in the same way,
-and its unit asks for `LimitNOFILE=2048`. `incus exec workshop -- journalctl
--u industry-workshop` says when it takes fewer.
-
-Every browser reaches the workshop through Caddy on the host, so there is no
-share for one address here: 384 calls at once are the limit for everybody
-together. A page that is live holds one of them while it is open. Those of
-people who are signed in are at most 192, and 24 of one account. From 144 on,
-only an account with no live page open gets one more. Those of everybody else
-are 64 together. A page past these says so and asks again by itself. So 128
-connections are left for all other calls, 64 of them at the most for the files
-of the annexes' views. Where the workshop may open fewer files than its unit
-asks for, it takes fewer connections, and every share above is smaller in the
-same measure. Caddy may keep the connection of somebody signed in for up to 150
-seconds after its last answer. One call more reads 503 and `too many
-connections are open here`, or an error of the proxy where the workshop closed
-the connection without a word. Nothing was done then: the person loads the page
-again, and it answers once a place is free. The container's journal names a
-refusal at most once a minute, and the address in it is Caddy's.
 
 A caller past a limit reads a 503, or finds its connection closed with no
 answer, and may send its request again; `journalctl -u industry-gateway` names
@@ -2756,6 +2741,57 @@ until the older release's `workshop create` has put that release's workshop in
 place, and a boot does not change that: when that run ends early, run `sudo
 industry workshop create`.
 
+### Keys to the read ports on the way back
+
+Where a factory was read over HTTPS, the way back leads its reads to MCP and
+removes this host's keys to its read port at the factory. When a factory does not
+answer or refuses, the upgrade prints a line `factory <name>: its keys to the read
+port may be left there`. Look for that line. No reader of this host uses such a key
+any more, and it ends by itself within 90 days, but until then it is good. It can
+be ended at once.
+
+To see whether one is left, run as the factory's user in its machine:
+
+```
+tehas read-key list
+```
+
+This host's keys are those whose name begins as the printed line says,
+`industry-` and a mark of this host. End each with `tehas read-key remove ID`.
+Another beginning is another host's, whose readers may need the key.
+
+The way back also stops the hourly pass, which looks for such keys, and an
+upgrade to a release with the read interface does not start it again by itself:
+the next `sudo industry read on` does. So look once by hand after that upgrade:
+
+```
+sudo systemctl start industry-read-pass.service
+```
+
+It asks each factory of the settings that can be asked, and removes the keys of this
+host that no record names. `journalctl -u industry-read-pass.service` says what stood
+in the way at another: no answer, or, at one read over HTTPS, its certificate, its
+port or a clock. Mend that and run it again.
+
+### A copied host and the keys to the read ports
+
+Industry knows its keys at a factory by a mark made from the host's id in
+`/etc/machine-id`. A host that was copied, id and all, has the same mark, and the
+hourly pass of each then removes the other's keys. So give the copy an id of its own
+before industry runs on it. On the copy:
+
+```
+sudo rm /etc/machine-id
+sudo systemd-machine-id-setup
+cat /etc/machine-id
+```
+
+The last line must not be what the first host's file says. When it is, the old id
+came back from the copy's own `/var/lib/dbus/machine-id`, where that is a file and
+no link, or from the UUID of a virtual machine that was copied with it. Remove that
+file, or give the machine a UUID of its own, and run the three again. Then restart
+the copy.
+
 ### Skills from other repositories
 
 One `[[skills]]` table per repository in `industry.toml` (see
@@ -2827,7 +2863,9 @@ drained stays drained. Run `sudo industry upgrade`, then the same command again.
 Until then the line names what goes on without it: the upgrade with the `--tag`
 of the release that industry carries or that the factory runs, which also
 finishes an install that did not end, and the undrain where an upgrade that
-failed left the drain. A factory that runs a newer tehas than industry carries
+failed left the drain. Once a later minor of tehas is out, an upgrade without
+`--tag` finds that one: name a patch of the minor that industry carries with
+`--tag vX.Y.N`. A factory that runs a newer tehas than industry carries
 keeps its commands: `create` and `upgrade --tag` at the tag it runs, `drain`,
 `undrain`, `stop` and `start`. When its machine is stopped, the line may ask you
 to start it first.
@@ -2948,15 +2986,23 @@ and takes no release. Take the line out and commit that.
 **A `drain`, `stop` or `destroy` says that the machine holds no tehas
 program.** The factory's instance is there, but not its `~/tehas/bin/tehas`.
 A first create that was cut before `tehas setup` leaves a machine like that,
-and so does a program that was lost later. Industry then asks the systemd
-manager of the factory's user which cycles run. When none does, the drain
+and so does a program that was lost later. Industry then looks on the machine
+which cycles run, as root and of every user. When none does, the drain
 says so, and the stop and the destroy go on. When one runs they name it and
 change nothing: run the command again once it has ended. They change nothing
 either when the machine gives no answer: run it again, or put the program
 back with `sudo industry factory create <project>`. Where both fail and the
-machine is to go, stop it with `sudo incus stop <project>`, which ends any
-cycle it runs, then run `sudo industry factory destroy <project>
---delete-disk`.
+machine is to go, stop it with `sudo incus stop <project>` (with `--project`
+where `[backend] project` is set), which ends any cycle it runs, then run `sudo
+industry factory destroy <project> --delete-disk`. They look so too where the
+factory says that it never came up.
+
+**A `drain`, `stop` or `destroy` says that the machine has no user of the name
+in `[backend] user`.** Either the name in `industry.toml` is wrong: put it right and
+run the command again. Or a create was cut before it made the user. Where that
+machine is to go, stop it with `sudo incus stop <project>` (with `--project`
+where `[backend] project` is set), which ends any cycle it runs, then run `sudo
+industry factory destroy <project> --delete-disk`.
 
 **The upgrade stops on a component that `install.sh --check` reports as
 DIFFERS and that follows a branch, not the tag (pi-rukas).** Only tehas's
@@ -3670,6 +3716,15 @@ note on the factory: since when, who asked, and why. `industry status` shows
 it under the factory, and the millwright's sweep prints the factory as
 `held` with the note and leaves it alone, instead of probing it and asking
 for a restart. `industry factory undrain <project>` clears it.
+
+**What a drain waits for.** `industry factory drain`, and the drain of an
+upgrade, wait until the factory names no cycle that runs and its machine shows
+none, for half an hour at most. `industry factory stop` asks both and
+does not wait. The machine shows the cycles that are units `tehas-cycle@`: one
+that a person typed in a shell shows to the factory's own `tehas drain` alone.
+None of them waits for a planning turn: a stop or an upgrade can
+end one that is under way. `planning` in the factory's `tehas status --json`
+names the turns in flight.
 
 The chat's site and the landing page are for the tailnet: Caddy refuses the
 bridge there, as the names say near the top, and only a tailnet client is

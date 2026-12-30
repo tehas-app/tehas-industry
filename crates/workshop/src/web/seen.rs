@@ -8,7 +8,6 @@
 use std::collections::BTreeSet;
 
 use serde::Serialize;
-use serde_json::{Value, json};
 use wire::view_list::{PlaceKind, SourceKind, View as ListedView};
 use workshop_sync::{ActivityKept, Failure};
 
@@ -96,31 +95,6 @@ impl App {
         Seen::of(Arc::clone(self), person, self.readable_now(person))
     }
 
-    /// The board for the workshop's own pages, which show it whole where there
-    /// is no sign-in.
-    pub(super) async fn seen_here(
-        self: &Arc<Self>,
-        person: Option<&auth::Person>,
-    ) -> Result<Seen, SignedOut> {
-        match self.open_to_all() {
-            true => Ok(Seen::of(Arc::clone(self), None, Readable::all())),
-            false => self.seen(person).await,
-        }
-    }
-
-    /// The same by what is known now.
-    pub(super) fn seen_here_now(self: &Arc<Self>, person: Option<&auth::Person>) -> Seen {
-        match self.open_to_all() {
-            true => Seen::of(Arc::clone(self), None, Readable::all()),
-            false => self.seen_now(person),
-        }
-    }
-
-    /// Whether an address names a factory `who` may not read.
-    pub(super) fn leads_off(&self, who: &Reader, address: &str) -> bool {
-        self.names(&who.may, None).lead(address)
-    }
-
     /// The names of every factory, those `status` alone has among them, for
     /// somebody who may read those of `may`.
     fn names(&self, may: &Readable, status: Option<&wire::View>) -> Names {
@@ -164,26 +138,8 @@ impl Seen {
         &self.who.may
     }
 
-    /// Whether there are factories and they may read none of them.
-    pub(super) fn none(&self) -> bool {
-        let known = lock(&self.app.board.known);
-        !self.may().asking
-            && !known.factories.is_empty()
-            && !known.factories.iter().any(|f| self.may().has(f))
-    }
-
     fn to(&self) -> To {
         To::of(&self.who)
-    }
-
-    pub(super) fn login(&self) -> Option<String> {
-        self.who.login.clone()
-    }
-
-    /// The factories with a chat.
-    pub(super) fn tabs(&self) -> Vec<String> {
-        let tabs = self.app.board.tabs.keys();
-        tabs.filter(|f| self.may().has(f)).cloned().collect()
     }
 
     /// The moment the pages are drawn at.
@@ -487,12 +443,6 @@ impl Seen {
         self.usage_part(|read| &read.whole, then)
     }
 
-    /// The same for `usage::live_parts` alone, which a stream draws each
-    /// second: from the small copy that is kept for it.
-    pub(super) fn live_view<T>(&self, then: impl FnOnce(&Panel<'_>, Option<Failure>) -> T) -> T {
-        self.usage_part(|read| &read.streams, then)
-    }
-
     fn usage_part<T>(
         &self,
         part: fn(&ui::TokenUse) -> &spent::Usage,
@@ -591,8 +541,6 @@ impl Seen {
     /// factories' own work, and one of people's local work, whose person is
     /// [`OTHERS`]. The pool is named only where they may read a factory in it.
     fn rows<R: Row>(&self, rows: &[R]) -> Vec<R> {
-        #[cfg(test)]
-        tests::ROWS.with(|n| n.set(n.get() + rows.len()));
         let (mine, others): (Vec<&R>, Vec<&R>) =
             rows.iter().partition(|r| self.may().has(r.factory()));
         let status = self.status.iter().flat_map(|s| &s.pools);
@@ -663,46 +611,6 @@ impl Seen {
                 .collect(),
         });
         annexes.collect()
-    }
-
-    pub(super) fn landing_site(&self) -> Option<String> {
-        self.app.landing_site()
-    }
-
-    /// The pages that the rows of the factories link: Obeya's room, its view in
-    /// industry's own shell.
-    pub(super) fn rooms(&self) -> Vec<ui::AnnexPage> {
-        vec![ui::AnnexPage {
-            name: settings::view::annex::NAME.to_owned(),
-            url: super::view_page::room_of("{factory}"),
-            factories: self.app.obeya_rooms(&self.who),
-        }]
-    }
-
-    /// The shell's bar of the landing page.
-    pub(super) fn bar(&self) -> super::pages::Shell {
-        self.app.shell_bar("/", &self.who, "")
-    }
-
-    /// What `/usage.json` answers: when the gate's answer was made and how
-    /// long ago it was read, and the panel drawn from it, which the page
-    /// swaps in, and no row.
-    pub(super) fn usage_json(&self) -> impl Serialize + use<> {
-        self.usage_view(|view, _| {
-            let mut out = serde_json::Map::new();
-            let mut read = None;
-            if let Panel::Read { usage, age, .. } = view {
-                let a = usage.answer();
-                out.insert("at".to_owned(), json!(a.at));
-                out.insert("live_at".to_owned(), json!(a.live_at));
-                out.insert("behind_bytes".to_owned(), json!(a.behind_bytes));
-                out.insert("unreadable".to_owned(), json!(a.unreadable));
-                read = Some(age);
-            }
-            out.insert("age_seconds".to_owned(), json!(read));
-            out.insert("panel".to_owned(), json!(ui::usage::body(view)));
-            Value::Object(out)
-        })
     }
 }
 
@@ -934,27 +842,14 @@ impl Row for SecondsRow {
 
 #[cfg(test)]
 mod tests {
-    use std::cell::Cell;
     use std::collections::BTreeMap;
 
-    use http_body_util::BodyExt;
     use tokio::sync::broadcast;
-    use workshop_sync::{Board, FailureKind, Store};
+    use workshop_sync::Store;
+
+    use serde_json::{Value, json};
 
     use super::*;
-    use crate::ui::usage::live_parts;
-
-    thread_local! {
-        /// The rows that [`Seen::rows`] was handed on this thread.
-        pub(super) static ROWS: Cell<usize> = const { Cell::new(0) };
-    }
-
-    /// How many rows `then` had looked at.
-    fn rows_in<T>(then: impl FnOnce() -> T) -> (usize, T) {
-        let before = ROWS.get();
-        let made = then();
-        (ROWS.get() - before, made)
-    }
 
     fn app() -> (testing::TestDir, Arc<App>) {
         let dir = testing::TestDir::new("seen");
@@ -1106,185 +1001,6 @@ mod tests {
             });
             serde_json::from_value(line).unwrap()
         }
-
-        /// One of what can happen to the token use on `app`.
-        fn step(&mut self, app: &App) {
-            let board: &Board = app.board();
-            let at = net::now() - self.below(500) as i64;
-            match self.below(10) {
-                0 => {
-                    let kind = FailureKind::NoAnswer;
-                    board.usage_failed(Failure { kind, at });
-                }
-                1 => {
-                    let mut bad = self.answer();
-                    bad.at = "no time".to_owned();
-                    assert!(app.set_usage(bad, at).is_err());
-                }
-                // Too old to draw.
-                2 => board.set_live(self.line(), net::now() - 1000),
-                3 | 4 => board.set_live(self.line(), net::now()),
-                _ => app.set_usage(self.answer(), at).unwrap(),
-            }
-        }
-    }
-
-    /// Who looks: whoever may read all, some, one or none, and those of whom it
-    /// is still asked.
-    fn readers() -> Vec<(&'static str, Option<auth::Person>, Readable)> {
-        let person = || {
-            let (login, id) = ("person-1".to_owned(), "7".to_owned());
-            Some(auth::Person::signed_in(
-                login,
-                id,
-                "made-up".into(),
-                i64::MAX,
-            ))
-        };
-        vec![
-            ("all", None, Readable::all()),
-            ("some", person(), Readable::of(&FACTORIES[..2], false)),
-            ("one", person(), Readable::of(&FACTORIES[2..3], false)),
-            ("some asked", person(), Readable::of(&FACTORIES[..1], true)),
-            ("none", person(), Readable::default()),
-            ("all asked", person(), Readable::of(&[], true)),
-            ("a visitor", None, Readable::default()),
-        ]
-    }
-
-    /// What a view says beside its numbers.
-    fn told(panel: &Panel<'_>, failure: Option<Failure>) -> String {
-        let failure = failure.map(|f| f.at);
-        match panel {
-            Panel::Unread => format!("unread {failure:?}"),
-            Panel::Unavailable => format!("unavailable {failure:?}"),
-            Panel::Read {
-                usage, age, failed, ..
-            } => format!("{} {age} {failed} {failure:?}", usage.at),
-        }
-    }
-
-    /// The live block is the same from the small copy as from the whole
-    /// answer, for every reader and after everything that can happen to it.
-    #[test]
-    fn a_stream_draws_the_live_block_that_the_whole_answer_gives() {
-        let mut met: BTreeMap<&str, usize> = BTreeMap::new();
-        for seed in 1..=20 {
-            let mut boards = Boards(seed * 7919);
-            let (_dir, app) = app();
-            for step in 0..12 {
-                for (who, person, may) in readers() {
-                    let seen = Seen::of(Arc::clone(&app), person.as_ref(), may);
-                    let draw = |panel: &Panel<'_>, f| (told(panel, f), live_parts(panel));
-                    let whole = seen.usage_view(draw);
-                    let small = seen.live_view(draw);
-                    assert_eq!(small, whole, "seed {seed}, step {step}: {who}");
-                    let mut meet =
-                        |what, is: bool| *met.entry(what).or_default() += usize::from(is);
-                    seen.usage_view(|panel, _| match panel {
-                        Panel::Read {
-                            usage,
-                            live,
-                            failed,
-                            ..
-                        } => {
-                            let flights = live.and_then(|l| l.in_flight.as_ref());
-                            let flights = flights.or(usage.in_flight.as_ref());
-                            let from_hours = flights.into_iter().flatten().any(|f| {
-                                let speed = |timed: u64, model: &str| timed > 0 && model == f.model;
-                                f.requests > 0
-                                    && !usage.last_5m.iter().any(|r| speed(r.timed, &r.model))
-                                    && usage.hours.iter().any(|r| speed(r.timed, &r.model))
-                            });
-                            meet("a speed of the hours", from_hours);
-                            meet("a live line", live.is_some());
-                            meet("seconds", live.is_some_and(|l| l.seconds.is_some()));
-                            meet("a failed read after a good one", *failed);
-                        }
-                        Panel::Unread => meet("nothing read", true),
-                        Panel::Unavailable => meet("never read", true),
-                    });
-                }
-                boards.step(&app);
-            }
-        }
-        assert_eq!(met.len(), 6, "{met:?}");
-        assert!(met.values().all(|n| *n >= 20), "{met:?}");
-    }
-
-    /// A model that only factories of others use has its count and its speed
-    /// for everybody, as on the whole panel, and no name of a factory, a person
-    /// or a pool goes with it.
-    #[test]
-    fn a_stream_s_copy_names_nobody() {
-        let (_dir, app) = app();
-        let row = |more: Value| {
-            let mut row = json!({"factory": "acme-web", "person": "person-2", "pool": "side",
-                "model": "m1"});
-            row.as_object_mut()
-                .unwrap()
-                .extend(more.as_object().unwrap().clone());
-            row
-        };
-        let hour = |rate_sum: u64| {
-            row(
-                json!({"at": "2026-11-03T12", "requests": 1, "unknown": 0, "input": 1,
-                "output": 1, "cached": 0, "timed": 1, "rate_sum": rate_sum}),
-            )
-        };
-        let answer = json!({
-            "at": "2026-11-03T12:00:00Z", "live_at": null, "behind_bytes": 0,
-            "in_flight": [row(json!({"requests": 2}))], "last_5m": [],
-            "hours": [hour(10_000), hour(30_000)], "days": [], "unreadable": 0,
-            "first_error": null,
-        });
-        app.set_usage(serde_json::from_value(answer).unwrap(), net::now())
-            .unwrap();
-        for (who, person, may) in readers() {
-            let reads = may.has("acme-web");
-            let seen = Seen::of(Arc::clone(&app), person.as_ref(), may);
-            seen.live_view(|panel, _| {
-                let (flights, _) = live_parts(panel).unwrap();
-                assert!(flights.contains("≈ 40 tok/s"), "{who}: {flights}");
-                let Panel::Read { usage, .. } = panel else {
-                    panic!("{who}: it was read");
-                };
-                assert_eq!(usage.hours.len(), 1, "{who}");
-                let held = json!(usage.answer()).to_string();
-                for name in ["acme-web", "person-2", "side"] {
-                    assert_eq!(held.contains(name), reads, "{who}: {name}: {held}");
-                }
-                assert!(!json!(usage.hours).to_string().contains("acme-web"));
-            });
-        }
-    }
-
-    /// The landing page's stream looks at the few rows that it draws, however
-    /// long the lists of the hours, the days and the minutes are.
-    #[tokio::test]
-    async fn a_stream_leaves_the_long_lists_alone() {
-        let (_dir, app) = app();
-        let mut boards = Boards(5);
-        let mut answer = boards.answer();
-        while answer.hours.len() < 20 || answer.in_flight.is_none() {
-            answer = boards.answer();
-        }
-        let short = answer.in_flight.iter().flatten().count() + answer.last_5m.len();
-        answer.hours = vec![answer.hours; 100].concat();
-        app.set_usage(answer, net::now()).unwrap();
-        let seen = app.seen_here(None).await.ok().unwrap();
-        let (all, whole) = rows_in(|| seen.usage_view(|panel, _| live_parts(panel)));
-        assert!(all > 2000, "{all}");
-
-        let before = ROWS.get();
-        let ask = super::super::AxumRequest::new(axum::body::Body::empty());
-        let answer = super::super::h_landing_live(axum::extract::State(Arc::clone(&app)), ask);
-        let mut body = answer.await.into_body();
-        let first = body.frame().await.unwrap().unwrap().into_data().unwrap();
-        assert_eq!(first, super::super::second(whole.unwrap()));
-        let looked = ROWS.get() - before;
-        assert!(looked > 0, "the stream is drawn on this thread");
-        assert!(looked <= short + MODELS.len(), "{looked} rows");
     }
 
     /// Whoever draws the token use holds up nobody who reads or sets it.
@@ -1297,7 +1013,5 @@ mod tests {
         let free = || app.board.usage.try_lock().is_ok();
         let seen = Seen::of(Arc::clone(&app), None, Readable::all());
         assert!(seen.usage_view(|_, _| free()));
-        assert!(seen.live_view(|_, _| free()));
-        assert!(app.factory_view("acme-web", To::Nobody, |_| free()));
     }
 }

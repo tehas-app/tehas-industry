@@ -10,9 +10,13 @@ const LIST: &str = "[paths:";
 /// The marker such a list puts after a path that is to be created.
 const NEW: &str = "(new)";
 
-/// The paths a body names, sorted, each once. Two forms are read, and when
-/// a body has a `[paths: ...]` list only the lists are read, as they say
-/// what the work changes and a code span elsewhere may only mention a file:
+/// The info string of the block that a cycle of tehas 2.4 works from.
+const SPEC: &str = "pi-spec v1";
+
+/// The paths a body names, sorted, each once. Three forms are read. When a
+/// body has a `[paths: ...]` list, or a `pi-spec v1` block whose scope names
+/// a path, those two alone are read, as they say what the work changes and a
+/// code span elsewhere may only mention a file:
 ///
 /// - Each inline code span (text between matching backtick runs) that reads
 ///   as a path in the repository. A span is a path when it is made only of
@@ -26,8 +30,11 @@ const NEW: &str = "(new)";
 ///   backticks, and an item is trimmed of white space, a trailing ` (new)`
 ///   and its backticks. An item needs no slash or extension (`Makefile`): the
 ///   list says it is a path.
+/// - Each of `scope.paths` in a `pi-spec v1` block, which is JSON. The
+///   driver takes any text there, so a pattern (`src/**`) stands for the
+///   folder it is in. Its `scope.out` says what the work leaves alone.
 ///
-/// In both, a trailing `:<line>` is dropped and a leading `./` too. Absolute
+/// In all, a trailing `:<line>` is dropped and a leading `./` too. Absolute
 /// and home paths (`/usr/...`, `~/...`) and URLs are not the repository's,
 /// so they are not paths. A directory (`libexec/`, `crates/millwright`)
 /// stands for the files under it, except a folder of fragments: see
@@ -38,8 +45,9 @@ const NEW: &str = "(new)";
 /// (see [`out_of_scope`]). One body that fenced off "any file under `src/`"
 /// held every other issue of its factory behind it (#1413).
 pub fn paths(body: &str) -> Vec<String> {
-    let mut out: Vec<String> = if body.contains(LIST) {
-        listed(body).filter_map(item).collect()
+    let scope = scope(body);
+    let mut out: Vec<String> = if body.contains(LIST) || !scope.is_empty() {
+        listed(body).filter_map(item).chain(scope).collect()
     } else {
         let fenced = out_of_scope(body);
         spans(body)
@@ -50,6 +58,114 @@ pub fn paths(body: &str) -> Vec<String> {
     out.sort();
     out.dedup();
     out
+}
+
+/// The JSON in a `pi-spec v1` block: one with a scope, or any other. Untagged,
+/// so every part of it is read, and what the factory's reader refuses (a number
+/// out of range, half a surrogate) is refused here too.
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum Block {
+    Scoped(Spec),
+    Other(serde::de::IgnoredAny),
+}
+
+#[derive(serde::Deserialize)]
+struct Spec {
+    scope: Scope,
+}
+
+#[derive(serde::Deserialize)]
+struct Scope {
+    paths: Vec<String>,
+}
+
+/// The paths in the scope of each `pi-spec v1` block of `body`. A block that is
+/// not JSON, or has no list of paths, names none.
+fn scope(body: &str) -> Vec<String> {
+    spec_blocks(body)
+        .into_iter()
+        .filter_map(|block| match block? {
+            Block::Scoped(spec) => Some(spec.scope.paths),
+            Block::Other(_) => None,
+        })
+        .flatten()
+        .filter_map(|path| scoped(&path))
+        .collect()
+}
+
+/// A path of a scope, or the folder that a pattern is in; `None` for a pattern
+/// at the root, which is in none. What a writer puts around a path in a
+/// `[paths: ...]` list is taken off here too.
+fn scoped(text: &str) -> Option<String> {
+    let text = bare(text);
+    let named = match text.find(['*', '?', '[', '{']) {
+        Some(at) => &text[..=text[..at].rfind('/')?],
+        None => text,
+    };
+    repo_path(named).map(str::to_owned)
+}
+
+/// Whether `body` has what a factory of tehas 2.4 starts an issue for: one
+/// `pi-spec v1` block and no more, of valid JSON. What it holds is the driver's
+/// to judge.
+pub fn has_spec(body: &str) -> bool {
+    matches!(spec_blocks(body).as_slice(), [Some(_)])
+}
+
+/// The JSON of each fenced block of `body` named [`SPEC`], `None` for one that
+/// does not read, by what the factory's `spec_block` does (its
+/// console/core/src/plan.rs; its comment says that tildes make no block, its
+/// code takes them). One inside a longer fence is an example, a fence with no
+/// name opens nothing, and a line of a fence inside a block is no part of it.
+/// A line of dashes or stars at its start is a rule that pi-rukas writes there.
+fn spec_blocks(body: &str) -> Vec<Option<Block>> {
+    let mut out = Vec::new();
+    let mut open: Option<(char, usize, bool, Vec<&str>)> = None;
+    for line in body.lines() {
+        match (fence(line), open.as_mut()) {
+            (None, Some((_, _, _, lines))) => lines.push(line),
+            (Some((ch, run, "")), Some((of, len, _, _))) if ch == *of && run >= *len => {
+                if let Some((_, _, true, lines)) = open.take() {
+                    let from = usize::from(lines.first().is_some_and(|l| rule(l)));
+                    let mut text = &lines[from..];
+                    // An empty line may hold what JSON takes for no space.
+                    while let [first, rest @ ..] = text
+                        && first.trim().is_empty()
+                    {
+                        text = rest;
+                    }
+                    while let [rest @ .., last] = text
+                        && last.trim().is_empty()
+                    {
+                        text = rest;
+                    }
+                    out.push(serde_json::from_str(&text.join("\n")).ok());
+                }
+            }
+            (Some((ch, run, info)), None) if !info.is_empty() => {
+                open = Some((ch, run, info == SPEC, Vec::new()));
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// The character, the length and the info string of a line that opens or
+/// closes a fence.
+fn fence(line: &str) -> Option<(char, usize, &str)> {
+    let text = line.trim_start_matches(' ');
+    let ch = text.chars().next().filter(|c| matches!(c, '`' | '~'))?;
+    let info = text.trim_start_matches(ch);
+    let run = text.len() - info.len();
+    (line.len() - text.len() <= 3 && run >= 3).then(|| (ch, run, info.trim()))
+}
+
+/// A line of three dashes or stars, or more.
+fn rule(line: &str) -> bool {
+    let text = line.trim();
+    text.len() >= 3 && text.chars().all(|c| matches!(c, '-' | '*'))
 }
 
 /// Each single-line code span of `body`, trimmed, with where its opening
@@ -176,6 +292,11 @@ fn listed(body: &str) -> impl Iterator<Item = &str> {
 
 /// A list item as the path it names, or `None` when it names none.
 fn item(raw: &str) -> Option<String> {
+    repo_path(bare(raw)).map(str::to_owned)
+}
+
+/// `raw` without the space, the backticks and the ` (new)` around a path.
+fn bare(raw: &str) -> &str {
     let mut s = raw.trim();
     loop {
         let before = s;
@@ -187,10 +308,9 @@ fn item(raw: &str) -> Option<String> {
             s = t;
         }
         if s == before {
-            break;
+            return s;
         }
     }
-    repo_path(s).map(str::to_owned)
 }
 
 /// The prefixes of a git ref written as a span: `origin/main` names a

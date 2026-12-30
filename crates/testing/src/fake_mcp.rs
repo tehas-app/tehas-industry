@@ -35,6 +35,8 @@ pub struct Script {
     /// The text of the tool error for a call that has an argument: the tool's
     /// name and the argument's.
     pub refuses: HashMap<(String, String), String>,
+    /// The code and the message of the JSON-RPC error for a call of a tool.
+    pub errors: HashMap<String, (i64, String)>,
     /// Tools `tools/list` names but `tools/call` does not know.
     pub listed_only: Vec<String>,
     /// Answer every request with this status and an empty body.
@@ -245,6 +247,10 @@ async fn answer(
             if let Some((_, why)) = refused {
                 let result = json!({"content": [{"type": "text", "text": why}], "isError": true});
                 return json_reply(200, json!({"jsonrpc": "2.0", "id": id, "result": result}));
+            }
+            if let Some((code, message)) = script.errors.get(name) {
+                let error = json!({"code": code, "message": message});
+                return json_reply(200, json!({"jsonrpc": "2.0", "id": id, "error": error}));
             }
             match paged.or_else(|| script.tools.get(name)) {
                 Some(content) => json!({"jsonrpc": "2.0", "id": id, "result": {

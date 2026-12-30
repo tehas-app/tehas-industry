@@ -19,7 +19,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::UnixStream;
 use wire::{alerts, disk, refreshes};
 use workshop::Moment;
-use workshop_auth::{Auth, Person, Sites};
+use workshop_auth::{Person, Sites};
 use workshop_sync::obeya::ObeyaAccess;
 use workshop_sync::ticket_chat::Setup;
 use workshop_sync::{Act, Known};
@@ -58,12 +58,8 @@ async fn rig() -> Rig {
     let w = Workshop::bare_of(own_uid(), &[FACTORY, OFF, HIDDEN]).await;
     let app = &w.app;
     let origin = format!("https://{LANDING}");
-    let auth = Auth::new(Sites { origin });
-    let auth = Arc::new(
-        auth.with_factories([FACTORY, OFF, HIDDEN].map(str::to_owned))
-            .with_host_sites(true),
-    );
-    app.sign_in_with(auth);
+    let sites = Sites::new(origin).with_factories([FACTORY, OFF, HIDDEN].map(str::to_owned));
+    app.sign_in_with(sites.with_host_sites(true));
     app.obeya_with(
         ObeyaAccess::new(OBEYA.into(), OBEYA_KEY.into())
             .with_factories([FACTORY, OFF, HIDDEN].map(str::to_owned)),

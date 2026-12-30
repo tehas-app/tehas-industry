@@ -1,6 +1,6 @@
 # What stands at the top of pi-rukas, in manifests, skill and extension, at the commit that the vendored versions.env pins:
 # git ls-tree --name-only <commit> ./ manifests/ skill/ extension/ (a folder's name ends with a slash here).
-commit 35f2bc4f90db1084a53ccf46400a255411141901
+commit eb8a3397aae4bf2ef8b8f1d62f98d4584884ab6a
 .devcontainer/
 .dockerignore
 .github/

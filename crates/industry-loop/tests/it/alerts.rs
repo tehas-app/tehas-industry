@@ -281,6 +281,42 @@ fn frozen_starts_when_work_waits_and_nothing_moves_and_ends_when_a_cycle_starts(
     );
 }
 
+/// A list that is not whole ends no cycle and starts none again: nothing moved.
+#[test]
+fn a_cycle_that_a_list_leaves_out_has_not_ended() {
+    let mut r = Run::new(defaults());
+    let stuck = waiting(2, &[(12, T0 - HOUR)]);
+    let unread = status(|v| {
+        v["demand"] = json!({"waiting": 2});
+        v["runningKnown"] = json!(false);
+    });
+    r.turn(&stuck, T0);
+    r.turn(&unread, T0 + 30 * MIN);
+    r.turn(&stuck, T0 + 60 * MIN);
+    r.turn(&stuck, T0 + 90 * MIN);
+    assert_eq!(r.kinds(), [Kind::Frozen]);
+}
+
+/// One cycle that a list names alone may not run alone.
+#[test]
+fn one_cycle_of_a_list_that_is_not_whole_does_not_fill_the_slice() {
+    let slice = |known: bool| {
+        status(|v| {
+            v["demand"] = json!({"waiting": 2});
+            v["running"] = json!([{"issue": 12, "since": at(T0)}]);
+            v["hold"] = json!({"why": "slice", "text": "one cycle fills the slice"});
+            v["runningKnown"] = json!(known);
+        })
+    };
+    for (known, alone) in [(true, true), (false, false)] {
+        let mut r = Run::new(defaults());
+        for h in 0..8 {
+            r.turn(&slice(known), T0 + h * HOUR);
+        }
+        assert_eq!(r.kinds().contains(&Kind::HeldByOne), alone, "{known}");
+    }
+}
+
 #[test]
 fn nothing_waiting_is_not_frozen() {
     let mut r = Run::new(defaults());

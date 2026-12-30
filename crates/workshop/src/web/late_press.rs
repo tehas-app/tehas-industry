@@ -1,6 +1,6 @@
-//! Laws of a press whose body comes late, at the door: the sign-in and the right
-//! to read are asked again after it ([`App::whole`]), with what was kept of the right over;
-//! and of one whose body does not come.
+//! Laws of a press whose body comes late, as the Interface's program sends it:
+//! the sign-in and the right to read are asked again after it, with what was kept
+//! of the right over; and of one whose body does not come.
 
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -76,10 +76,10 @@ enum Ends {
 struct Shop {
     _dir: testing::TestDir,
     app: Arc<App>,
-    auth: Arc<Auth>,
     world: World,
     said: Arc<Said>,
-    cookie: String,
+    /// jules's handle.
+    handle: String,
     /// What happens as the second question of the right to read ends.
     second: Arc<Mutex<Option<Then>>>,
 }
@@ -99,24 +99,33 @@ const PRESSES: [(&str, &str); 5] = [
 impl Shop {
     async fn press<B>(&self, what: &str, body: B) -> Response<Out>
     where
-        B: Body<Data = Bytes, Error = Infallible> + Send + 'static,
+        B: Body<Data = Bytes> + Send + 'static,
+        B::Error: Into<axum::BoxError>,
     {
-        let (site, path) = match what {
-            "act" => ("industry", "/api/acme-web/ticket/398/act".to_owned()),
-            "milestones" => ("industry", "/factory/acme-web/milestones".to_owned()),
-            _ => ("chat", format!("/api/acme-web/{what}")),
+        let path = match what {
+            "act" => "ticket/398/act",
+            of_the_factory => of_the_factory,
         };
-        let req = Request::builder()
-            .method(Method::POST)
-            .uri(path)
-            .header(header::HOST, format!("{site}.tehas"))
-            .header(header::ORIGIN, format!("http://{site}.tehas"))
-            .header(header::COOKIE, &self.cookie)
-            .header("x-viewer", "window-1")
+        let req = Request::post(format!("/v1/f/{F}/{path}"))
             .body(axum::body::Body::new(body))
             .unwrap();
-        Arc::clone(&self.app).ask_door(req).await
+        crate::inside::asked(&self.app, &self.handle, req).await
     }
+
+    /// The person of `handle` while its sign-in lasts.
+    fn person(&self, handle: &str) -> Option<auth::Person> {
+        self.app.people.person(handle, Moment::now())
+    }
+
+    fn jules(&self) -> auth::Person {
+        self.person(&self.handle).unwrap()
+    }
+}
+
+/// Another sign-in of jules, with a token of its own: its handle.
+fn again(app: &App) -> String {
+    let handle = app.people.open(jules("gho_again"), Moment::now());
+    handle.unwrap().expose().to_owned()
 }
 
 /// `body` pressed as `what` by a person who may read when the head comes:
@@ -125,11 +134,11 @@ impl Shop {
 /// `ends` does so while the body comes, and what was kept of the right is over.
 async fn pressed(what: &str, body: &'static str, ends: Ends) -> (StatusCode, u64, bool) {
     let s = shop(ends == Ends::Right);
-    let (app, auth, cookie) = (Arc::clone(&s.app), Arc::clone(&s.auth), s.cookie.clone());
+    let (app, handle) = (Arc::clone(&s.app), s.handle.clone());
     let came = move || {
         app.obeya_kept.age(ticket_acts::KEEP + 1);
         if ends == Ends::SignIn {
-            auth.sign_out(Some(&cookie), now());
+            app.people.end(&handle);
         }
     };
     let late = Late(Some((came, Bytes::from(body))));
@@ -160,10 +169,7 @@ fn shop_of(lost: bool, tickets: settings::Tickets) -> Shop {
         broadcast::channel(16).0,
         vec![(F.to_owned(), Arc::clone(&said) as Arc<dyn Sink>)],
     );
-    let auth = Arc::new(Auth::new(auth::Sites {
-        origin: "http://industry.tehas".to_owned(),
-    }));
-    app.sign_in_with(Arc::clone(&auth));
+    app.sign_in_with(Sites::new("http://industry.tehas".to_owned()));
     app.set_known(Known {
         factories: BTreeSet::from([F.to_owned()]),
         repos: BTreeMap::from([(F.to_owned(), "acme/acme-web".to_owned())]),
@@ -220,14 +226,13 @@ fn shop_of(lost: bool, tickets: settings::Tickets) -> Shop {
             },
         )]),
     );
-    let id = auth.session_for(jules, now()).unwrap();
+    let handle = app.people.open(jules, Moment::now()).unwrap();
     Shop {
         _dir: d,
         app,
-        auth,
         world,
         said,
-        cookie: format!("{}={id}", auth::COOKIE),
+        handle: handle.expose().to_owned(),
         second,
     }
 }
@@ -239,9 +244,10 @@ async fn late(what: &str, body: &'static str, with: StatusCode) {
     assert_eq!(kept.0, with, "{body}: the right stands");
     assert!(kept.1 > 1, "{body}: a press with the right uses the app");
     let lost = pressed(what, body, Ends::Right).await;
-    assert_eq!(lost, (StatusCode::BAD_GATEWAY, 1, false), "{body}");
+    assert_eq!(lost, (StatusCode::SERVICE_UNAVAILABLE, 1, false), "{body}");
+    // The right is asked again, by the app, before who the person is.
     let out = pressed(what, body, Ends::SignIn).await;
-    assert_eq!(out, (StatusCode::UNAUTHORIZED, 1, false), "{body}");
+    assert_eq!(out, (StatusCode::UNAUTHORIZED, 2, false), "{body}");
 }
 
 #[tokio::test]
@@ -259,7 +265,7 @@ async fn a_milestones_press_whose_body_comes_late_asks_again() {
     for body in [
         r#"{"action":"pull","epic":405,"into":"next"}"#,
         r#"{"action":"drop","milestone":1}"#,
-        r#"{"action":"patch"}"#,
+        r#"{"action":"patch","version":"0.10.0"}"#,
     ] {
         late("milestones", body, StatusCode::CONFLICT).await;
     }
@@ -273,13 +279,13 @@ async fn a_press_in_the_chat_whose_body_comes_late_asks_again() {
         for (ends, want) in [
             (Ends::Nothing, None),
             (Ends::SignIn, Some(StatusCode::UNAUTHORIZED)),
-            (Ends::Right, Some(StatusCode::BAD_GATEWAY)),
+            (Ends::Right, Some(StatusCode::SERVICE_UNAVAILABLE)),
         ] {
             let s = shop(ends == Ends::Right);
             let app = Arc::clone(&s.app);
-            let (auth, cookie) = (Arc::clone(&s.auth), s.cookie.clone());
+            let handle = s.handle.clone();
             let tab = s.app.board.tabs.get(F).unwrap();
-            let jules = s.auth.person(Some(&s.cookie), now()).unwrap();
+            let jules = s.jules();
             let window = Window::of("window-1", Some(&jules));
             lock(&tab.presence).join(window.as_str(), now());
             let taken = s.press("control", String::new()).await;
@@ -288,13 +294,13 @@ async fn a_press_in_the_chat_whose_body_comes_late_asks_again() {
             let came = move || {
                 app.obeya_kept.age(ticket_acts::KEEP + 1);
                 if ends == Ends::SignIn {
-                    auth.sign_out(Some(&cookie), now());
+                    app.people.end(&handle);
                 }
             };
             let late = Late(Some((came, Bytes::from(body))));
             let status = s.press(what, late).await.status();
             let said = s.said.0.load(Ordering::Relaxed);
-            let no = [StatusCode::UNAUTHORIZED, StatusCode::BAD_GATEWAY];
+            let no = [StatusCode::UNAUTHORIZED, StatusCode::SERVICE_UNAVAILABLE];
             let refused = no.contains(&status).then_some(status);
             assert_eq!(refused, want, "{what}, {ends:?}: {status}");
             let made = u64::from(what == "say" && want.is_none());
@@ -327,7 +333,7 @@ async fn a_ticket_press_that_waited_its_turn_asks_again() {
         s.app.obeya_kept.age(ticket_acts::KEEP + 1);
         drop(turn);
         let status = press.await.unwrap();
-        assert_eq!(status == StatusCode::FORBIDDEN, lost, "{status}");
+        assert_eq!(status == StatusCode::SERVICE_UNAVAILABLE, lost, "{status}");
     }
 }
 
@@ -338,29 +344,23 @@ async fn a_ticket_press_that_waited_its_turn_asks_again() {
 async fn a_refusal_after_the_body_counts_from_the_question_after_it() {
     for (what, body) in PRESSES {
         let s = shop(false);
-        let person = || jules("gho_again");
-        let opens = |auth: &Auth| {
-            let id = auth.session_for(person(), now()).unwrap();
-            format!("{}={id}", auth::COOKIE)
-        };
-        let older = opens(&s.auth);
-        let own = s.auth.person(Some(&s.cookie), now()).unwrap();
+        let older = again(&s.app);
+        let own = s.jules();
         let (between, seen) = std::sync::mpsc::channel();
-        let (app, auth, world) = (Arc::clone(&s.app), Arc::clone(&s.auth), s.world.clone());
+        let (app, world) = (Arc::clone(&s.app), s.world.clone());
         let came = move || {
             app.obeya_kept.age(ticket_acts::KEEP + 1);
-            let id = auth.session_for(person(), now()).unwrap();
-            between.send(format!("{}={id}", auth::COOKIE)).unwrap();
+            between.send(again(&app)).unwrap();
             world.sign_out(&tehas_ports::PersonKey::new(own.key().to_owned()));
         };
         let late = Late(Some((came, Bytes::from(body))));
         let status = s.press(what, late).await.status();
         assert_eq!(status, StatusCode::UNAUTHORIZED, "{what}");
-        for ended in [&s.cookie, &older, &seen.recv().unwrap()] {
-            assert!(s.auth.person(Some(ended), now()).is_none(), "{what}");
+        for ended in [&s.handle, &older, &seen.recv().unwrap()] {
+            assert!(s.person(ended).is_none(), "{what}");
         }
-        let newer = opens(&s.auth);
-        assert!(s.auth.person(Some(&newer), now()).is_some(), "{what}");
+        let newer = again(&s.app);
+        assert!(s.person(&newer).is_some(), "{what}");
     }
 }
 
@@ -372,21 +372,18 @@ async fn a_refusal_after_the_body_counts_from_the_question_after_it() {
 async fn a_press_that_is_refused_counts_from_its_own_question() {
     for (what, body) in [
         ("act", r#"{"kind":"start"}"#),
-        ("milestones", r#"{"action":"patch"}"#),
+        (
+            "milestones",
+            r#"{"action":"pull","epic":405,"into":"next"}"#,
+        ),
     ] {
         let s = shop_of(false, settings::Tickets::Managed);
-        let person = || jules("gho_again");
-        let opens = |auth: &Auth| {
-            let id = auth.session_for(person(), now()).unwrap();
-            format!("{}={id}", auth::COOKIE)
-        };
-        let older = opens(&s.auth);
-        let own = s.auth.person(Some(&s.cookie), now()).unwrap();
+        let older = again(&s.app);
+        let own = s.jules();
         let (between, seen) = std::sync::mpsc::channel();
-        let (auth, world) = (Arc::clone(&s.auth), s.world.clone());
+        let (app, world) = (Arc::clone(&s.app), s.world.clone());
         *lock(&s.second) = Some(Box::new(move || {
-            let id = auth.session_for(person(), now()).unwrap();
-            between.send(format!("{}={id}", auth::COOKIE)).unwrap();
+            between.send(again(&app)).unwrap();
             world.sign_out(&tehas_ports::PersonKey::new(own.key().to_owned()));
         }));
         let app = Arc::clone(&s.app);
@@ -397,11 +394,11 @@ async fn a_press_that_is_refused_counts_from_its_own_question() {
         let said = answer.into_body().collect().await.unwrap().to_bytes();
         assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}: {said:?}");
         let between = seen.try_recv().expect("the right was asked twice");
-        for ended in [&s.cookie, &older, &between] {
-            assert!(s.auth.person(Some(ended), now()).is_none(), "{body}");
+        for ended in [&s.handle, &older, &between] {
+            assert!(s.person(ended).is_none(), "{body}");
         }
-        let newer = opens(&s.auth);
-        assert!(s.auth.person(Some(&newer), now()).is_some(), "{body}");
+        let newer = again(&s.app);
+        assert!(s.person(&newer).is_some(), "{body}");
     }
 }
 
@@ -412,54 +409,38 @@ async fn a_withdrawal_that_is_refused_counts_from_its_own_question() {
     let s = shop_of(false, settings::Tickets::Managed);
     let access = workshop_sync::obeya::ObeyaAccess::new("http://obeya.tehas".into(), "k".into());
     let access = access.with_factories([F.to_owned()]);
-    let own = s.auth.person(Some(&s.cookie), now()).unwrap();
+    let own = s.jules();
     assert_eq!(s.app.right_to(&own, F).await.ok(), Some(Some(false)));
-    let again = jules("gho_again");
-    let between = s.auth.session_for(again, now()).unwrap();
+    let between = again(&s.app);
     let key = tehas_ports::PersonKey::new(own.key().to_owned());
     s.world.sign_out(&key);
     let (t, setup, n) = s.app.ticket_of(F, "398").map_err(|r| r.status()).unwrap();
     let walk = Walk {
         kept: &s.app.obeya_kept,
         access: &access,
-        auth: s.app.auth.get().unwrap(),
     };
     let asked = json!({"reason": "gone"});
     let which = ticket_acts::Walk::Withdraw;
     let said = s.app.walk(&walk, t, setup, n, which, asked, &own).await;
     let status = said.map_err(|r| r.status()).unwrap_err();
     assert_eq!(status, StatusCode::UNAUTHORIZED);
-    for ended in [&s.cookie, &format!("{}={between}", auth::COOKIE)] {
-        assert!(s.auth.person(Some(ended), now()).is_none());
+    for ended in [&s.handle, &between] {
+        assert!(s.person(ended).is_none());
     }
 }
 
 /// Whether a person may triage, and whether they may write before a move
 /// between releases, is asked with their token too: its refusal ends the
-/// account's sign-ins, each on the door they came by.
+/// account's sign-ins.
 #[tokio::test]
-async fn a_refusal_of_a_right_ends_the_sign_ins_of_its_door() {
-    for (by_program, of_triage) in [(false, true), (false, false), (true, true), (true, false)] {
-        let what = format!("by the program: {by_program}, triage: {of_triage}");
+async fn a_refusal_of_a_right_ends_the_account_s_sign_ins() {
+    for of_triage in [true, false] {
+        let what = format!("triage: {of_triage}");
         let s = shop(false);
         let access =
             workshop_sync::obeya::ObeyaAccess::new("http://obeya.tehas".into(), "test-key".into());
         s.app.obeya_with(access.with_factories([F.to_owned()]));
-        let people = s.app.people();
-        let handles = ["gho_one", "gho_two"].map(|token| {
-            let person = jules(token);
-            let _ = s.world.clone().person(person.key(), "jules");
-            people.open(person, Moment::now()).unwrap()
-        });
-        let of_web = jules("gho_again");
-        let beside = s.auth.session_for(of_web, now()).unwrap();
-        let cookies = [s.cookie.clone(), format!("{}={beside}", auth::COOKIE)];
-        let on_web = |cookie: &String| s.auth.person(Some(cookie), now());
-        let on_program = |handle: &redact::Secret| people.person(handle.expose(), Moment::now());
-        let own = match by_program {
-            true => on_program(&handles[0]).unwrap(),
-            false => on_web(&cookies[0]).unwrap(),
-        };
+        let (own, beside) = (s.jules(), again(&s.app));
         let sites = s.app.milestone_sites(F).unwrap();
         if of_triage {
             assert_eq!(s.app.obeya_triage(&own, F).await, Some(false), "{what}");
@@ -473,12 +454,9 @@ async fn a_refusal_of_a_right_ends_the_sign_ins_of_its_door() {
             let refused = s.app.may_pull(F, sites, &own).await.unwrap_err();
             assert_eq!(refused.status(), StatusCode::UNAUTHORIZED, "{what}");
         }
-        let left = |program: bool| match program {
-            true => handles.iter().filter_map(on_program).count(),
-            false => cookies.iter().filter_map(on_web).count(),
-        };
-        assert_eq!(left(by_program), 0, "{what}");
-        assert_eq!(left(!by_program), 2, "{what}: the other door's went too");
+        for ended in [&s.handle, &beside] {
+            assert!(s.person(ended).is_none(), "{what}");
+        }
     }
 }
 
@@ -488,30 +466,32 @@ async fn a_refusal_of_a_right_ends_the_sign_ins_of_its_door() {
 async fn an_operator_who_is_not_known_to_read_presses_nothing_in_the_chat() {
     for what in ["say", "waits", "queue", "control"] {
         let s = shop(true);
-        let jules = s.auth.person(Some(&s.cookie), now()).unwrap();
+        let jules = s.jules();
         assert_eq!(s.app.right_to(&jules, F).await.ok(), Some(Some(false)));
         s.app.obeya_kept.age(ticket_acts::KEEP + 1);
         let from = tokio::time::Instant::now();
         let status = s.press(what, Never).await.status();
-        assert_eq!(status, StatusCode::BAD_GATEWAY, "{what}");
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{what}");
         assert_eq!(from.elapsed().as_secs(), 1, "{what}");
         let tab = s.app.board.tabs.get(F).unwrap();
         assert_eq!(lock(&tab.presence).holder(now()), None, "{what}");
     }
 }
 
-/// A press whose body does not come is let go when its time is over, and its
-/// connection with it.
+/// A press whose body does not end is let go when its time is over, though some
+/// of it still comes.
 #[tokio::test(start_paused = true)]
-async fn a_press_whose_body_does_not_come_is_let_go() {
+async fn a_press_whose_body_does_not_end_is_let_go() {
     let s = shop(false);
     for (what, _) in PRESSES {
-        let from = tokio::time::Instant::now();
-        let late = s.press(what, Never).await;
-        // A press on a ticket may hold a text for its logbook, so it has longer.
-        let seconds = if what == "act" { 30 } else { 10 };
-        assert_eq!(from.elapsed().as_secs(), seconds, "{what}");
-        assert_eq!(late.status(), StatusCode::BAD_REQUEST, "{what}");
-        assert_eq!(late.headers()[header::CONNECTION], "close", "{what}");
+        for every in [1, 4, 3600] {
+            let from = tokio::time::Instant::now();
+            let body = reader::tests::endless(Duration::from_secs(every));
+            let late = s.press(what, body).await;
+            // A press on a ticket may hold a text for its logbook, so it has longer.
+            let seconds = if what == "act" { 30 } else { 10 };
+            assert_eq!(from.elapsed().as_secs(), seconds, "{what}, each {every} s");
+            assert_eq!(late.status(), StatusCode::REQUEST_TIMEOUT, "{what}");
+        }
     }
 }

@@ -44,12 +44,14 @@ mod adopt;
 mod analytics;
 mod archive;
 mod bounds;
+mod cycles;
 mod downloads;
 mod hold;
 mod incus;
 mod installed;
 mod journal;
 mod machines;
+mod patch_line;
 mod plugin_at;
 mod plugin_change;
 mod plugin_clone;
@@ -94,7 +96,9 @@ pub use hold::{
 /// (`incus::factory`, IND-G1 slice 12), and these are its names for the
 /// callers that run a factory's own commands: industry, industry-host,
 /// service-containers and this crate's own modules.
-pub use incus::factory::{Backend, Factory, Incus, Output, RUN_TIMEOUT, first_line, read_disk};
+pub use incus::factory::{
+    Backend, Factory, Incus, Output, REMOVE_TIMEOUT, RUN_TIMEOUT, first_line, read_disk,
+};
 pub use installed::{Install, read as install_read, write as install_write};
 pub use journal::{FACTORY, GATE, args, line, write as journal_write};
 

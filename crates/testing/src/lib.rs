@@ -1,7 +1,8 @@
 //! What the crates' tests share: the helper that writes a script and then
 //! runs it, a scratch directory that removes itself, a held port, a fake
 //! host that answers command lines and records them, and the runner of the
-//! scripts' Node tests, the way to a real Caddy, and the reading of a directory's files for a pure
+//! scripts' Node tests, the check that a reading takes time near a line's length, the way to a
+//! real Caddy, and the reading of a directory's files for a pure
 //! crate. With
 //! the `fakes` feature, the fake servers too: a factory's MCP server and a
 //! plain server that answers each path what the test gives it, a paused
@@ -12,6 +13,8 @@
 //! slice 23); the host's commands meet tehas's fake site over a `World`
 //! instead (I4 slice 22c).
 //! With the `read` feature, a factory's read interface over TLS too.
+//! With the `read-commands` feature, the commands that such a factory has for it.
+//! With the `read-scenes` feature, the table that holds those commands to the factory's.
 //! With the `schema` feature, a check of JSON against the schemas in
 //! `api/`.
 //!
@@ -37,9 +40,14 @@ pub mod fake_mcp;
 #[cfg(feature = "read")]
 mod fake_read;
 mod keep_rules;
+mod linear;
 pub mod node;
 #[cfg(feature = "fakes")]
 mod port;
+#[cfg(feature = "read-commands")]
+mod read_commands;
+#[cfg(feature = "read-scenes")]
+mod read_scenes;
 #[cfg(feature = "schema")]
 mod schema;
 #[cfg(feature = "fakes")]
@@ -47,7 +55,15 @@ mod units;
 #[cfg(feature = "read")]
 pub use fake_read::{FakeRead, ReadScript, ReadSeen};
 #[cfg(feature = "fakes")]
-pub use port::Port;
+pub use port::{Door, Port};
+#[cfg(feature = "read-commands")]
+pub use read_commands::{ReadCert, ReadCommands, ReadStart, read_key};
+#[cfg(feature = "read-scenes")]
+pub use read_scenes::{
+    READ_COMMANDS, READ_STATES, ReadScene, ReadSeenScene, read_changes, read_commit, read_played,
+    read_scene, read_scenes, read_signs, read_stand_in, read_table, read_table_lacks, read_then,
+    read_unfit,
+};
 #[cfg(feature = "schema")]
 pub use schema::check;
 
@@ -56,6 +72,7 @@ pub use calls::calls_answered;
 #[cfg(feature = "fakes")]
 pub use clock::standing;
 pub use keep_rules::{Keeper, keeps_as_the_store_does};
+pub use linear::near_linear;
 #[cfg(feature = "fakes")]
 pub use units::{
     ANSWERS, AS_ROOT, Sockets, Units, WITHIN, lacks_sandbox, own_address, sandboxed, signal,

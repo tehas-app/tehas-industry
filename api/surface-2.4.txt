@@ -75,6 +75,7 @@ factory-api const HOST_MESSAGES_MAX
 factory-api const HOST_MESSAGE_TEXT_MAX
 factory-api const HOST_START
 factory-api const ISSUE_MAX
+factory-api const LEAN
 factory-api const LOWEST
 factory-api const MCP_DASHBOARD_KEYS
 factory-api const NEEDED
@@ -224,6 +225,7 @@ factory-api field Status::previews
 factory-api field Status::reasons
 factory-api field Status::room
 factory-api field Status::running
+factory-api field Status::running_known
 factory-api field Status::stale
 factory-api field Status::state
 factory-api field Status::versions
@@ -357,6 +359,7 @@ factory-api method StartAsk::from_exit
 factory-api method StartAsk::recorded
 factory-api method Status::is_paused
 factory-api method Status::last_start
+factory-api method Status::lists_every_cycle
 factory-api method Status::parse
 factory-api method Status::read
 factory-api method Status::time
@@ -602,6 +605,7 @@ feature-word disk
 feature-word history
 feature-word host-message
 feature-word host-start
+feature-word lean
 feature-word limit
 feature-word mcp-dashboard-keys
 feature-word plugin-fleet

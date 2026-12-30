@@ -326,6 +326,17 @@ pub fn tehas_member(
     inner: &str,
     max: u64,
 ) -> Result<Vec<u8>, String> {
+    tehas_member_if_there(gz, tag, inner, max)?.ok_or_else(|| none_there(tag, inner))
+}
+
+/// [`tehas_member`], None where the release holds no such file. Every other
+/// refusal of the walk stays one.
+pub(crate) fn tehas_member_if_there(
+    gz: impl std::io::Read,
+    tag: &str,
+    inner: &str,
+    max: u64,
+) -> Result<Option<Vec<u8>>, String> {
     tehas_member_capped(
         gz,
         tag,
@@ -334,6 +345,10 @@ pub fn tehas_member(
         TEHAS_MEMBER_ENTRIES_MAX,
         TEHAS_MEMBER_BYTES_MAX,
     )
+}
+
+fn none_there(tag: &str, inner: &str) -> String {
+    format!("{} holds no tehas-{tag}/{inner}", tehas_tarball(tag))
 }
 
 /// [`tehas_member`] with the caps given, so the laws of the caps can run
@@ -359,7 +374,7 @@ fn tehas_member_capped(
     max: u64,
     entries_max: u64,
     bytes_max: u64,
-) -> Result<Vec<u8>, String> {
+) -> Result<Option<Vec<u8>>, String> {
     let name = tehas_tarball(tag);
     let top = format!("tehas-{tag}");
     let member = format!("{top}/{inner}");
@@ -406,7 +421,7 @@ fn tehas_member_capped(
         },
         &mut on,
     )?;
-    found.ok_or_else(|| format!("{name} holds no {member}"))
+    Ok(found)
 }
 
 /// An industry release's most entries and most decompressed bytes, and
@@ -1678,6 +1693,7 @@ mod cap_laws {
         let gz = build(1049600);
         assert_eq!(
             super::tehas_member_capped(&gz[..], TAG, TEHAS_INSTALLER, 1 << 21, 2, 0)
+                .unwrap()
                 .unwrap()
                 .len(),
             1049600

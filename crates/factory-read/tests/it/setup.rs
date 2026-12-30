@@ -12,11 +12,12 @@ fn the_certificates_are_read_with_the_factorys_time() {
     let bytes = answer("read-cert-show.full");
     let show = Body::new(&bytes, MOST).unwrap().cert_show().unwrap();
     assert_eq!(show.state.word, PortWord::Good);
-    assert!(show.state.written.unwrap() < show.now);
+    assert!(show.state.written.unwrap() <= show.now);
     let (current, next) = (show.current.unwrap(), show.next.unwrap());
-    assert!(current.made < show.now && show.now < current.ends);
+    assert!(current.made <= show.now && show.now < current.ends);
     assert_ne!(current.pin, next.pin);
-    assert_eq!(current.pin.as_str(), "a".repeat(64));
+    let own = "3b7edf8e096ccdc1250774bdc9aba87581ee2d7578be55c9e46350e5771898cb";
+    assert_eq!(current.pin.as_str(), own);
 
     let bytes = answer("read-cert-show.empty");
     let show = Body::new(&bytes, MOST).unwrap().cert_show().unwrap();

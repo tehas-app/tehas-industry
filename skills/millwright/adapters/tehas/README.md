@@ -333,7 +333,7 @@ the label to apply (`tehas:plan` or `tehas:ready`).
 | run | cycle |
 | stop, park | handoff with a cap (`needs-human-attention`, often `tehas:question`) |
 | approve, queue | the label `tehas:ready`, applied by an account in `TEHAS_ALLOWED_LABELERS` |
-| in review | an open PR from `feature/issue-<n>-*` that closes the issue |
+| in review | an open PR that closes the issue. The factory's own come from `lean/issue-<n>`, from `finish/issue-<n>` (a draft of a stopped cycle's work), and before tehas 2.4 from `feature/issue-<n>-*` |
 | owns the issue | `tehas:running` |
 | block | `tehas:blocked` plus `<!-- tehas:blocked by=12,34 -->` in a comment |
 | refresh | a cycle that brings a conflicting cycle PR up to the default branch, in its own lane: industry asks, the factory runs it |
@@ -426,7 +426,8 @@ the label to apply (`tehas:plan` or `tehas:ready`).
   one alone, and `factory stale` reads it `also=<new>`, `takeover=no`.
   `factory stale` reads the stopped
   (`needs-human-attention`) and questioned (`tehas:question`) issues with no
-  open pull request, and the bot's pull requests from `feature/issue-<n>-*`;
+  open pull request, and the bot's pull requests from its own branches (`lean/issue-<n>`,
+  `finish/issue-<n>`, `feature/issue-<n>-*`);
   an issue with `tehas:running` is never stale. Industry asks for a refresh
   only while the issue carries `tehas:awaiting-merge` or
   `needs-human-attention`, so a pull request whose issue carries only
@@ -461,8 +462,8 @@ issues only, so the same names on a pull request are not counted as issues.
 The `WIP: ` / `HALT: ` / `STUCK: ` title prefixes these replace are only taken
 off, never written. A title that is nothing but a prefix is a `left` line.
 
-It holds only for the factory's own pull requests: head `feature/issue-<n>-*`,
-author the account `MW_FACTORY_LOGIN` names (told by its id, never by the
+It holds only for the factory's own pull requests: head `lean/issue-<n>`,
+`finish/issue-<n>` or `feature/issue-<n>-*`, author the account `MW_FACTORY_LOGIN` names (told by its id, never by the
 login's text), closing issue `<n>`. A person's is never touched.
 A cycle's pull request that does not close the issue its branch names is a
 `left` line: its state is not known, so nothing is written. When `tehas api`

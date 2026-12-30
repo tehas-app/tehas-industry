@@ -28,7 +28,9 @@ What industry hands tehas-obeya, as the tests make it:
   `ticket.phase.json` and `tickets.phase.json`, a ticket and a row in a
   plugin's phase (kind `phase`, its label's name in `state.phase`), and
   `tickets.left-out.json` and `releases.left-out.json`, two open tickets
-  the last sync could not read, listed in `left_out`, come
+  the last sync could not read, listed in `left_out`, and
+  `queue.unsure.json`, a queue that shows no next start for a stale
+  status and says so in `unsure`, come
   from `the_samples_are_what_the_routes_answer` too, with the factory's
   `tehas answer` and `tehas question` answering as tehas's own samples. Read times, ages,
   the frame session and the person's own chat times are made steady.

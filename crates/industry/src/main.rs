@@ -76,7 +76,8 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
                   settings-rules is refused, and so is a tag older than
                   tehas v1.0.0 or than the release the factory
                   runs, with 78, and one newer than the tehas industry
-                  carries, unless the factory runs it already. What
+                  carries, unless the factory runs it already or it is a
+                  later patch of that minor whose package fits. What
                   [machine] in factory.toml names goes on the machine too, and
                   the edge router starts where its timers are enabled. When
                   install.sh --check does not pass, the release's
@@ -100,7 +101,9 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
                   written, and the new tag is left for you to commit and
                   open a pull request for. A move to a tehas newer than
                   the one industry carries exits 78 and changes nothing:
-                  industry upgrade comes first. At the release it runs
+                  industry upgrade comes first. A later patch of the final
+                  that industry carries is taken where its package has the
+                  same plugin lists and needs no later industry. At the release it runs
                   already the factory is not moved, and an install that
                   did not finish is finished. --no-drain,
                   for a release only, skips the drain, the undrain and the

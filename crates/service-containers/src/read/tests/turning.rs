@@ -2,7 +2,7 @@
 
 use provision::layout::{READ_FORWARD, READ_PASS};
 
-use super::town::{ACME, BETA, ON, Town, secret};
+use super::town::{ACME, BETA, ON, Town};
 use super::*;
 use crate::read::words::NEXT;
 
@@ -55,7 +55,10 @@ async fn a_yes_leads_a_factory_to_https() {
     // No key is in any line, and the other factory is as it was.
     let all = format!("{said:?}{asked:?}{log:?}");
     let ids = town.of(ACME, |f| f.keys.clone());
-    assert!(ids.iter().all(|(id, _)| !all.contains(&secret(id))));
+    assert!(
+        ids.iter()
+            .all(|(id, _)| !all.contains(&testing::read_key(id)))
+    );
     assert_eq!(road(&town.l, BETA), Ok(Road::Mcp));
     assert_eq!(town.of(BETA, |f| f.ran.len()), 0);
 
@@ -184,7 +187,7 @@ async fn what_is_not_there_stops_it_before_it_begins() {
                 });
             },
             "store of the readers' keys is closed",
-            "what the factory's manual says of a closed store of keys",
+            "as the factory's user in its machine: tehas read-key remove --all, and run it again",
         ),
         (
             "a state that may be old",
@@ -331,6 +334,36 @@ async fn a_state_that_may_be_old_stops_a_yes_by_its_pin() {
         let log = &town.log()[steps..];
         let of = |l: &&String| begun.iter().any(|b| l.contains(b));
         assert_eq!(log.iter().find(of), None, "{when}");
+    }
+}
+
+/// Yes to the state and no to the certificate: the server was off and stays off.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_no_to_the_pin_starts_no_server() {
+    for (when, town) in may_be_old() {
+        let runs = |town: &Town| town.of(ACME, |f| f.runs.is_some());
+        let (steps, before) = (town.log().len(), runs(&town));
+        let done = town.does(0, Some(&[true, false]), async |c, ask, said| {
+            c.on(ACME, None, ask, &mut |l: &str| said.push(l.to_owned()))
+                .await
+        });
+        let (done, _, asked) = done.unwrap();
+        let why = done.unwrap_err();
+        assert!(
+            asked.len() == 2 && asked[1].contains("never by MCP"),
+            "{when}: {asked:?}"
+        );
+        assert!(why.contains("nothing was changed"), "{when}: {why}");
+        let log = &town.log()[steps..];
+        for begun in ["enable", "read-key make", "read confirm"] {
+            let of = |l: &&String| l.contains(begun);
+            assert_eq!(log.iter().find(of), None, "{when}");
+        }
+        assert_eq!(
+            (runs(&town), road(&town.l, ACME)),
+            (before, Ok(Road::Mcp)),
+            "{when}"
+        );
     }
 }
 
@@ -482,8 +515,8 @@ async fn a_failed_first_step_names_no_command_that_is_for_https() {
             let held = Writing::take_now(&town.l.read_records(), BETA).unwrap();
             assert_eq!(Record::leave(&held, now()), Ok(true));
         }
-        let (from, to) = (town.at[ACME], town.at[BETA]);
-        let listener = tokio::net::TcpListener::bind(from).await.unwrap();
+        let to = town.at[BETA];
+        let listener = town.of(ACME, |f| f.door.opens()).unwrap();
         let relay = tokio::spawn(async move {
             while let Ok((mut a, _)) = listener.accept().await {
                 tokio::spawn(async move {

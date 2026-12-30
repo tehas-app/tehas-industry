@@ -70,13 +70,6 @@ pub const MODEL_MOST: usize = 1536;
 /// many again to spare), a service's container, or the host itself, through
 /// whose proxy the people with a key come. None for no such limit.
 pub const MODEL_EACH: Option<usize> = Some(384);
-/// The most connections of the workshop's web server, where the process has
-/// the descriptors for them (its unit asks for them). Its browsers come
-/// through the host's one proxy, so it has no limit for each address.
-pub const WORKSHOP_MOST: usize = 384;
-/// The descriptors the workshop keeps for the rest of its work: its
-/// sessions' pipes, its stores, its own calls and the files it reads.
-pub const WORKSHOP_KEPT: usize = 256;
 /// The most connections of the sessions' relay, whose callers are the
 /// sessions of one container: under [`MODEL_EACH`], since the gateway sees
 /// them all at one address.
@@ -543,17 +536,9 @@ mod tests {
             .map_or(DEFAULT, |n| n.parse().expect("a number"))
     }
 
-    /// Beside the connections of the workshop's most, what its unit asks for
-    /// leaves three times what the workshop is taken to need. The relay has
-    /// its most at the default.
+    /// The relay has its most at the default.
     #[test]
-    fn the_containers_units_have_the_descriptors_for_every_connection() {
-        let has = asked_by(include_str!(
-            "../../../deploy/workshop/industry-workshop.service"
-        ));
-        assert_eq!(room(Some(has), WORKSHOP_MOST, WORKSHOP_KEPT), WORKSHOP_MOST);
-        let left = has - EACH_TAKES * WORKSHOP_MOST - REFUSALS_MOST;
-        assert!(left >= 3 * WORKSHOP_KEPT, "{left}");
+    fn the_relay_s_unit_has_the_descriptors_for_every_connection() {
         let relay = asked_by(include_str!(
             "../../../deploy/workshop/industry-workshop-relay.service"
         ));

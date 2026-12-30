@@ -37,7 +37,7 @@ cmd=${@: -1}
 if [ -e "$STUB/host.said" ]; then cat "$STUB/host.said"; cat "$STUB/host.said" >&2; exit "$(cat "$STUB/host.rc" 2>/dev/null || echo 0)"; fi
 # follow tails the logs until killed; here it reads them once.
 cmd=${cmd//tail -q -n0 -F/cat}
-cd "$STUB/home" && HOME=$STUB/home exec bash -c "$cmd"
+cd "$STUB/home" && HOME=$STUB/home PATH=$STUB/hostbin:$PATH exec bash -c "$cmd"
 "#;
 
 const TEHAS: &str = r#"#!/usr/bin/env bash
@@ -97,6 +97,32 @@ case "$1" in
   *) exit 1 ;;
 esac
 "#;
+
+/// What park-evidence says of the run's branch.
+const NOT_READ: &str = "not read: take the branch out as the factory's manual says, under Troubleshooting, \"Taking work out of a kept workspace\"";
+
+/// The verbs of `factory`, as `factory/mod.rs` lists them.
+const VERBS: [&str; 13] = [
+    "status",
+    "decisions",
+    "history",
+    "park-evidence",
+    "follow",
+    "eras",
+    "chain",
+    "overlap",
+    "stuck",
+    "titles",
+    "stale",
+    "disk",
+    "clean",
+];
+
+/// Programs that no verb starts on the factory's host. Here each only writes
+/// down that it was started.
+const PLANTED: [&str; 11] = [
+    "git", "make", "jq", "cargo", "npm", "npx", "node", "bun", "python3", "perl", "direnv",
+];
 
 /// The disk line the stub tehas's disk gives, at the default floor of 30g.
 const DISK: &str = "disk / 1024 9216 32212254720";
@@ -504,11 +530,7 @@ fn the_host_s_lines_come_on_with_no_secret() {
     let at = o.out.find("== failing checks").unwrap();
     hidden(&o.out[at..], &block);
     assert_eq!(o.out[at..].matches("BEGIN").count(), 0);
-    assert_eq!(
-        o.out[at..].matches(redact::HIDDEN).count(),
-        3,
-        "a section each"
-    );
+    assert_eq!(o.out[at..].matches(redact::HIDDEN).count(), 1);
 }
 
 /// A read that broke off, by ssh's loss of the host or a signal that ended
@@ -542,7 +564,7 @@ fn what_came_before_a_read_broke_off_is_shown_with_no_half_of_a_secret() {
         let o = f.run(&["park-evidence", "12"]);
         assert_eq!(o.code, 2, "{rc}");
         let under = format!("{shown}{left_out}NOT READ TO THE END: {why}\n");
-        assert_eq!(o.out.matches(&under).count(), 3, "{}", o.out);
+        assert_eq!(o.out.matches(&under).count(), 1, "{}", o.out);
     }
 }
 
@@ -658,8 +680,7 @@ fn park_evidence_reads_the_disk_and_the_runs_and_fails_closed_on_github() {
              == label changes by a person since the last end|\
              == park comment|\
              == failing checks (gate lines from the newest run)|run none|\
-             == the run's branch against main|\
-             == uncommitted work in the kept worktree|none"
+             == the run's branch and its uncommitted work|{NOT_READ}"
         )
     );
     assert!(
@@ -675,10 +696,10 @@ fn park_evidence_reads_the_disk_and_the_runs_and_fails_closed_on_github() {
     assert_eq!(o.out.lines().nth(1), Some("disk unknown"));
 }
 
-/// A host that ssh does not reach gives no section, and each says so: none
-/// reads as a run with nothing to show.
+/// A host that ssh does not reach gives no checks, and says so: it does not
+/// read as a run with nothing to show.
 #[test]
-fn park_evidence_says_of_each_section_that_the_host_was_not_reached() {
+fn park_evidence_says_of_the_failing_checks_that_the_host_was_not_reached() {
     let f = F::new();
     f.put("host-down", "");
     let o = f.run(&["park-evidence", "12"]);
@@ -686,8 +707,8 @@ fn park_evidence_says_of_each_section_that_the_host_was_not_reached() {
     let not = "NOT READ TO THE END: ssh ended with 255: the host was not reached, or was lost";
     let at = o.out.find("== failing checks").unwrap();
     let sections: Vec<&str> = o.out[at..].lines().collect();
-    assert_eq!(sections.len(), 6, "{sections:?}");
-    assert_eq!([sections[1], sections[3], sections[5]], [not; 3]);
+    assert_eq!(sections.len(), 4, "{sections:?}");
+    assert_eq!([sections[1], sections[3]], [not, NOT_READ]);
 }
 
 #[test]
@@ -734,53 +755,41 @@ fn evidence(f: &F) -> Vec<String> {
     o.out[at..].lines().map(|l| l.trim().to_owned()).collect()
 }
 
+/// No verb starts a program in a workspace that a cycle left. Every verb is
+/// run, over a host that has such a workspace of each driver.
 #[test]
-fn park_evidence_finds_the_work_of_the_lean_driver_and_of_the_one_before() {
+fn no_verb_starts_a_program_in_a_kept_workspace() {
     for (branch, tree) in [
         ("lean/issue-12", "lean-12"),
-        // `--continue-pr` works on the pull request's own branch.
-        ("feature/issue-12-a-thing", "lean-12"),
         ("feature/issue-12-a-thing", "issue-12-default"),
     ] {
         let f = F::new();
         kept_work(&f, branch, tree);
-        let said = evidence(&f);
-        let at = |title: &str| said.iter().position(|l| l.starts_with(title)).unwrap();
-        let (own, left) = (at("== the run's branch"), at("== uncommitted work"));
-        assert_eq!(said[own + 1], branch, "{said:?}");
-        assert!(said[own + 2].starts_with("done.txt | 1 +"), "{said:?}");
-        // The index is main's, so a new file is not in it and only the change shows.
-        assert_eq!(said[left + 1], "a | 1 +", "{tree}: {said:?}");
+        f.put("home/tehas/logs/work-12-1.jsonl", "{}\n");
+        f.put(
+            "home/tehas/logs/dispatch.log",
+            "2026-01-01T00:00:00Z start #12\n",
+        );
+        f.put("history.json", r#"{"api":1,"runs":[]}"#);
+        for name in PLANTED {
+            write_exe(
+                &f.dir.join("hostbin").join(name),
+                "#!/usr/bin/env bash\necho \"${0##*/} $* in $PWD\" >>\"$STUB/started.log\"\n",
+            );
+        }
+        let usage = f.run(&["help"]);
+        for verb in VERBS {
+            assert!(
+                usage.out.contains(verb) || usage.err.contains(verb),
+                "{verb} is no verb"
+            );
+            f.run(&[verb, "12"]);
+            f.run(&[verb]);
+        }
+        let sent = f.read("ssh.log");
+        assert!(sent.contains("tehas/work/*-12"), "{sent}");
+        assert_eq!(f.read("started.log"), "", "{sent}");
     }
-}
-
-/// An issue's work is not that of an issue whose number begins with it, and a workspace that
-/// both drivers worked in shows the lean driver's, the later one.
-#[test]
-fn park_evidence_takes_the_newer_drivers_work_and_no_other_issues() {
-    let f = F::new();
-    kept_work(&f, "lean/issue-123", "lean-123");
-    let said = evidence(&f);
-    let own = said
-        .iter()
-        .position(|l| l.starts_with("== the run's"))
-        .unwrap();
-    assert_eq!(said[own + 1], "== uncommitted work in the kept worktree");
-    assert_eq!(said[own + 2], "none", "{said:?}");
-
-    let f = F::new();
-    kept_work(&f, "lean/issue-12", "lean-12");
-    let both = "cd \"$1/home/tehas/work/acme-web-12\" && git branch feature/issue-12-old main \
-                && mkdir .worktrees/issue-12-old";
-    let ok = std::process::Command::new("bash")
-        .args(["-c", both, "both"])
-        .arg(f.dir.path())
-        .status();
-    assert!(ok.unwrap().success());
-    let said = evidence(&f);
-    assert!(said.contains(&"lean/issue-12".to_owned()), "{said:?}");
-    // The older worktree is empty here: read against main it would say that `a` is gone.
-    assert!(said.contains(&"a | 1 +".to_owned()), "{said:?}");
 }
 
 #[test]

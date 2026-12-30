@@ -76,6 +76,8 @@ struct World {
     sessions_word: bool,
     room: usize,
     cycles: u32,
+    /// The status says that it lists some of its cycles only.
+    cycles_unread: bool,
     now: DateTime<Utc>,
     /// Each person's token, as GitHub would name its account.
     accounts: BTreeMap<Vec<u8>, String>,
@@ -101,6 +103,7 @@ impl FakeFactory {
             sessions_word: true,
             room,
             cycles: 0,
+            cycles_unread: false,
             now,
             accounts: BTreeMap::new(),
             expired: Vec::new(),
@@ -121,6 +124,11 @@ impl FakeFactory {
 
     fn world(&self) -> std::sync::MutexGuard<'_, World> {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// From now on its status lists some of its cycles only, and says so.
+    pub fn lose_cycles(&self) {
+        self.world().cycles_unread = true;
     }
 
     /// `token` is `login`'s, as GitHub would say.
@@ -269,6 +277,9 @@ impl World {
         let mut status: Value = serde_json::from_str(STATUS_QUIET).unwrap_or_default();
         let busy: Value = serde_json::from_str(STATUS_BUSY).unwrap_or_default();
         let cycle = busy["running"][0].clone();
+        if self.cycles_unread {
+            status["runningKnown"] = json!(false);
+        }
         status["running"] = (0..self.cycles)
             .map(|i| {
                 let mut c = cycle.clone();

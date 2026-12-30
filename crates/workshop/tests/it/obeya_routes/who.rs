@@ -41,7 +41,7 @@ async fn whole(answer: hyper::Response<Incoming>) -> (u16, Value) {
 }
 
 /// Every read of a factory at Obeya's door, under `/annex/obeya/`, as the
-/// public list's own generator reads the routes from the web server's code.
+/// public list's own generator reads the routes from the code.
 fn reads() -> Vec<String> {
     let list = xtask::surface::generate(&xtask::root()).expect("the surface reads");
     let read = |line: &String| {

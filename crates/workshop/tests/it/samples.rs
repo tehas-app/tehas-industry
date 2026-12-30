@@ -51,6 +51,7 @@ pub const ALL: &[&str] = &[
     "prepare.json",
     "prepare.refused.json",
     "queue.json",
+    "queue.unsure.json",
     "release.gained.json",
     "release.json",
     "release.refused.json",

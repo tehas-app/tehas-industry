@@ -6,8 +6,8 @@ use std::path::Path;
 
 use chrono::{DateTime, TimeDelta, Utc};
 use factory_read::{
-    Body, Cert, Choice, Features, HttpsRoad, KeyId, Keys, LastRead, NoRoad, NotTaken, Pinned,
-    Reader, Record, RecordError, Recorded, Road, Writing, choose,
+    Before, Body, Cert, Choice, Features, HttpsRoad, KeyId, Keys, LastRead, NoRoad, NotTaken,
+    Pinned, Reader, Record, RecordError, Recorded, Road, Writing, choose,
 };
 use serde_json::{Value, json};
 use testing::TestDir;
@@ -118,7 +118,47 @@ fn a_record_is_read_as_it_was_written() {
     Record::back_to_mcp(&hold(&dir, "acme"), Features::Without, now()).unwrap();
     let record = read(&dir, "acme").unwrap();
     assert_eq!((record.factory(), record.road()), ("acme", &Road::Mcp));
-    assert_eq!(files_in(&dir.join("acme")), ["lock", "record.json"]);
+    let files = files_in(&dir.join("acme"));
+    assert_eq!(files, ["first-step", "lock", "record.json"]);
+}
+
+/// Each way to write a record leaves the word of a key that the one before it named, or may
+/// have named, and none where every key is named still or there never was one.
+#[test]
+fn no_record_drops_a_key_without_a_word() {
+    let dir = TestDir::new("factory-read-record");
+    let has_word = || {
+        let has = Record::has_first_step(&dir, "acme");
+        Record::first_step_ended(&hold(&dir, "acme"));
+        has
+    };
+    let gone = || std::fs::remove_file(dir.join("acme/record.json")).unwrap();
+    let first = |before| Record::first_mcp(&hold(&dir, "acme"), before, now());
+    let write = || acme().write(&hold(&dir, "acme"), now()).unwrap();
+    first(Before::NoKey).unwrap();
+    assert!(!has_word(), "a new factory");
+    write();
+    assert!(!has_word(), "the first keys");
+    write();
+    assert!(!has_word(), "the same keys");
+    assert_eq!(first(Before::MayHaveKeys), Err(RecordError::Stands));
+    assert!(!has_word(), "a record that stands");
+    let others = ["0a1b2c30", "0a1b2c31", "0a1b2c3f"];
+    let other = Record::https("acme", road(vec![pin("a")], others));
+    other.write(&hold(&dir, "acme"), now()).unwrap();
+    assert!(has_word(), "one key is another");
+    Record::back_to_mcp(&hold(&dir, "acme"), Features::Without, now()).unwrap();
+    assert!(has_word(), "back to MCP");
+    write();
+    has_word();
+    assert_eq!(Record::leave(&hold(&dir, "acme"), now()), Ok(true));
+    assert!(has_word(), "industry goes back");
+    gone();
+    first(Before::MayHaveKeys).unwrap();
+    assert!(has_word(), "a lost record");
+    std::fs::write(dir.join("acme/record.json"), "{").unwrap();
+    write();
+    assert!(has_word(), "a damaged record");
 }
 
 /// What the writer is not to write leaves the record as it was.
@@ -406,7 +446,7 @@ fn a_lost_record_is_no_road() {
 fn a_first_record_takes_no_place() {
     let dir = TestDir::new("factory-read-record");
     let file = dir.join("acme/record.json");
-    let first = || Record::first_mcp(&hold(&dir, "acme"), now());
+    let first = || Record::first_mcp(&hold(&dir, "acme"), Before::NoKey, now());
     first().unwrap();
     assert_eq!(read(&dir, "acme").unwrap().road(), &Road::Mcp);
     let mode = std::fs::metadata(&file).unwrap().permissions().mode();
@@ -525,7 +565,7 @@ fn a_record_has_one_writer_at_a_time() {
 fn a_removed_factory_leaves_nothing() {
     let dir = TestDir::new("factory-read-record");
     acme().write(&hold(&dir, "acme"), now()).unwrap();
-    let demo = Record::first_mcp(&hold(&dir, "demo"), now());
+    let demo = Record::first_mcp(&hold(&dir, "demo"), Before::NoKey, now());
     demo.unwrap();
     assert_eq!(Record::all(&dir).unwrap(), ["acme", "demo"]);
     std::fs::write(dir.join("acme/.record.json.tmp.7.0"), "{").unwrap();
@@ -536,7 +576,7 @@ fn a_removed_factory_leaves_nothing() {
     assert_eq!(files_in(&dir), ["demo"]);
     assert_eq!(read(&dir, "acme"), Err(RecordError::Missing));
     // A folder without a record is no factory of the records.
-    Record::first_mcp(&hold(&dir, "acme"), now()).unwrap();
+    Record::first_mcp(&hold(&dir, "acme"), Before::NoKey, now()).unwrap();
     std::fs::remove_file(dir.join("acme/record.json")).unwrap();
     assert_eq!(Record::all(&dir).unwrap(), ["demo"]);
     Record::remove(hold(&dir, "acme")).unwrap();
@@ -582,7 +622,7 @@ fn two_first_records_at_once_are_one() {
     let first = || loop {
         match Writing::take_now(&dir, "acme") {
             Err(RecordError::Busy) => std::thread::yield_now(),
-            held => break Record::first_mcp(&held.unwrap(), now()),
+            held => break Record::first_mcp(&held.unwrap(), Before::NoKey, now()),
         }
     };
     let all: Vec<_> = std::thread::scope(|s| {

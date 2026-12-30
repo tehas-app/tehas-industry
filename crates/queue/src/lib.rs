@@ -134,7 +134,7 @@ pub use fields::{
 };
 pub use graph::{By, Core, Graph, Hard, Holds, MOST, TooMany, would_cycle};
 pub use order::{Move, apply, describe, held_back, keep, put_back, reconcile, settle};
-pub use paths::{meets, path, paths, shared};
+pub use paths::{has_spec, meets, path, paths, shared};
 pub use pick::{
     Epic, Item, Order, Overlap, Picked, Pin, Standing, State, Unnamed, View, over, pick, places,
     rank,

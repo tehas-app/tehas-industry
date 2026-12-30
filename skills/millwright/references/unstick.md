@@ -7,7 +7,9 @@ rules bind as if they were in `SKILL.md`. Paths are from the skill's folder.
 ## Unstick a stopped run
 
 1. `factory park-evidence <issue>`. Read the disk it shows first, then the
-   cap, the failing checks and the branch. A cap is the factory's guess; the failing check is the fact. Read every
+   cap and the failing checks. It does not read the run's branch or its
+   uncommitted work: where a step needs them, take the branch out as the
+   factory's manual says (Troubleshooting, "Taking work out of a kept workspace"), or leave the case to a person. A cap is the factory's guess; the failing check is the fact. Read every
    failing line yourself: a summary or a narrow grep misses the second one. If
    it says a person took the issue out of the queue since the run ended
    (another session's hand build, a hold), leave it and add it to the

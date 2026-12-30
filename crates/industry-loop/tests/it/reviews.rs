@@ -49,6 +49,7 @@ fn open(n: u64, branch: &str, ours: bool, own: Vec<Mark>, issue: Option<(u64, Ve
                 marks,
                 labels: Default::default(),
                 paths: Vec::new(),
+                spec: true,
             })
             .collect(),
         closes_read: true,
@@ -761,6 +762,35 @@ fn a_change_reads_into_what_the_scheduler_sees() {
     assert_eq!(got.head_sha, "abc1234");
     let d = decide(&[got], &BTreeMap::new(), &Line::default(), 1_000);
     assert!(d.asks.is_empty(), "a fork's is never asked for");
+}
+
+/// Whether the issue has the spec block that a factory of tehas 2.4 needs is read of its text.
+#[tokio::test]
+async fn a_read_says_of_each_issue_whether_it_has_a_spec_block() {
+    let block = "Text.\n\n```pi-spec v1\n{\"problem\": \"p\"}\n```\n";
+    let conflict = Mergeable::No(NotMergeable::Conflict);
+    let world = World::new()
+        .ticket(5, |t| t.mark(Mark::State(State::AwaitingMerge)).text(block))
+        .ticket(6, |t| {
+            t.mark(Mark::State(State::AwaitingMerge)).text("Text.")
+        })
+        .change(15, "lean/issue-5", |c| c.closes(5).merge_state(conflict))
+        .change(16, "lean/issue-6", |c| c.closes(6).merge_state(conflict));
+    let (mut r, _) = reader(Arc::new(FakeSite::new(&world)));
+    let mut reads = BTreeMap::new();
+    let s = settings_with(Some(3));
+    read_once(&mut r, &s, &mut reads, world.now().secs(), &[]).await;
+    let d = decide(
+        &reads["web"].pulls,
+        &BTreeMap::new(),
+        &Line {
+            busy: Vec::new(),
+            ordered: true,
+        },
+        1_000,
+    );
+    let asks: Vec<(u64, bool)> = d.asks.iter().map(|a| (a.pr, a.spec)).collect();
+    assert_eq!(asks, [(15, true), (16, false)]);
 }
 
 /// A cycle's pull request from any branch is asked for, as the factory's own

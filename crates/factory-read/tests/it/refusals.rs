@@ -11,16 +11,16 @@ fn read(status: u16, name: &str) -> Refusal {
 
 #[test]
 fn a_refusal_gives_what_its_reader_goes_on_by() {
-    assert_eq!(read(400, "past-end").size, Some(133));
+    assert_eq!(read(400, "past-end").size, Some(1 << 20));
     assert_eq!(read(400, "old-marker").days, Some(30));
     assert_eq!(read(400, "bad-parameter").parameter, Some("limit"));
     assert_eq!(read(403, "no-right").right, Some("logs"));
-    assert_eq!(read(404, "no-log").logs, ["transcript", "console"]);
-    assert_eq!(read(503, "no-source").source, Some("runs"));
+    assert_eq!(read(404, "no-log").logs, ["transcript", "err"]);
+    assert_eq!(read(503, "no-source").source, Some("live"));
     assert_eq!(
         read(401, "key-ended").to_string(),
         "the factory refused the read: the key has passed its end date \
-         (2026-12-27T22:30:00Z) [401 key-ended]"
+         (2026-12-01T00:00:00Z) [401 key-ended]"
     );
     assert_eq!(
         read(403, "no-right").to_string(),

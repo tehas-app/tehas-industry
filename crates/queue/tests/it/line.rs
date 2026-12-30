@@ -82,6 +82,7 @@ fn record(at: i64) -> Record {
                 lanes: 4,
                 allowed: Some(3),
                 busy: 2,
+                busy_unsure: false,
             },
         )),
         created: &created,
@@ -131,6 +132,7 @@ fn a_record_past_its_fresh_time_is_stale() {
                 lanes: 4,
                 allowed: Some(3),
                 busy: 2,
+                busy_unsure: false,
             },
             counts: queue::line::counts(&view()),
             oldest_approval: Some(1000),
@@ -209,4 +211,19 @@ fn counts_from_before_held_and_in_review_still_read() {
     )
     .unwrap();
     assert_eq!((old.held, old.in_review, old.can_start), (0, 0, 1));
+}
+
+/// A count of a stale status is said as not sure, by the table too. A sure one, and a record
+/// from before the word, are as they were.
+#[test]
+fn a_count_that_is_not_sure_says_so() {
+    let mut r = record(1000);
+    let sure = serde_json::to_value(&r).unwrap();
+    assert!(sure["queue"]["slots"].get("busy_unsure").is_none());
+    assert_eq!(serde_json::from_value::<Record>(sure).unwrap(), r);
+    r.queue.as_mut().unwrap().slots.busy_unsure = true;
+    let kept = serde_json::to_value(&r).unwrap();
+    assert_eq!(kept["queue"]["slots"]["busy_unsure"], true);
+    let table = queue::line::table(&[("tehas".into(), Ok(r))], 1000);
+    assert!(table.contains("| Slots busy | 2 (not sure) |"), "{table}");
 }

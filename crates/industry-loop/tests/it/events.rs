@@ -140,6 +140,15 @@ async fn a_cycle_s_start_and_end_are_raised_once_and_are_what_its_history_line_s
     assert!(cycles(&heard).is_empty());
     assert_eq!(history_reads(&fake), 0);
 
+    // A list that is not whole leaves it out: it has not ended by that, and the history that
+    // would say so is not asked for.
+    fake.set("a", |mm| {
+        mm.status = status(|v| v["runningKnown"] = json!(false));
+    });
+    turn(&fake, &mut m, T + 45, &events).await;
+    assert!(cycles(&heard).is_empty());
+    assert_eq!(history_reads(&fake), 0);
+
     // It ended: history is read after the kept cursor, in the same turn.
     fake.set("a", |mm| {
         mm.status = status(|_| {});

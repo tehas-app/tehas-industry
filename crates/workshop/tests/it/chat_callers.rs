@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use testing::TestDir;
 use tokio::sync::broadcast;
 use workshop::web::{App, NOT_AN_OPERATOR};
-use workshop_auth::{Auth, Person, Sites};
+use workshop_auth::{Person, Sites};
 use workshop_sessions::{Input, Kind, Sink};
 use workshop_sync::Store;
 
@@ -60,9 +60,7 @@ async fn rig() -> Rig {
     )
     .await
     .unwrap();
-    app.sign_in_with(Arc::new(Auth::new(Sites {
-        origin: format!("http://{LANDING}"),
-    })));
+    app.sign_in_with(Sites::new(format!("http://{LANDING}")));
     app.set_known(workshop_sync::Known {
         factories: [FACTORY.to_owned()].into(),
         repos: BTreeMap::from([(FACTORY.to_owned(), "acme/acme-web".to_owned())]),

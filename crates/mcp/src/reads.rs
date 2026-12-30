@@ -205,6 +205,10 @@ impl Client {
     ) -> Result<T, McpError> {
         let answer = self.call(tool.name(), args).await?;
         serde_json::from_value(answer)
-            .map_err(|e| McpError::Unreadable(format!("{}: {e}", tool.name())))
+            // The reason has parts of the answer in it, which a factory wrote.
+            .map_err(|e| {
+                let why = crate::quoted(&e.to_string());
+                McpError::Unreadable(format!("{}: {why}", tool.name()))
+            })
     }
 }

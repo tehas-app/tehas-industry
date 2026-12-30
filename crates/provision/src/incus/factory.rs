@@ -185,12 +185,6 @@ pub(crate) fn tehas_script(home: &str, args: &str) -> String {
     script_of(home, "tehas/current", args)
 }
 
-/// What a person runs to stop the machine of the factory `name` by hand,
-/// where industry's own stop cannot tell whether a cycle runs.
-pub(crate) fn stop_by_hand(name: &str) -> String {
-    format!("sudo incus stop {name}")
-}
-
 /// The installed command itself, in the factory user's `home`.
 pub(crate) fn installed_tehas(home: &str) -> String {
     format!("{home}/tehas/bin/tehas")
@@ -222,6 +216,15 @@ pub(crate) fn no_program(reason: &str) -> Option<&str> {
         .filter(|user| !user.is_empty() && !user.contains(['/', ' ']))
 }
 
+/// Whether `reason`, the failure of a factory command run through [`Incus`], is
+/// `runuser`'s own word, at its exit 1, that the machine has no such user.
+pub(crate) fn no_user(reason: &str) -> bool {
+    reason
+        .strip_prefix("exit 1: it said \"runuser: user ")
+        .and_then(|rest| rest.split_once(" does not exist"))
+        .is_some_and(|(user, _)| !user.is_empty() && !user.contains([' ', '"']))
+}
+
 /// The system part of the `PATH` a factory command run by industry gets,
 /// after the factory's own `tehas/shim` and `tehas/bin`.
 const FACTORY_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
@@ -229,6 +232,22 @@ const FACTORY_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/s
 /// A command that takes longer is taken as no answer. Reading makes no
 /// network call and takes no lock, so this is generous.
 pub const RUN_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// How long `tehas read-key remove` may take. It is no read: it waits up to 10 s for
+/// the lock of the factory's folder, and then brings a line of its log, the folder of
+/// that, its new list and the folder of this to the disk, one after the other. On a
+/// busy disk each can take seconds. One that is ended in between leaves a key that is
+/// removed by the log and listed still. So it has the 20 s of a read for the way in and
+/// the lock, and some 6 s for each of the four.
+pub const REMOVE_TIMEOUT: Duration = Duration::from_secs(45);
+
+/// The bound of `tehas <args>`.
+fn bound_of(args: &[String]) -> Duration {
+    match args {
+        [key, remove, ..] if key == "read-key" && remove == "remove" => REMOVE_TIMEOUT,
+        _ => RUN_TIMEOUT,
+    }
+}
 
 /// How long `tehas start <issue>` may take. It reads the issue from GitHub
 /// once and writes one row of the state store.
@@ -401,7 +420,7 @@ impl Backend for Incus {
             Some(word) if word == "history" => HISTORY_MAX,
             _ => ANSWER_MAX,
         };
-        incus_with(&self.args(factory, args), RUN_TIMEOUT, None, most).await
+        incus_with(&self.args(factory, args), bound_of(args), None, most).await
     }
 
     async fn run_input(&self, factory: &str, args: &[String], input: &[u8]) -> io::Result<Output> {
@@ -595,6 +614,24 @@ pub(crate) fn runs_tehas(command: &std::process::Command) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The removal of a key alone has the longer bound: a read that is silent holds up as
+    /// little as before.
+    #[test]
+    fn a_removal_of_a_key_has_a_bound_of_its_own() {
+        for (line, bound) in [
+            ("read-key remove 0a0a0a0a --json", REMOVE_TIMEOUT),
+            ("read-key list --json", RUN_TIMEOUT),
+            ("read-key make --name remove", RUN_TIMEOUT),
+            ("read-cert show --json", RUN_TIMEOUT),
+            ("read-key", RUN_TIMEOUT),
+        ] {
+            let args: Vec<String> = line.split(' ').map(str::to_owned).collect();
+            assert_eq!(bound_of(&args), bound, "{line}");
+        }
+        // The lock is waited for up to 10 s before anything is written.
+        assert!(REMOVE_TIMEOUT >= RUN_TIMEOUT + Duration::from_secs(20));
+    }
 
     async fn said(script: &str, timeout: Duration) -> io::Result<Output> {
         let mut command = Command::new("sh");

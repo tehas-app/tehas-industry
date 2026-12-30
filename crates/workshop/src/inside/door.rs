@@ -3,8 +3,7 @@
 //! ([`settings::bridge::ANNEXES_PORT`]).
 //!
 //! It answers what a program asks with a key of its own, an annex's door and
-//! the senders' messages, as the people's address does
-//! ([`App::keyed`]), and nothing else: there is no page, no sign-in and no
+//! the senders' messages ([`App::keyed`]), and nothing else: there is no page, no sign-in and no
 //! queue. It reads no cookie, and nobody is taken for millwright. Each answer
 //! names the versions the door serves.
 //!

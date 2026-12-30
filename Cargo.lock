@@ -489,7 +489,7 @@ dependencies = [
 
 [[package]]
 name = "factory-api"
-version = "2.4.0-alpha.1"
+version = "2.4.0-alpha.3"
 dependencies = [
  "bounded",
  "chrono",
@@ -914,7 +914,7 @@ dependencies = [
 
 [[package]]
 name = "industry"
-version = "2.4.0-alpha.1"
+version = "2.4.0-alpha.3"
 dependencies = [
  "base64",
  "chrono",
@@ -1162,6 +1162,7 @@ checksum = "47e1ffaa40ddd1f3ed91f717a33c8c0ee23fff369e3aa8772b9605cc1d22f4c3"
 name = "mcp"
 version = "0.1.0"
 dependencies = [
+ "bounded",
  "bytes",
  "factory-api",
  "http-body-util",
@@ -1597,6 +1598,9 @@ dependencies = [
 [[package]]
 name = "redact"
 version = "0.1.0"
+dependencies = [
+ "testing",
+]
 
 [[package]]
 name = "redox_syscall"
@@ -1961,7 +1965,6 @@ version = "0.1.0"
 dependencies = [
  "base64",
  "bytes",
- "flate2",
  "http-body-util",
  "hyper",
  "ring",
@@ -2267,12 +2270,14 @@ name = "testing"
 version = "0.1.0"
 dependencies = [
  "bytes",
+ "chrono",
  "http-body-util",
  "hyper",
  "hyper-util",
  "nix",
  "regex",
  "rustls",
+ "serde",
  "serde_json",
  "tokio",
  "tokio-rustls",
@@ -2882,7 +2887,6 @@ dependencies = [
  "redact",
  "settings",
  "sha2",
- "site",
 ]
 
 [[package]]

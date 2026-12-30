@@ -2,25 +2,31 @@
 
 use chrono::TimeDelta;
 
+use super::passing::{age, compared};
 use super::town::{ACME, BETA, Done, ON, Pair, Town};
 use super::*;
 use crate::read::moved_back;
 use crate::read::words::NEXT;
 
-fn learn(town: &Town, cut: usize, answers: Option<&[bool]>, yes: Option<&str>) -> Option<Done> {
+pub(super) fn learn(
+    town: &Town,
+    cut: usize,
+    answers: Option<&[bool]>,
+    yes: Option<&str>,
+) -> Option<Done> {
     town.does(cut, answers, async |c, ask, said| {
         c.learn(ACME, yes, ask, &mut |l: &str| said.push(l.to_owned()))
             .await
     })
 }
 
-fn keys(town: &Town, cut: usize) -> Option<Done> {
+pub(super) fn keys(town: &Town, cut: usize) -> Option<Done> {
     town.does(cut, None, async |c, _, said| {
         c.renew(ACME, &mut |l: &str| said.push(l.to_owned())).await
     })
 }
 
-fn confirm(town: &Town, answers: Option<&[bool]>) -> Done {
+pub(super) fn confirm(town: &Town, answers: Option<&[bool]>) -> Done {
     let done = town.does(0, answers, async |c, ask, said| {
         c.confirm(ask, &mut |l: &str| said.push(l.to_owned())).await
     });
@@ -247,12 +253,24 @@ async fn each_factory_that_stood_is_asked_for_by_itself() {
 async fn what_is_only_off_is_started_and_not_confirmed() {
     let town = on();
     town.of(ACME, |f| f.stop());
-    let (done, ..) = confirm(&town, Some(&[false]));
-    assert!(done.unwrap_err().contains("nothing was started"));
-    assert!(town.of(ACME, |f| f.runs.is_none()));
-    let (done, said, asked) = confirm(&town, Some(&[true]));
+    // Whether it is an old state comes before the start, and a no to either changes nothing.
+    let steps = town.log().len();
+    for (answers, next) in [
+        (&[false][..], Some("read-key remove --all")),
+        (&[true, false][..], None),
+    ] {
+        let (done, _, asked) = confirm(&town, Some(answers));
+        let why = done.unwrap_err();
+        assert!(why.contains("nothing was started"), "{why}");
+        assert!(next.is_none_or(|next| why.contains(next)), "{why}");
+        assert!(asked[0].contains("never restored, copied"), "{asked:?}");
+        assert!(town.of(ACME, |f| f.runs.is_none()));
+    }
+    assert!(!town.log()[steps..].iter().any(|l| l.contains(ON)));
+    let (done, said, asked) = confirm(&town, Some(&[true, true]));
     assert_eq!(done, Ok(()), "{said:?}");
-    assert_eq!(asked, ["start the read server of acme-web?"]);
+    assert_eq!(asked.len(), 2, "{asked:?}");
+    assert_eq!(asked[1], "start the read server of acme-web?");
     assert!(town.of(ACME, |f| f.runs.is_some()));
     assert!(!town.log().iter().any(|l| l.ends_with("tehas read confirm")));
     assert!(!said.iter().any(|l| l.contains(BETA)), "{said:?}");
@@ -261,6 +279,76 @@ async fn what_is_only_off_is_started_and_not_confirmed() {
     let (done, _, asked) = confirm(&town, Some(&[]));
     let why = done.unwrap_err();
     assert!(asked.is_empty() && why.contains("set the clock"), "{why}");
+}
+
+/// A server that a yes started is read by the same command. What a person mends fails it
+/// however well the read went, and so does what passes by itself where nothing was read.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_start_hides_nothing_that_the_read_after_it_found() {
+    for (exits, is_read, words) in [
+        (
+            ("read-key list", Some(64)),
+            true,
+            "its release does not know it",
+        ),
+        (("read-cert show", Some(255)), false, "ended with 255"),
+    ] {
+        let town = on();
+        age(&town, ACME, 1);
+        town.of(ACME, |f| f.stop());
+        let done = town.does(0, Some(&[]), async |c, _, said| {
+            let mut yes = |question: &str| {
+                if question.starts_with("start the read server") {
+                    town.of(ACME, |f| f.exits = vec![exits]);
+                }
+                true
+            };
+            c.confirm(Some(&mut yes), &mut |l: &str| said.push(l.to_owned()))
+                .await
+        });
+        let (done, said, _) = done.unwrap();
+        let why = done.expect_err(words);
+        assert!(why.contains(words), "{why}");
+        let is_new = now() - compared(&town, ACME) < TimeDelta::minutes(1);
+        assert_eq!(is_new, is_read, "{words}");
+        assert!(!said.iter().any(|l| l.contains("it was read")), "{said:?}");
+    }
+}
+
+/// A certificate that waits beside one that serves, and beside keys that work, is a
+/// renewal under way: it stops no confirm and no start.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_renewal_under_way_hinders_nobody() {
+    for word in ["old", "good"] {
+        let town = on();
+        town.of(ACME, |f| {
+            f.stop();
+            f.comes_to("cert-waits");
+            f.word = word;
+            assert!(f.next.is_some());
+        });
+        let (done, said, _) = confirm(&town, Some(&[true, true]));
+        assert_eq!(done, Ok(()), "{word}: {said:?}");
+        assert!(town.of(ACME, |f| f.runs.is_some()), "{word}");
+    }
+}
+
+/// The stand-in's port is its own while its server is off: nobody takes it before the next
+/// start, however often it goes off.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_port_that_is_shut_is_taken_by_nobody() {
+    let town = on();
+    let at = town.at[ACME];
+    for _ in 0..3 {
+        town.of(ACME, |f| {
+            f.stop();
+            f.stop();
+        });
+        assert!(std::net::TcpStream::connect(at).is_err());
+        assert!(std::net::TcpListener::bind(at).is_err());
+        assert_eq!(confirm(&town, Some(&[true, true])).0, Ok(()));
+        assert!(std::net::TcpStream::connect(at).is_ok());
+    }
 }
 
 /// A factory that a cut `read on` left for more than an hour is read by MCP. The
@@ -323,6 +411,15 @@ async fn a_lost_record_is_written_anew_by_a_yes_alone() {
     let (done, said, _) = again(&town, Some(&[true]));
     assert_eq!(done, Ok(()));
     assert!(said[0].contains("a record that says MCP"), "{said:?}");
+    // The keys that the lost record named are told, and what the read server does.
+    let [.., goes_on, keys] = said.as_slice() else {
+        panic!("{said:?}");
+    };
+    assert!(
+        goes_on.contains("goes on. To stop it") && goes_on.contains("tehas-read.service"),
+        "{goes_on}"
+    );
+    assert!(keys.contains("may be good there still"), "{keys}");
     assert_eq!(
         (road(&town.l, ACME), list(&town.l)),
         (Ok(Road::Mcp), String::new())
@@ -471,4 +568,19 @@ async fn nothing_starts_a_server_whose_state_may_be_old() {
     let _ = confirm(&town, Some(&[false]));
     assert_eq!(starts(), before);
     assert!(!town.log().iter().any(|l| l.ends_with("tehas read confirm")));
+}
+
+/// Another command has the record while a person writes the first one. No pass writes one,
+/// so the line sends nobody to wait for it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_first_record_that_is_held_is_asked_for_again() {
+    let town = Town::new();
+    let records = town.l.read_records();
+    fs::remove_file(records.join(ACME).join("record.json")).unwrap();
+    let held = Writing::take_now(&records, ACME).unwrap();
+    let why = again(&town, Some(&[true])).0.unwrap_err();
+    let next = "the same command again in some minutes";
+    assert!(why.ends_with(&format!("{NEXT}{next}")), "{why}");
+    drop(held);
+    assert_eq!(again(&town, Some(&[true])).0, Ok(()));
 }

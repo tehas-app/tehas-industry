@@ -2483,6 +2483,135 @@ async fn a_stale_factory_is_down() {
     ));
 }
 
+/// A factory that lists some of its cycles only is no idle one: the last ones known count and are
+/// held to, it starts none, and once it reads them all again the list alone counts.
+#[tokio::test]
+async fn a_factory_that_could_not_read_its_cycles_keeps_the_last_ones_known() {
+    let running = |issues: &[u64], known: bool| {
+        let issues: Vec<Value> = issues
+            .iter()
+            .map(|n| json!({"issue": n, "since": "2026-10-17T11:20:00Z"}))
+            .collect();
+        status(|v| {
+            v["running"] = json!(issues);
+            v["runningKnown"] = json!(known);
+        })
+    };
+    let fake = Fake::default().with("a", machine());
+    let s = settings(4, &[("a", Priority::Normal)]);
+    let mut m = Memory::default();
+    for (after, issues, known, counted, held) in [
+        (0, &[12, 14][..], true, 2, &[12, 14][..]),
+        (120, &[], false, 2, &[12, 14]),
+        (240, &[15], false, 2, &[12, 14, 15]),
+        (360, &[15], true, 1, &[15]),
+    ] {
+        fake.set("a", |x| x.status = running(issues, known));
+        fake.take();
+        let log = tick(&fake, &s, None, &UsageDb, &mut m, T + after).await;
+        assert_eq!(m.saved.running["a"], counted, "{log:?}");
+        assert_eq!(m.running_issues["a"], held.iter().copied().collect());
+        assert_eq!(m.reported.contains_key("a"), known);
+        // Said once while it lasts.
+        let said = log
+            .iter()
+            .any(|l| l.starts_with("a: it could not read all"));
+        assert_eq!(said, after == 120, "{log:?}");
+        if !known {
+            // Room for what runs, by the last count known, and for nothing more.
+            let calls = fake.take();
+            let kept = format!("a: limit set --cycles {counted} ");
+            assert!(calls.iter().any(|c| c.starts_with(&kept)), "{calls:?}");
+        }
+    }
+}
+
+/// A status that goes stale says nothing new of what runs, and tehas 2.4 leaves `runningKnown`
+/// out of it: it takes no cycle away, as a factory that does not answer takes none.
+#[tokio::test]
+async fn a_stale_status_takes_no_running_cycle_away() {
+    let of = |issues: &[u64], stale: bool, known: Option<bool>| {
+        let issues: Vec<Value> = issues
+            .iter()
+            .map(|n| json!({"issue": n, "since": "2026-10-17T11:20:00Z"}))
+            .collect();
+        status(|v| {
+            v["running"] = json!(issues);
+            v["stale"] = json!(stale);
+            if let Some(known) = known {
+                v["runningKnown"] = json!(known);
+            }
+        })
+    };
+    let fake = Fake::default().with("a", machine());
+    let s = settings(4, &[("a", Priority::Normal)]);
+    let mut m = Memory::default();
+    for (after, status, counted, held) in [
+        (0, of(&[12, 14], false, Some(true)), 2, &[12, 14][..]),
+        (120, of(&[], false, Some(false)), 2, &[12, 14]),
+        (720, of(&[], true, None), 2, &[12, 14]),
+        (840, of(&[15], true, None), 2, &[12, 14, 15]),
+        // It reads its cycles again, and they are the whole of it.
+        (960, of(&[15], false, Some(true)), 1, &[15]),
+        // An older factory goes stale the same way.
+        (1080, of(&[], true, None), 1, &[15]),
+        (1200, of(&[], false, None), 0, &[]),
+    ] {
+        fake.set("a", |x| x.status = status);
+        let log = tick(&fake, &s, None, &UsageDb, &mut m, T + after).await;
+        assert_eq!(m.saved.running["a"], counted, "{after}: {log:?}");
+        assert_eq!(
+            m.running_issues["a"],
+            held.iter().copied().collect(),
+            "{after}"
+        );
+    }
+}
+
+/// A person's limit over a factory leaves the pool the limit less what runs there. A short list is
+/// not all that runs: by it alone the factory would take room twice, and another one got less.
+#[tokio::test]
+async fn a_persons_limit_over_a_short_list_takes_no_room_twice() {
+    let of = |issues: &[u64], known: bool, limit: Value| {
+        let issues: Vec<Value> = issues
+            .iter()
+            .map(|n| json!({"issue": n, "since": "2026-10-17T11:20:00Z"}))
+            .collect();
+        status(|v| {
+            v["running"] = json!(issues);
+            v["runningKnown"] = json!(known);
+            v["demand"] = json!({"waiting": 9});
+            v["room"] = json!({"cycles": 9, "maxAwaiting": 9, "slice": 9});
+            v["limit"] = limit;
+        })
+    };
+    let persons = json!({"state": "ok", "cycles": 3, "plan": true,
+        "until": wire::stamp(T + 7_200), "reason": "a person's"});
+    let fake = Fake::default().with("a", machine()).with("b", machine());
+    let s = settings(4, &[("a", Priority::Normal), ("b", Priority::Normal)]);
+    let mut m = Memory::default();
+    fake.set("b", |x| x.status = of(&[], true, json!({"state": "none"})));
+    for (after, issues, known) in [
+        (0, &[12, 14][..], true),
+        (120, &[], false),
+        (240, &[], true),
+    ] {
+        fake.set("a", |x| {
+            x.status = of(issues, known, persons.clone());
+            x.shown = shown(&persons);
+        });
+        fake.take();
+        let log = tick(&fake, &s, None, &UsageDb, &mut m, T + after).await;
+        let calls = fake.take();
+        assert!(
+            calls
+                .iter()
+                .any(|c| c.starts_with("b: limit set --cycles 1 ")),
+            "{after}: {log:?} {calls:?}"
+        );
+    }
+}
+
 /// The loop's state with the upgrades' marks the caller read: no budget
 /// is set, so the path is never read.
 fn upgrading(marks: &[(&str, Upgrading)]) -> StateDir<'static> {

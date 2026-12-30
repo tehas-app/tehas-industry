@@ -5,6 +5,7 @@
 //! No command here answers for a person, and none starts a factory's read server
 //! where the factory says that its state may be an old one.
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
@@ -13,16 +14,19 @@ use std::time::Duration;
 use chrono::Utc;
 use factory_api::factory::{ApiOutcome, Backend, Factory};
 use factory_read::{
-    Answer, Asked, Did, FEATURE, Fault, Host, Mark, PORT, Passed, Port, PortWord, Record,
-    RecordError, Road, SETTING, Stood, UNIT, Writing,
+    Answer, Asked, Before, Did, FEATURE, Fault, Host, Mark, Opening, PORT, Passed, Port, PortWord,
+    Record, RecordError, Road, SETTING, Stood, UNIT, Writing, takes,
 };
 use provision::create::{ASK_BOUND, MachineAct, Runner, Step, run_steps};
 use provision::layout::{Layout, READ_FORWARD, READ_FORWARD_PORT, READ_PASS};
 use provision::{Ended, GuestCommand, Machines, Run, Service, Target, UserName, Who};
 use settings::Settings;
-use tokio::time::{Instant, sleep, timeout};
+use tokio::time::{Instant, sleep};
 
-use super::words::{NEXT, anew, line, long, quoted, steps_of_old, time, told};
+use super::words::{
+    By, NEXT, NO_MARK, anew, keys_left, line, long, may_pass, needs_nothing, once, quoted, restart,
+    server_goes_on, steps_of_old, then_on, time, told,
+};
 use super::{But, ContainerKeys, folders, known, lock, put_known, recorded, step, write_list};
 use crate::{fence, machine};
 
@@ -69,6 +73,11 @@ struct Ways {
 /// How long the start of a read server may take: systemd's own minute and a half, and
 /// room. A factory that holds its own up for longer keeps no other one waiting.
 const START: Duration = Duration::from_secs(4 * 60);
+
+/// Said of a read server that is active and takes no connection, or keeps none.
+const DEAF: &str = "its read server runs, and its port does not answer";
+/// The status of a read server that a new start does not mend.
+const SETTINGS: &str = "78";
 
 const NOBODY: &str = "nobody can answer here: run it at a terminal";
 
@@ -123,24 +132,40 @@ impl<R: Runner, M: Machines + Sync, B: Backend + Sync> Commands<'_, R, M, B> {
         &'h self,
         keys: &'h ContainerKeys<'h, M>,
     ) -> Result<Host<'h, B, ContainerKeys<'h, M>>, String> {
-        let mark = self.mark.ok_or(
-            "this host has no id of its own in /etc/machine-id, by which the keys that it makes \
-             are told from another host's. Next: sudo systemd-machine-id-setup",
-        )?;
+        let mark = self.mark.ok_or(NO_MARK)?;
         Ok(Host::new(&self.records(), self.backend, keys, mark.clone()))
     }
 
-    fn told(&self, name: &str, fault: &Fault) -> String {
-        told(&self.records(), name, fault)
+    fn told(&self, name: &str, fault: &Fault, by: By) -> String {
+        // `confirm` asks for each factory, those that are read by MCP too.
+        let is_mcp = || {
+            Record::read(&self.records(), name, Utc::now())
+                .is_ok_and(|record| *record.road() == Road::Mcp)
+        };
+        let by = match by == By::Confirm && is_mcp() {
+            true => By::ConfirmMcp,
+            false => by,
+        };
+        told(&self.records(), name, fault, by)
     }
 
-    /// [`Commands::told`] of a factory that `read on` leaves on MCP. `read keys` and
-    /// `read learn` are for one over HTTPS and refuse it, so `again` stands there.
-    fn told_before(&self, name: &str, fault: &Fault, again: &str) -> String {
-        let said = self.told(name, fault);
-        ["keys", "learn"].iter().fold(said, |said, what| {
-            said.replace(&format!("sudo industry read {what} {name}"), again)
-        })
+    /// The end of each command here, however it ended: says that keys may be left at `name`,
+    /// where none of the faults `shown` tells of one. At a release without the interface no
+    /// key is good, and the pass and the doctor are silent too.
+    fn says_left(&self, name: &str, shown: &[Fault], say: &mut impl FnMut(&str)) {
+        if let Some(f) = self.s.factories.get(name)
+            && !self.is_without(f)
+            && let Some(left) = keys_left(&self.records(), name, shown)
+        {
+            say(&left);
+        }
+    }
+
+    /// Whether `f` is read by MCP and its release has no read interface.
+    fn is_without(&self, f: &settings::Factory) -> bool {
+        provision::create::before_the_reads(&f.tag)
+            && Record::read(&self.records(), &f.name, Utc::now())
+                .is_ok_and(|record| *record.road() == Road::Mcp)
     }
 
     /// The factory's machine is at the address that the host itself reads at.
@@ -171,8 +196,22 @@ impl<R: Runner, M: Machines + Sync, B: Backend + Sync> Commands<'_, R, M, B> {
         &self,
         name: &str,
         yes: Option<&str>,
+        ask: Ask<'_>,
+        say: &mut impl FnMut(&str),
+    ) -> Result<(), String> {
+        let mut shown = Vec::new();
+        let done = self.led(name, yes, ask, say, &mut shown).await;
+        self.says_left(name, &shown, say);
+        done
+    }
+
+    async fn led(
+        &self,
+        name: &str,
+        yes: Option<&str>,
         mut ask: Ask<'_>,
         say: &mut impl FnMut(&str),
+        shown: &mut Vec<Fault>,
     ) -> Result<(), String> {
         let f = self.factory(name)?;
         let again = format!("sudo industry read on {name}");
@@ -203,34 +242,17 @@ impl<R: Runner, M: Machines + Sync, B: Backend + Sync> Commands<'_, R, M, B> {
                 if !ask(&format!("start the read server of {name}?")) {
                     return Err(format!("{stands}, as the answer was not yes"));
                 }
-                self.start(name, ways.host, &again, say).await?;
+                self.start(name, ways.host, By::On, say).await?;
                 stands = "the read server runs and answers nobody, and nothing else was changed";
                 is_started = true;
                 host.first_offer(name).await
             }
             offer => offer,
         };
-        let offer = offer.map_err(|e| self.told_before(name, &e, &again))?;
+        let offer = offer.map_err(|e| self.told(name, &e, By::On))?;
         if !is_started && let Some(why) = self.may_be_old(name)? {
-            say(&format!("{name}: {why}"));
-            let question = format!(
-                "is {name} as it was, and was its machine never restored, copied or on a release \
-                 before 2.4 since it had this certificate?"
-            );
-            // A pin says nothing of this, so --yes is no answer.
-            if !ask
-                .as_mut()
-                .filter(|_| yes.is_none())
-                .is_some_and(|ask| ask(&question))
-            {
-                let wrong = format!("{stands}, as its state may be an old one: {why}");
-                let steps = steps_of_old(name, self.user());
-                let next = format!(
-                    "{steps}; then {again} at a terminal, without --yes. Where it is as it was, \
-                     that command alone"
-                );
-                return Err(line(name, &wrong, &next));
-            }
+            let then = format!("{again} at a terminal, without --yes");
+            self.is_as_it_was((name, why), yes, &mut ask, stands, &then, say)?;
         }
         let pin = offer.pin().as_str();
         say(&format!("{name} serves a certificate with the pin {pin}"));
@@ -247,16 +269,21 @@ impl<R: Runner, M: Machines + Sync, B: Backend + Sync> Commands<'_, R, M, B> {
         // The unit before any key: with a key made first, an hour that goes by
         // before the start would need a person's word to open the port.
         if !is_started {
-            self.start(name, ways.host, &again, say).await?;
+            self.start(name, ways.host, By::On, say).await?;
         }
         let led = async {
             self.list(But::With(name), say)?;
             self.way_in(ways.forward, &again, say).await?;
             let of = asked(name, f, ways.host);
             let passed = host.begin_https(&of, &offer, ways.forward).await;
-            match passed.faults.first() {
-                Some(fault) => Err(self.told_before(name, fault, &again)),
-                None => Ok(()),
+            // The first, and with it each key that may be left there by it.
+            let mut faults = passed.faults.into_iter();
+            shown.extend(faults.next());
+            shown.extend(faults.filter(Fault::is_of_a_key_left));
+            let lines: Vec<String> = shown.iter().map(|f| self.told(name, f, By::On)).collect();
+            match lines.is_empty() {
+                true => Ok(()),
+                false => Err(once(lines).join("\n")),
             }
         };
         let led = led.await;
@@ -271,6 +298,34 @@ impl<R: Runner, M: Machines + Sync, B: Backend + Sync> Commands<'_, R, M, B> {
         listed?;
         say(&format!("factory {name} is read over HTTPS from now on"));
         Ok(())
+    }
+
+    /// Err unless a person says that the state of `name` is no old one, which it may be
+    /// for `why`. `stands` is what is true then, and `then` the command that goes on
+    /// once the steps for an old state are done.
+    fn is_as_it_was(
+        &self,
+        (name, why): (&str, &str),
+        yes: Option<&str>,
+        ask: &mut Ask<'_>,
+        stands: &str,
+        then: &str,
+        say: &mut impl FnMut(&str),
+    ) -> Result<(), String> {
+        say(&format!("{name}: {why}"));
+        let question = format!(
+            "is {name} as it was, and was its machine never restored, copied or on a release \
+             before 2.4 since it had this certificate?"
+        );
+        // A pin says nothing of this, so --yes is no answer.
+        let ask = ask.as_mut().filter(|_| yes.is_none());
+        if ask.is_some_and(|ask| ask(&question)) {
+            return Ok(());
+        }
+        let wrong = format!("{stands}, as its state may be an old one: {why}");
+        let steps = steps_of_old(name, self.user());
+        let next = format!("{steps}; then {then}. Where it is as it was, that command alone");
+        Err(line(name, &wrong, &next))
     }
 
     /// Why the state of a factory that has a certificate may be an old one. Within its
@@ -321,7 +376,7 @@ impl<R: Runner, M: Machines + Sync, B: Backend + Sync> Commands<'_, R, M, B> {
                 );
                 let next =
                     format!("sudo industry factory start {name}, where its machine does not run");
-                return Err(line(name, &wrong, &next));
+                return Err(line(name, &wrong, &then_on(name, &next)));
             }
         }
         let (bridge, _) = settings::bridge::bridge(self.s)?;
@@ -340,8 +395,7 @@ impl<R: Runner, M: Machines + Sync, B: Backend + Sync> Commands<'_, R, M, B> {
             }
         };
         if !self.is_set(name)? {
-            let wrong = format!("its settings do not have {SETTING}=on");
-            return Err(line(name, &wrong, &anew(name)));
+            return Err(line(name, &unset(), &anew(name)));
         }
         self.workshop_is_ready()?;
         Ok(Ways {
@@ -390,12 +444,14 @@ impl<R: Runner, M: Machines + Sync, B: Backend + Sync> Commands<'_, R, M, B> {
     }
 
     /// Starts the read server of `name` and waits until its port, `at`, takes a
-    /// connection. One that ends instead has the factory's own words on it.
+    /// connection and keeps it. One that ends instead has the factory's own words on it. One
+    /// that ran before is started by nothing here, so where it does not answer the step is
+    /// the restart.
     async fn start(
         &self,
         name: &str,
         at: SocketAddr,
-        again: &str,
+        by: By,
         say: &mut impl FnMut(&str),
     ) -> Result<(), String> {
         let began = Instant::now();
@@ -404,27 +460,55 @@ impl<R: Runner, M: Machines + Sync, B: Backend + Sync> Commands<'_, R, M, B> {
         let what = format!("start the read server of {name}");
         let start = Step::machine(&what, name, MachineAct::Exec(run)).within(START)?;
         run_steps(self.r, &[start], say).map_err(|why| redact::mask(&why))?;
-        let why = loop {
-            let open = timeout(self.waits.step, tokio::net::TcpStream::connect(at)).await;
-            if matches!(open, Ok(Ok(_))) {
+        let ended = loop {
+            if takes(at, self.waits.step).await {
                 return Ok(());
             }
             match self.unit(name)? {
                 (state, status) if state == "failed" || state == "inactive" => {
-                    break format!("its read server ended with {status}");
+                    break Some(status);
                 }
-                _ if began.elapsed() > self.waits.serves => {
-                    break "its read server does not open its port".to_owned();
-                }
+                _ if began.elapsed() > self.waits.serves => break None,
                 _ => sleep(self.waits.step).await,
             }
         };
+        let again = by.waits_for(name);
+        // What its files show has a step of its own, which the same command is not.
+        let keys = self.keys();
+        match self.host(&keys)?.hinders(name, Opening::Ended).await {
+            // Another status is none that a broken file gives.
+            Err(Fault::CertBroken) if ended.as_deref() != Some(SETTINGS) => {}
+            Err(fault) if !may_pass(&fault) || fault == Fault::PortShut(PortWord::Clock) => {
+                return Err(self.told(name, &fault, by));
+            }
+            _ => {}
+        }
+        if ended.is_some() && self.is_set(name) == Ok(false) {
+            let next = format!("{}, then {again}", anew(name));
+            return Err(line(name, &unset(), &next));
+        }
+        let (why, next) = match ended {
+            Some(status) => (
+                format!("its read server ended with {status}"),
+                format!("put that right, then {again}"),
+            ),
+            None => (DEAF.to_owned(), restart(Some(&again))),
+        };
         let words = self.says(name, began).await;
-        Err(line(
-            name,
-            &format!("{why}. {words}"),
-            &format!("put that right, then {again}"),
-        ))
+        Err(line(name, &format!("{why}. {words}"), &next))
+    }
+
+    /// Whether the port of a read server that runs answers. The pass sends a person to
+    /// `confirm` for one that does not, and there is nothing to confirm or to start.
+    async fn answers(&self, name: &str) -> Result<(), String> {
+        let Some(at) = self.at_home(name)? else {
+            let wrong = "its machine is not held to one address";
+            return Err(line(name, wrong, &anew(name)));
+        };
+        match takes(at, self.waits.step).await {
+            true => Ok(()),
+            false => Err(line(name, DEAF, &restart(None))),
+        }
     }
 
     /// What systemd says of the factory's read server: its state and the status
@@ -525,6 +609,19 @@ impl<R: Runner, M: Machines + Sync, B: Backend + Sync> Commands<'_, R, M, B> {
         &self,
         name: &str,
         yes: Option<&str>,
+        ask: Ask<'_>,
+        say: &mut impl FnMut(&str),
+    ) -> Result<(), String> {
+        let learned = self.learned(name, yes, ask, say).await;
+        // It asks for no key and removes none.
+        self.says_left(name, &[], say);
+        learned
+    }
+
+    async fn learned(
+        &self,
+        name: &str,
+        yes: Option<&str>,
         mut ask: Ask<'_>,
         say: &mut impl FnMut(&str),
     ) -> Result<(), String> {
@@ -532,7 +629,8 @@ impl<R: Runner, M: Machines + Sync, B: Backend + Sync> Commands<'_, R, M, B> {
         let keys_next = format!("sudo industry read keys {name}");
         let keys = self.keys();
         let host = self.host(&keys)?;
-        let offer = host.offer(name).await.map_err(|e| self.told(name, &e))?;
+        let offer = host.offer(name).await;
+        let offer = offer.map_err(|e| self.told(name, &e, By::Learn))?;
         if offer.is_held() {
             say(&line(
                 name,
@@ -589,13 +687,16 @@ impl<R: Runner, M: Machines + Sync, B: Backend + Sync> Commands<'_, R, M, B> {
         let Some(fault) = passed.faults.first() else {
             return Ok(());
         };
-        let said = self.told(name, fault);
+        let said = self.told(name, fault, By::Learn);
         if !passed
             .did
             .iter()
             .any(|did| matches!(did, Did::PinLearned(_)))
         {
-            return Err(format!("{said}, then {keys_next}"));
+            return Err(match said.contains(&keys_next) {
+                true => said,
+                false => format!("{said}, then {keys_next}"),
+            });
         }
         let (wrong, next) = said.split_once(NEXT).unwrap_or((&said, ""));
         let then = match next.contains(&keys_next) {
@@ -616,6 +717,18 @@ impl<R: Runner, M: Machines + Sync, B: Backend + Sync> Commands<'_, R, M, B> {
 
     /// `industry read keys NAME`: a new key for each reader.
     pub async fn renew(&self, name: &str, say: &mut impl FnMut(&str)) -> Result<(), String> {
+        let mut shown = Vec::new();
+        let done = self.renewed(name, say, &mut shown).await;
+        self.says_left(name, &shown, say);
+        done
+    }
+
+    async fn renewed(
+        &self,
+        name: &str,
+        say: &mut impl FnMut(&str),
+        shown: &mut Vec<Fault>,
+    ) -> Result<(), String> {
         let f = self.factory(name)?;
         let keys = self.keys();
         let host = self.host(&keys)?;
@@ -625,7 +738,13 @@ impl<R: Runner, M: Machines + Sync, B: Backend + Sync> Commands<'_, R, M, B> {
         };
         let passed = host.renew_keys(&asked(name, f, at)).await;
         self.did(name, &passed, say);
-        let faults: Vec<String> = passed.faults.iter().map(|e| self.told(name, e)).collect();
+        // A certificate that waits and that nobody here asked for hinders no reader.
+        let (hints, faults): (Vec<&Fault>, Vec<&Fault>) =
+            passed.faults.iter().partition(|fault| needs_nothing(fault));
+        let told = |fault: &Fault| self.told(name, fault, By::Keys);
+        hints.into_iter().for_each(|fault| say(&told(fault)));
+        let faults = once(faults.into_iter().map(told).collect());
+        shown.extend(passed.faults);
         match faults.is_empty() {
             true => {
                 say(&format!(
@@ -640,6 +759,17 @@ impl<R: Runner, M: Machines + Sync, B: Backend + Sync> Commands<'_, R, M, B> {
     /// `industry read first NAME`: a record for a factory whose own was lost. It
     /// says MCP, which is a step back that a person alone takes.
     pub async fn first(
+        &self,
+        name: &str,
+        ask: Ask<'_>,
+        say: &mut impl FnMut(&str),
+    ) -> Result<(), String> {
+        let done = self.recorded_first(name, ask, say).await;
+        self.says_left(name, &[], say);
+        done
+    }
+
+    async fn recorded_first(
         &self,
         name: &str,
         ask: Ask<'_>,
@@ -667,7 +797,7 @@ impl<R: Runner, M: Machines + Sync, B: Backend + Sync> Commands<'_, R, M, B> {
                 return Ok(());
             }
             Ok(_) | Err(RecordError::Missing) => {}
-            Err(e) => return Err(self.told(name, &Fault::Record(e.clone()))),
+            Err(e) => return Err(self.told(name, &Fault::Record(e.clone()), By::First)),
         }
         if !is_known {
             say(&format!(
@@ -691,16 +821,31 @@ impl<R: Runner, M: Machines + Sync, B: Backend + Sync> Commands<'_, R, M, B> {
         let names = self.s.factories.keys().map(String::as_str);
         write_first(self.l, name, names).await?;
         self.list(But::None, say)?;
-        say(&format!("written for {name}"));
+        say(&format!(
+            "written for {name}. {}",
+            server_goes_on("its read server")
+        ));
         Ok(())
     }
 
     /// `industry read confirm`: each factory whose read port waits for a person,
     /// one question for each. Industry never answers it.
-    pub async fn confirm(
+    pub async fn confirm(&self, ask: Ask<'_>, say: &mut impl FnMut(&str)) -> Result<(), String> {
+        let mut shown = BTreeMap::new();
+        let done = self.confirmed(ask, say, &mut shown).await;
+        for name in self.s.factories.keys() {
+            let shown = shown.get(name).map_or(&[][..], Vec::as_slice);
+            self.says_left(name, shown, say);
+        }
+        done
+    }
+
+    /// Gives in `shown` the faults of each factory that have a line.
+    async fn confirmed(
         &self,
         mut ask: Ask<'_>,
         say: &mut impl FnMut(&str),
+        shown: &mut BTreeMap<String, Vec<Fault>>,
     ) -> Result<(), String> {
         let keys = self.keys();
         let host = self.host(&keys)?;
@@ -708,27 +853,36 @@ impl<R: Runner, M: Machines + Sync, B: Backend + Sync> Commands<'_, R, M, B> {
         for (name, f) in &self.s.factories {
             let is_mcp = Record::read(&self.records(), name, Utc::now())
                 .is_ok_and(|record| *record.road() == Road::Mcp);
-            if is_mcp && provision::create::before_the_reads(&f.tag) {
+            if self.is_without(f) {
                 continue;
             }
+            let told = |fault| self.told(name, &fault, By::Confirm);
+            let shown = shown.entry(name.clone()).or_default();
             let done = match host.port(name).await {
                 Ok(Port::Stood(stood)) => {
                     waited = true;
-                    self.stood(&host, f, stood, &mut ask, say).await
+                    // What a yes does not mend comes before the question.
+                    match host.hinders(name, Opening::Confirm).await {
+                        Ok(()) => self.stood(&host, f, stood, &mut ask, say, shown).await,
+                        Err(fault) => Err(told(fault)),
+                    }
                 }
                 // Nobody reads one over MCP at its read port.
                 _ if is_mcp => continue,
                 Ok(Port::Open) => match self.unit(name) {
                     Ok((state, _)) if state != "active" => {
                         waited = true;
-                        self.off(f, &mut ask, say).await
+                        match host.hinders(name, Opening::Start).await {
+                            Ok(()) => self.off(f, &mut ask, say, shown).await,
+                            Err(fault) => Err(told(fault)),
+                        }
                     }
-                    Ok(_) => continue,
+                    Ok(_) => self.answers(name).await,
                     Err(why) => Err(why),
                 },
-                Ok(Port::WaitsForClock) => Err(self.told(name, &Fault::PortShut(PortWord::Clock))),
-                Ok(Port::Unknown) => Err(self.told(name, &Fault::PortShut(PortWord::Unknown))),
-                Err(fault) => Err(self.told(name, &fault)),
+                Ok(Port::WaitsForClock) => Err(told(Fault::PortShut(PortWord::Clock))),
+                Ok(Port::Unknown) => Err(told(Fault::PortShut(PortWord::Unknown))),
+                Err(fault) => Err(told(fault)),
             };
             left.extend(done.err());
         }
@@ -749,6 +903,7 @@ impl<R: Runner, M: Machines + Sync, B: Backend + Sync> Commands<'_, R, M, B> {
         stood: Stood,
         ask: &mut Ask<'_>,
         say: &mut impl FnMut(&str),
+        shown: &mut Vec<Fault>,
     ) -> Result<(), String> {
         let name = &f.name;
         let mut what = format!("factory {name}: its read port is shut, ");
@@ -783,20 +938,24 @@ impl<R: Runner, M: Machines + Sync, B: Backend + Sync> Commands<'_, R, M, B> {
                 name,
                 "nothing was confirmed, as the answer was not yes",
                 &format!(
-                    "where it was restored, copied or brought back, {}; then sudo industry read \
-                     confirm, which starts its read server, and sudo industry read {} {name}",
+                    "where it was restored, copied or brought back, {}; then {}",
                     steps_of_old(name, self.user()),
-                    if super::is_https(self.l, name) {
-                        "learn"
-                    } else {
-                        "on"
+                    match super::is_https(self.l, name) {
+                        true => format!(
+                            "sudo industry read confirm, which starts its read server, and sudo \
+                             industry read learn {name}"
+                        ),
+                        // No confirm starts the server of one that is read by MCP and
+                        // does not stand.
+                        false =>
+                            format!("sudo industry read on {name}, which starts its read server"),
                     }
                 ),
             ));
         }
         let done = host.confirm(stood, Answer::OnlyOff).await;
-        done.map_err(|e| self.told(name, &e))?;
-        self.up(f, say).await
+        done.map_err(|e| self.told(name, &e, By::Confirm))?;
+        self.up(f, say, shown).await
     }
 
     /// One factory whose port may open and whose read server does not run.
@@ -805,32 +964,50 @@ impl<R: Runner, M: Machines + Sync, B: Backend + Sync> Commands<'_, R, M, B> {
         f: &settings::Factory,
         ask: &mut Ask<'_>,
         say: &mut impl FnMut(&str),
+        shown: &mut Vec<Fault>,
     ) -> Result<(), String> {
         let name = &f.name;
         say(&format!(
             "factory {name}: its read server does not run, and nothing keeps its port shut"
         ));
-        let Some(ask) = ask else {
+        if ask.is_none() {
             return Err(format!("factory {name}: nothing was started, as {NOBODY}"));
+        }
+        // Within the hour the factory itself does not see that its state is an old one.
+        if let Some(why) = self.may_be_old(name)? {
+            let then = "sudo industry read confirm";
+            self.is_as_it_was((name, why), None, ask, "nothing was started", then, say)?;
+        }
+        let Some(ask) = ask else {
+            return Ok(());
         };
         if !ask(&format!("start the read server of {name}?")) {
             return Err(format!(
                 "factory {name}: nothing was started, as the answer was not yes"
             ));
         }
-        self.up(f, say).await
+        self.up(f, say, shown).await
     }
 
     /// Starts the read server of `f` after a person's yes, and where it is read
     /// over HTTPS looks at once whether its readers read.
-    async fn up(&self, f: &settings::Factory, say: &mut impl FnMut(&str)) -> Result<(), String> {
+    async fn up(
+        &self,
+        f: &settings::Factory,
+        say: &mut impl FnMut(&str),
+        shown: &mut Vec<Fault>,
+    ) -> Result<(), String> {
         let name = &f.name;
         let Some(at) = self.at_home(name)? else {
             let wrong = "its machine is not held to one address, so its read server is not started";
             return Err(line(name, wrong, &anew(name)));
         };
-        self.start(name, at, "sudo industry read confirm", say)
-            .await?;
+        // Once confirmed one of MCP stands no more, and only `read on` starts it.
+        let by = match super::is_https(self.l, name) {
+            true => By::Confirm,
+            false => By::On,
+        };
+        self.start(name, at, by, say).await?;
         if !super::is_https(self.l, name) {
             say(&line(
                 name,
@@ -842,9 +1019,18 @@ impl<R: Runner, M: Machines + Sync, B: Backend + Sync> Commands<'_, R, M, B> {
         let keys = self.keys();
         let passed = self.host(&keys)?.pass(&asked(name, f, at)).await;
         self.did(name, &passed, say);
-        match passed.faults.first() {
-            Some(fault) => Err(self.told(name, fault)),
+        // What passes by itself fails no command that did its work.
+        let is_read = passed.did.contains(&Did::Compared);
+        let wants = |fault: &&Fault| !is_read || !may_pass(fault);
+        match passed.faults.iter().find(wants) {
+            Some(fault) => {
+                shown.push(fault.clone());
+                Err(self.told(name, fault, By::Confirm))
+            }
             None => {
+                shown.extend(passed.faults.iter().cloned());
+                let left = passed.faults.iter();
+                left.for_each(|fault| say(&self.told(name, fault, By::Confirm)));
                 say(&format!(
                     "factory {name}: its read server runs, and it was read"
                 ));
@@ -852,6 +1038,10 @@ impl<R: Runner, M: Machines + Sync, B: Backend + Sync> Commands<'_, R, M, B> {
             }
         }
     }
+}
+
+fn unset() -> String {
+    format!("its settings do not have {SETTING}=on")
 }
 
 pub(super) fn asked<'a>(name: &'a str, f: &'a settings::Factory, at: SocketAddr) -> Asked<'a> {
@@ -878,7 +1068,7 @@ async fn write_first<'a>(
     let folder = l.read_records();
     folders(l)?;
     let held = Writing::take(&folder, factory).await;
-    let held = held.map_err(|e| told(&folder, factory, &Fault::Record(e)))?;
+    let held = held.map_err(|e| told(&folder, factory, &Fault::Record(e), By::First))?;
     let _list = lock(l)?;
     let mut names = match known(l)? {
         Some(names) => names,
@@ -887,8 +1077,8 @@ async fn write_first<'a>(
     names.insert(factory.to_owned());
     // The name first: cut off after it, the record is still one that was lost.
     put_known(l, &names)?;
-    match Record::first_mcp(&held, Utc::now()) {
+    match Record::first_mcp(&held, Before::MayHaveKeys, Utc::now()) {
         Ok(()) | Err(RecordError::Stands) => Ok(()),
-        Err(e) => Err(e.to_string()),
+        Err(e) => Err(told(&folder, factory, &Fault::Record(e), By::First)),
     }
 }

@@ -419,6 +419,9 @@ fn store_check() -> String {
     )
 }
 
+const CYCLES: &str = "incus exec a -- find /sys/fs/cgroup -ignore_readdir_race -type d \
+     ( -path /sys/fs/cgroup/init.scope -o -name tehas-cycle@*.service )";
+
 fn pipe() -> String {
     let words = [
         "exec",
@@ -456,6 +459,7 @@ fn source() -> Rec {
         .with(UNITS, 0, "tehas-dispatch.timer enabled enabled\n", "")
         .with(&store_check(), 0, STORE, "")
         .with(&source_store(), 0, STORE, "")
+        .with(CYCLES, 0, "/sys/fs/cgroup/init.scope\n", "")
 }
 
 fn adopt_saying(r: &Rec) -> (Result<(), String>, Vec<String>) {
@@ -484,6 +488,7 @@ fn an_adopt_asks_and_says_as_at_a5044f55() {
             ("ask", ID_G),
             ("ask", &probe()),
             ("ask", UNITS),
+            ("ask", CYCLES),
             (
                 "run_env_within 1800s",
                 &limited(
@@ -492,6 +497,7 @@ fn an_adopt_asks_and_says_as_at_a5044f55() {
                     1800
                 )
             ),
+            ("ask", CYCLES),
             ("run_last_error_within 7200s", &pipe()),
             ("ask", &store_check()),
             ("ask", &source_store()),

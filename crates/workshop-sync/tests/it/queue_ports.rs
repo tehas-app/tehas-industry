@@ -107,6 +107,7 @@ async fn sync_ordering(
         },
         &open_work::Rules {
             lanes: 2,
+            known_running: 0,
             reserved: &BTreeSet::new(),
             markers: &markers,
             managed: Some(APP),

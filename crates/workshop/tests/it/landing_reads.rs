@@ -13,7 +13,7 @@ use testing::TestDir;
 use tokio::sync::broadcast;
 use workshop::Moment;
 use workshop::web::{App, Chatless};
-use workshop_auth::{Auth, Person, Sites};
+use workshop_auth::{Person, Sites};
 use workshop_sessions::Sink;
 use workshop_sync::ticket_chat::Setup;
 use workshop_sync::{Act, Known, Store};
@@ -196,14 +196,11 @@ pub(crate) async fn rig() -> Rig {
     let sink = || Arc::new(Quiet) as Arc<dyn Sink>;
     let tabs = vec![(OPEN.to_owned(), sink()), (SHUT.to_owned(), sink())];
     let app = App::new(Arc::clone(&store), broadcast::channel(64).0, tabs);
-    let auth = Arc::new(
-        Auth::new(Sites {
-            origin: format!("http://{LANDING}"),
-        })
-        .with_factories([OPEN.to_owned(), SHUT.to_owned()])
-        .with_host_sites(true),
+    app.sign_in_with(
+        Sites::new(format!("http://{LANDING}"))
+            .with_factories([OPEN.to_owned(), SHUT.to_owned()])
+            .with_host_sites(true),
     );
-    app.sign_in_with(auth);
     let jules = Person::new("jules".into(), "gho_jules".into());
     let again = Person::new("jules".into(), "gho_jules_2".into());
     let stranger = Person::new("mallory".into(), "gho_mallory".into());

@@ -4,7 +4,6 @@
 //! filing and the live stream, with GitHub stood in for.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -26,11 +25,11 @@ use tehas_ports::{
 };
 use testing::TestDir;
 use tokio::io::AsyncWrite;
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::TcpListener;
 use tokio::sync::broadcast;
 use workshop::web::App;
 use workshop::web::{BODY_MAX, page_ask};
-use workshop_auth::{Auth, Person, Sites, challenge};
+use workshop_auth::{Person, Sites, challenge};
 use workshop_sessions::{Input, Sink};
 use workshop_sync::AnswerFault;
 use workshop_sync::Answering;
@@ -46,7 +45,9 @@ use workshop_sync::{By, Floor, GatePlace as Place, Places};
 use crate::doors::{Ask, Doors, PERSON};
 use crate::ports_forward::PassWrites;
 use crate::samples;
-use crate::support::{FACTORY, JULES, LANDING, OBEYA, OBEYA_KEY, OFF, REPO, item, padded, person};
+use crate::support::{
+    FACTORY, JULES, LANDING, OBEYA, OBEYA_KEY, OFF, REPO, cookie_of_a_handle, item, padded, person,
+};
 
 mod frames;
 mod half_done;
@@ -1326,11 +1327,6 @@ struct Rig {
     tracker: Arc<Tracker>,
     heard: Arc<Heard>,
     store: Arc<Store>,
-    /// The old web server with its sign-in and a cookie of jules's there, for
-    /// the tests that still ask it.
-    addr: SocketAddr,
-    auth: Arc<Auth>,
-    cookie: String,
 }
 
 /// The workshop with Obeya on for `FACTORY` alone, jules signed in; synced and
@@ -1409,11 +1405,8 @@ async fn rig_reporting(
         notify,
         vec![(FACTORY.to_string(), sink)],
     );
-    let sites = Sites {
-        origin: format!("http://{LANDING}"),
-    };
-    let auth = Arc::new(Auth::new(sites).with_factories([FACTORY.to_owned()]));
-    app.sign_in_with(Arc::clone(&auth));
+    let sites = Sites::new(format!("http://{LANDING}"));
+    app.sign_in_with(sites.with_factories([FACTORY.to_owned()]));
     app.obeya_with(
         ObeyaAccess::new(OBEYA.into(), OBEYA_KEY.into()).with_factories([FACTORY.to_string()]),
     );
@@ -1491,14 +1484,6 @@ async fn rig_reporting(
             BTreeMap::new(),
         );
     }
-    // A sign-in of its own, so that neither lives by the other.
-    let old = person("jules", TOKEN);
-    tracker.sign_in(&old);
-    report.register(&old);
-    let id = auth.session_for(old, now()).unwrap();
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(Arc::clone(&app).serve(listener));
     let doors = Doors::of(&app, dir.path());
     let mine = doors.handle(jules.clone());
     Rig {
@@ -1516,9 +1501,6 @@ async fn rig_reporting(
         tracker,
         heard,
         store,
-        addr,
-        auth,
-        cookie: format!("industry_session={id}"),
     }
 }
 
@@ -1539,21 +1521,6 @@ impl Rig {
         let body = Full::new(Bytes::from(body));
         let ask = (method, LANDING, path);
         self.doors.open(ask, None, headers, body).await
-    }
-
-    /// What the old web server answers on the landing site, as far as the
-    /// answer's head, for the tests that still ask it.
-    async fn old(
-        &self,
-        method: &str,
-        path: &str,
-        headers: &[(&str, &str)],
-        body: Option<Value>,
-    ) -> hyper::Response<Incoming> {
-        let stream = TcpStream::connect(self.addr).await.unwrap();
-        let body = body.map(|b| b.to_string()).unwrap_or_default();
-        let body = Full::new(Bytes::from(body));
-        crate::doors::send(stream, (method, LANDING, path), headers, body).await
     }
 
     /// The answer to `ask`, an address of the pages, for the sign-in of
@@ -1683,7 +1650,7 @@ async fn every_route_wants_the_key_then_the_session() {
     assert_eq!(body["title"], "sign in first");
     let (status, _) = r.obeya("not-a-session", "GET", "tickets", None).await;
     assert_eq!(status, 401);
-    // A cookie of the old sign-in, or a person's handle, is no session here.
+    // A cookie, or a person's handle, is no session here.
     let (status, _) = r
         .send(
             "GET",
@@ -1691,7 +1658,7 @@ async fn every_route_wants_the_key_then_the_session() {
             &[
                 ("x-industry-annex", "obeya"),
                 ("x-industry-annex-key", OBEYA_KEY),
-                ("cookie", &r.cookie),
+                ("cookie", &cookie_of_a_handle(&r.mine)),
                 (PERSON, &r.mine),
             ],
             None,
@@ -1705,7 +1672,7 @@ async fn every_route_wants_the_key_then_the_session() {
 /// stream alike, from the one table industry says them from.
 #[tokio::test]
 async fn every_answer_says_the_served_apis() {
-    let want = "obeya=2.3,view-list=2.0,a2ui=2.0,gateway=2.0,door=2.1";
+    let want = "obeya=2.4,view-list=2.0,a2ui=2.0,gateway=2.0,door=2.1";
     assert_eq!(
         wire::SERVED_APIS
             .iter()
@@ -1744,11 +1711,10 @@ async fn every_answer_says_the_served_apis() {
 
 /// The dispatcher's 400 for a path that is not plain is an answer under
 /// the annex door too when the path is under `/annex/obeya/`, so it says
-/// the served APIs like every other (#2457); the same 400 elsewhere on the
-/// old web server does not.
+/// the served APIs like every other (#2457).
 #[tokio::test]
 async fn a_path_that_is_not_plain_under_the_door_says_the_served_apis() {
-    let want = "obeya=2.3,view-list=2.0,a2ui=2.0,gateway=2.0,door=2.1";
+    let want = "obeya=2.4,view-list=2.0,a2ui=2.0,gateway=2.0,door=2.1";
     let r = rig().await;
     let key = [
         ("x-industry-annex", "obeya"),
@@ -1767,13 +1733,6 @@ async fn a_path_that_is_not_plain_under_the_door_says_the_served_apis() {
         }
     }
     for path in ["/a/../b", "/a/./b", "/a%2fb", "/annex/other/../who"] {
-        let resp = r.old("GET", path, &key, None).await;
-        assert_eq!(resp.status(), 400, "{path}");
-        assert!(
-            !resp.headers().contains_key("x-industry-apis"),
-            "{path}: {:?}",
-            resp.headers()
-        );
         // The port says them with every answer, so it tells no annex by them.
         let got = r.doors.at_the_port(("GET", LANDING, path), &key, "").await;
         assert_eq!(got.headers["x-industry-apis"], want, "{path}");
@@ -6849,6 +6808,41 @@ async fn the_samples_are_what_the_routes_answer() {
     samples::check("tickets.left-out.json", answer(status, body));
     let (status, body) = r.obeya(&session, "GET", "releases", None).await;
     samples::check("releases.left-out.json", answer(status, body));
+
+    // A stale status: no next start is shown, and each answer with the queue says why.
+    let r = rig().await;
+    let session = r.session().await;
+    r.app
+        .board()
+        .line_read(FACTORY, Default::default(), (0, false));
+    // The doubt is there before the queue is told, and no start stands beside it then.
+    let (_, body) = r.obeya(&session, "GET", "queue", None).await;
+    assert_eq!(body["next"], json!([]), "{body}");
+    r.app.synced(FACTORY, view(), Vec::new()).await.unwrap();
+    let (status, body) = r.obeya(&session, "GET", "queue", None).await;
+    let unsure = body["unsure"].clone();
+    assert!(unsure.is_string(), "{body}");
+    assert_eq!(body["next"], json!([]));
+    samples::check("queue.unsure.json", answer(status, body));
+    let moved = json!({"kind": "loose", "issue": 432, "at": 0});
+    let (status, body) = r.obeya(&session, "POST", "queue", Some(moved)).await;
+    assert_eq!((status, &body["unsure"]), (200, &unsure));
+    assert_eq!(body["next"], json!([]));
+    let resp = r
+        .request(
+            "GET",
+            &format!("/annex/obeya/f/{FACTORY}/events"),
+            &[
+                ("x-industry-annex", "obeya"),
+                ("x-industry-annex-key", OBEYA_KEY),
+                ("x-industry-session", &session),
+            ],
+            None,
+        )
+        .await;
+    let (mut stream, mut buf) = (resp.into_body(), String::new());
+    let event = next_event(&mut stream, &mut buf, "queue").await;
+    assert_eq!((&event["unsure"], &event["next"]), (&unsure, &json!([])));
 
     // A person who may not read the factory's repository.
     let r = rig().await;

@@ -31,17 +31,18 @@ pub use answers::{Body, Unread};
 pub use client::{Ask, Client, Failure, Pin, Said};
 pub use commands::{
     Cert, CertMade, CertPin, CertShow, CertSwitched, Closed, ClosedWord, Key, KeyGone, KeyId,
-    KeyList, KeyMade, KeyName, KeyRow, KeyState, KeysRemoved, Place, PortState, PortWord,
+    KeyList, KeyMade, KeyName, KeyRow, KeyState, KeysRemoved, Place, PortState, PortWord, Unlisted,
+    UnlistedWord,
 };
 pub use host::{
-    Answer, Asked, Did, Facts, Fault, First, Host, KeyFacts, KeyPlace, LastPass, Mark, Offer,
-    PASS_TIME, Passed, PlaceFault, Port, ProbeFault, REMOVALS, STAGED, Stood, Unasked, facts,
-    remove_keys,
+    Answer, Asked, COMMAND_TIME, Command, Did, Facts, Fault, First, Host, KeyFacts, KeyPlace,
+    LastPass, Mark, Offer, Opening, PASS_TIME, Passed, PlaceFault, Port, ProbeFault, REMOVAL,
+    REMOVALS, STAGED, Stood, Unasked, facts, remove_keys, takes,
 };
 pub use pages::{EventsPage, FactoryStatus, Hold, LogPart, RunFound, RunsPage};
 pub use pin::{NotTaken, Pinned};
 pub use reads::{Factory, ReadError, Reads};
-pub use record::{HttpsRoad, Keys, Reader, Record, RecordError, Road};
+pub use record::{Before, HttpsRoad, Keys, Reader, Record, RecordError, Road};
 pub use refusal::{Kind, Refusal};
 pub use road::{Choice, Features, LastRead, NoRoad, Recorded, choose};
 pub use time::running_id;

@@ -6,7 +6,6 @@
 //! public word, and a refusal ends the sign-ins it is of and no other.
 
 use std::collections::BTreeMap;
-use std::net::SocketAddr;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -23,24 +22,21 @@ use tehas_ports::{
     AccountKind, Actor, At, Caller, Outcome, Passing, PortName, Sent, Site, Standing,
 };
 use testing::TestDir;
-use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
 use workshop::Moment;
 use workshop::web::{App, Chatless, NOT_A_LABELLER};
-use workshop_auth::{Auth, Person, Sites};
+use workshop_auth::{Person, Sites};
 use workshop_sessions::Sink;
 use workshop_sync::milestones::Setup as MilestoneSetup;
 use workshop_sync::ticket_chat::Setup as TicketSetup;
 use workshop_sync::{Known, Store};
 
-use crate::doors::{Answer, Doors, send};
+use crate::doors::{Answer, Doors};
 use crate::inside_reads::set_live;
 use crate::ports_forward::{Hooks, PassSite};
 use crate::support::{FACTORY, LANDING, OFF as ALONE, Quiet, REPO};
 
 const READER: &str = "jules";
-/// The word of the host's proxy, which counts once a workshop knows it.
-const WORD: &str = "5ecre7";
 /// Every read of the factory `f` on the socket.
 fn reads_of(f: &str) -> Vec<String> {
     let routes = crate::inside_calls::routes().into_iter();
@@ -190,7 +186,6 @@ struct Rig {
     world: World,
     doors: Doors,
     app: Arc<App>,
-    auth: Arc<Auth>,
     person: GateSite,
     gate: GateSite,
     /// The handle of the sign-in of [`READER`].
@@ -215,13 +210,7 @@ async fn just_started(public: bool) -> Rig {
     let (notify, _) = broadcast::channel(8);
     let sink: Arc<dyn Sink> = Arc::new(Quiet);
     let app = App::new(store, notify, vec![(FACTORY.to_string(), sink)]);
-    let auth = Arc::new(
-        Auth::new(Sites {
-            origin: format!("http://{LANDING}"),
-        })
-        .with_factories([FACTORY.to_owned()]),
-    );
-    app.sign_in_with(Arc::clone(&auth));
+    app.sign_in_with(Sites::new(format!("http://{LANDING}")).with_factories([FACTORY.to_owned()]));
     app.set_known(Known {
         factories: [FACTORY.to_string()].into(),
         repos: BTreeMap::from([(FACTORY.to_string(), REPO.to_string())]),
@@ -240,10 +229,7 @@ async fn just_started(public: bool) -> Rig {
         .ticket(1, |t| t.title("A ticket of the factory"));
     let gate = GateSite::new(Arc::new(FakeSite::new(&world)));
     let person = GateSite::new(gate.site());
-    *person.lender.lock().unwrap() = Some(workshop::web::people_lender(
-        Arc::clone(&auth),
-        app.people(),
-    ));
+    *person.lender.lock().unwrap() = Some(workshop::web::people_lender(app.people()));
     app.keep_tickets(
         vec![TicketSetup {
             factory: FACTORY.into(),
@@ -272,7 +258,6 @@ async fn just_started(public: bool) -> Rig {
         world,
         doors,
         app,
-        auth,
         person,
         gate,
         reader,
@@ -348,68 +333,6 @@ fn may() -> (u16, String) {
 
 fn refused(status: u16, kind: &str) -> (u16, String) {
     (status, kind.to_owned())
-}
-
-/// The paths of a factory at the people's address: a page, a data file beside
-/// it, the releases and their file, and a ticket's page.
-const PAGES: [&str; 6] = [
-    "/factory/acme-web",
-    "/factory/acme-web/milestones",
-    "/factory/acme-web/milestones.json",
-    "/factory/acme-web/releases",
-    "/factory/acme-web/releases.json",
-    "/f/acme-web/t/1",
-];
-
-/// Under a name the host's proxy serves, the pages and the chat's stream
-/// follow the repository as under the workshop's own, at the people's address.
-#[tokio::test]
-async fn under_a_proxys_name_a_page_follows_its_repository_too() {
-    let stream = format!("/api/{FACTORY}/events?viewer=wa");
-    let mut asks: Vec<(&str, &str)> = PAGES.map(|p| ("industry.tehas", p)).into();
-    asks.push(("chat.tehas", &stream));
-    // `path` of `host`, asked with the proxy's word by who has a session there.
-    async fn asked(r: &Rig, at: SocketAddr, host: &str, path: &str) -> Response<Incoming> {
-        let person = Person::new(READER.into(), "gho_fakeuser".into());
-        let _ = r.world.clone().person(person.key(), READER);
-        let id = r.auth.session_for(person, net::now()).unwrap();
-        let cookie = format!("industry_session={id}");
-        let with = [
-            (settings::bridge::CALLER_WORD, WORD),
-            ("cookie", cookie.as_str()),
-        ];
-        let stream = TcpStream::connect(at).await.unwrap();
-        send(stream, ("GET", host, path), &with, Empty::<Bytes>::new()).await
-    }
-    let address = async |r: &Rig| {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let at = listener.local_addr().unwrap();
-        tokio::spawn(Arc::clone(&r.app).serve(listener));
-        at
-    };
-    let r = rig(false).await;
-    let at = address(&r).await;
-    // Before the workshop knows its proxy the name is none of its own.
-    for (host, path) in &asks {
-        let a = asked(&r, at, host, path).await;
-        assert_eq!(a.status(), 404, "{host}{path}");
-    }
-    let word = || redact::Secret::new(WORD);
-    r.app.behind(std::net::Ipv4Addr::LOCALHOST, word());
-    for (host, path) in &asks {
-        let a = asked(&r, at, host, path).await;
-        assert_eq!(a.status(), 200, "{host}{path}");
-        let kind = a.headers()["content-type"].to_str().unwrap();
-        assert_eq!(kind == "text/event-stream", *path == stream, "{kind}");
-    }
-    let r = rig(false).await;
-    let at = address(&r).await;
-    r.app.behind(std::net::Ipv4Addr::LOCALHOST, word());
-    r.person.hide(true);
-    for (host, path) in &asks {
-        let a = asked(&r, at, host, path).await;
-        assert_eq!(a.status(), 403, "{host}{path}");
-    }
 }
 
 #[tokio::test]
