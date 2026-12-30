@@ -3983,10 +3983,35 @@ mod tests {
         });
     }
 
+    /// Whether this is the child in which `test`, of this module, is to run: one that finds
+    /// none of the host's programs, so that with a broken lock too no machine of the host is
+    /// asked. Else the child is run here, and has to pass.
+    fn is_without_programs(test: &str) -> bool {
+        const CHILD: &str = "WITHOUT_PROGRAMS";
+        if let Some(ran) = std::env::var_os(CHILD) {
+            std::fs::write(ran, "").unwrap();
+            return true;
+        }
+        let root = testing::TestDir::new("industry-no-programs");
+        let ran = root.join("ran");
+        let ended = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &format!("tests::{test}"), "--nocapture"])
+            .env(CHILD, &ran)
+            .env("PATH", root.join("no-programs"))
+            .status()
+            .unwrap();
+        assert!(ended.success(), "{test}: {ended}");
+        assert!(ran.exists(), "{test} is no test of this module");
+        false
+    }
+
     /// A second create or upgrade of a factory does not start while one
     /// runs, and says so (tehas-app/tehas-industry#3322).
     #[test]
     fn a_second_create_or_upgrade_of_a_factory_says_that_one_runs() {
+        if !is_without_programs("a_second_create_or_upgrade_of_a_factory_says_that_one_runs") {
+            return;
+        }
         let root = testing::TestDir::new("industry-change-lock");
         let l = provision::layout::Layout::under(&root);
         let repo = l.settings();
@@ -4111,6 +4136,9 @@ mod tests {
     /// A create or an upgrade that meets a drain in its first moments says so.
     #[test]
     fn an_upgrade_beside_a_drain_that_begins_is_told_of_the_drain() {
+        if !is_without_programs("an_upgrade_beside_a_drain_that_begins_is_told_of_the_drain") {
+            return;
+        }
         let root = testing::TestDir::new("industry-drain-first");
         let l = provision::layout::Layout::under(&root);
         let repo = l.settings();

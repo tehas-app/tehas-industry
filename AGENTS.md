@@ -245,6 +245,14 @@ beside it is a module: a binary per file would link every dependency into
 each. Add a test file as a module there, not as a new `tests/*.rs`. Run one
 file's tests with `cargo test -p <crate> --test it <file>::`.
 
+No test starts the real `incus`, `docker` or `systemctl` of the machine that
+runs it, but for those that say so by name and run by hand. A test's names, as
+`acme-web` or `workshop`, can be those of a true container there. A test of a
+function brings `provision::FakeMachines`; one of a program puts a stand-in of
+its own first on the `PATH`, or gives an empty `PATH`. `/usr/bin:/bin` alone is
+no such `PATH`: it finds the real ones. Nor is a `PATH` that is taken away, as
+`env_clear` does: the default one counts then.
+
 A pull request that deletes a name (a setting, a route, a function, a label)
 adds it to `retired.names`, and `crates/xtask/tests/it/retired.rs` fails when it
 comes back anywhere but tests and docs. The list's header names the files it
