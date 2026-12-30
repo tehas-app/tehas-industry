@@ -61,16 +61,16 @@ plugin test --filter --json
 plugin update --tokens --yes
 preview --json
 question --after --json
-read building=read-interface
-read confirm building=read-interface
-read-cert building=read-interface
-read-cert make --days --json --replace building=read-interface
-read-cert show --json building=read-interface
-read-cert switch --json --to building=read-interface
-read-key building=read-interface
-read-key list --json building=read-interface
-read-key make --days --json --name --rights building=read-interface
-read-key remove --all --json building=read-interface
+read
+read confirm
+read-cert
+read-cert make --days --json --replace
+read-cert show --json
+read-cert switch --json --to
+read-key
+read-key list --json
+read-key make --days --json --name --rights
+read-key remove --all --json
 refresh --json --pr
 remote building=remote-runner
 remote check-in --cycle --json building=remote-runner

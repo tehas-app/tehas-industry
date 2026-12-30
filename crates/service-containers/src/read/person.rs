@@ -24,8 +24,8 @@ use settings::Settings;
 use tokio::time::{Instant, sleep};
 
 use super::words::{
-    By, NEXT, NO_MARK, anew, keys_left, line, long, may_pass, needs_nothing, once, quoted, restart,
-    server_goes_on, steps_of_old, then_on, time, told,
+    By, NEXT, NO_MARK, THERE, anew, keys_left, line, long, may_pass, needs_nothing, once, quoted,
+    restart, server_goes_on, steps_of_old, then_on, time, told,
 };
 use super::{But, ContainerKeys, folders, known, lock, put_known, recorded, step, write_list};
 use crate::{fence, machine};
@@ -53,6 +53,17 @@ impl Waits {
     };
 }
 
+/// The unit of a factory's read server, as systemd shows it.
+struct Unit {
+    state: String,
+    /// It ended, and waits to be started again.
+    is_down: bool,
+    /// How often it was started again.
+    restarts: String,
+    /// The status that it ended with last.
+    status: String,
+}
+
 /// The host and its factories, as these commands have them.
 pub struct Commands<'a, R, M, B> {
     pub r: &'a R,
@@ -78,6 +89,8 @@ const START: Duration = Duration::from_secs(4 * 60);
 const DEAF: &str = "its read server runs, and its port does not answer";
 /// The status of a read server that a new start does not mend.
 const SETTINGS: &str = "78";
+/// The status of a read server that could not do what a start does, as write to its disk.
+const FAILED: &str = "1";
 
 const NOBODY: &str = "nobody can answer here: run it at a terminal";
 
@@ -338,7 +351,7 @@ impl<R: Runner, M: Machines + Sync, B: Backend + Sync> Commands<'_, R, M, B> {
                  have gone back too",
             ));
         }
-        Ok((self.unit(name)?.0 != "active")
+        Ok((self.unit(name)?.state != "active")
             .then_some("it has had its certificate from before, and its read server does not run"))
     }
 
@@ -460,17 +473,28 @@ impl<R: Runner, M: Machines + Sync, B: Backend + Sync> Commands<'_, R, M, B> {
         let what = format!("start the read server of {name}");
         let start = Step::machine(&what, name, MachineAct::Exec(run)).within(START)?;
         run_steps(self.r, &[start], say).map_err(|why| redact::mask(&why))?;
+        // A start that failed, by systemd's count of them, with its status.
+        let mut fell: Option<(String, String)> = None;
         let ended = loop {
             if takes(at, self.waits.step).await {
                 return Ok(());
             }
-            match self.unit(name)? {
-                (state, status) if state == "failed" || state == "inactive" => {
-                    break Some(status);
-                }
-                _ if began.elapsed() > self.waits.serves => break None,
-                _ => sleep(self.waits.step).await,
+            let unit = self.unit(name)?;
+            match unit.state.as_str() {
+                "failed" | "inactive" => break Some(unit.status),
+                // systemd starts it again after five seconds, for ever, and no start that
+                // is still on its way is here. One fault may pass, such as a lock that is
+                // held: the second is the end.
+                "activating" if unit.is_down => match &fell {
+                    Some((count, _)) if *count != unit.restarts => break Some(unit.status),
+                    _ => fell = Some((unit.restarts, unit.status)),
+                },
+                _ => {}
             }
+            if began.elapsed() > self.waits.serves {
+                break fell.map(|(_, status)| status);
+            }
+            sleep(self.waits.step).await;
         };
         let again = by.waits_for(name);
         // What its files show has a step of its own, which the same command is not.
@@ -488,10 +512,18 @@ impl<R: Runner, M: Machines + Sync, B: Backend + Sync> Commands<'_, R, M, B> {
             return Err(line(name, &unset(), &next));
         }
         let (why, next) = match ended {
-            Some(status) => (
-                format!("its read server ended with {status}"),
-                format!("put that right, then {again}"),
-            ),
+            Some(status) => {
+                // A start writes to the factory's disk, and says 1 where it cannot. The
+                // factory's own words may have nothing of it.
+                let look = match status == FAILED {
+                    true => format!("{THERE}: df -h, as its disk may be full; "),
+                    false => String::new(),
+                };
+                (
+                    format!("its read server ended with {status}"),
+                    format!("{look}put that right, then {again}"),
+                )
+            }
             None => (DEAF.to_owned(), restart(Some(&again))),
         };
         let words = self.says(name, began).await;
@@ -511,10 +543,14 @@ impl<R: Runner, M: Machines + Sync, B: Backend + Sync> Commands<'_, R, M, B> {
         }
     }
 
-    /// What systemd says of the factory's read server: its state and the status
-    /// that it ended with last.
-    fn unit(&self, name: &str) -> Result<(String, String), String> {
-        let ask = ["--property=ActiveState", "--property=ExecMainStatus"];
+    /// What systemd says of the factory's read server.
+    fn unit(&self, name: &str) -> Result<Unit, String> {
+        let ask = [
+            "--property=ActiveState",
+            "--property=SubState",
+            "--property=NRestarts",
+            "--property=ExecMainStatus",
+        ];
         let words = argv_owners::systemd_user_argv("show", &ask, &[UNIT]);
         let (on, run) = self.as_factory(name, &words)?;
         let run = Run {
@@ -530,10 +566,12 @@ impl<R: Runner, M: Machines + Sync, B: Backend + Sync> Commands<'_, R, M, B> {
         let state = of("ActiveState=").filter(|_| ran.ended.ok());
         // Printed only as a number.
         let status = of("ExecMainStatus=").and_then(|s| s.parse::<i32>().ok());
-        Ok((
-            state.ok_or_else(|| format!("factory {name}: its units could not be asked"))?,
-            status.map_or("no status".to_owned(), |s| s.to_string()),
-        ))
+        Ok(Unit {
+            state: state.ok_or_else(|| format!("factory {name}: its units could not be asked"))?,
+            is_down: of("SubState=").is_some_and(|s| s.starts_with("auto-restart")),
+            restarts: of("NRestarts=").unwrap_or_default(),
+            status: status.map_or("no status".to_owned(), |s| s.to_string()),
+        })
     }
 
     /// The factory's words on what is wrong with it, from a look that it took
@@ -873,7 +911,7 @@ impl<R: Runner, M: Machines + Sync, B: Backend + Sync> Commands<'_, R, M, B> {
                 // Nobody reads one over MCP at its read port.
                 _ if is_mcp => continue,
                 Ok(Port::Open) => match self.unit(name) {
-                    Ok((state, _)) if state != "active" => {
+                    Ok(unit) if unit.state != "active" => {
                         waited = true;
                         match host.hinders(name, Opening::Start).await {
                             Ok(()) => match self.switched_off(name) {

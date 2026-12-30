@@ -20,7 +20,7 @@ fn now() -> DateTime<Utc> {
 
 /// A certificate with the pin of 64 times `digit`.
 fn cert(digit: &str, ends: DateTime<Utc>) -> Cert {
-    let bytes = answer("read-cert-show.full");
+    let bytes = answer("read-cert-show.sample");
     let mut cert = Body::new(&bytes, MOST)
         .unwrap()
         .cert_show()

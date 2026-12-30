@@ -57,7 +57,7 @@ mod tests {
 
     use super::*;
 
-    const SAMPLE: &str = include_str!("../../testing/fixtures/read/refusal.no-source.json");
+    const SAMPLE: &str = include_str!("../../../vendor/tehas/api/read-problem.no-source.json");
 
     /// The reason of a read that failed over MCP may have the factory's words in it,
     /// and the page quotes the whole of it, whatever was quoted before.
@@ -82,8 +82,8 @@ mod tests {
         let factory = Factory::new("/r".into(), "acme", Reader::Watch, "/k".into(), None);
         for (source, is_mended) in [("keys", true), ("live", false)] {
             let mut sample: serde_json::Value = serde_json::from_str(SAMPLE).unwrap();
-            sample["answer"]["source"] = source.into();
-            let body = sample["answer"].to_string();
+            sample["source"] = source.into();
+            let body = sample.to_string();
             let refused = Refusal::read(503, body.as_bytes(), 1 << 10);
             let said = unread(&factory, &ReadError::Refused(refused));
             assert!(said.contains("no-source"), "{said}");

@@ -62,6 +62,8 @@ url = { version = "2", optional = true }
 wasmtime = { version = "51", default-features = false, features = ["component-model", "runtime", "std"], optional = true }
 
 [dev-dependencies]
+# The code of a source file without its tests, for a law that reads it.
+tehas-core = { path = "../core", features = ["testing"] }
 # The attach program's own fetch is the caller in front of the shim, over
 # the sockets (tests/attach_laws.rs).
 attach = { path = "../attach" }

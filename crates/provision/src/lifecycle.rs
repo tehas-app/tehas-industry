@@ -3083,6 +3083,7 @@ async fn move_at<R: Runner, B: Backend>(
                 f,
                 &all,
                 industry_version,
+                from.as_deref(),
                 &runner.kit_words(),
             )?)
         }
@@ -3460,8 +3461,8 @@ async fn move_at<R: Runner, B: Backend>(
                 same_again.store(back, Ordering::Relaxed);
             }
         }
-        // A release without the read interface knows neither its unit nor how
-        // to stop it.
+        // A release that offers no read interface has no unit to stop, or one that
+        // it does not run.
         if from.as_deref().is_some_and(create::has_reads) && create::before_the_reads(to) {
             let words =
                 argv_owners::systemd_user_argv("disable", &["--now"], &[factory_read::UNIT]);

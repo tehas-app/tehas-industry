@@ -43,7 +43,8 @@
     "adapter-upstream",
     "adapter-upstream-login",
     "plugin-take",
-    "lean"
+    "lean",
+    "read-interface"
   ],
   "flags": {
     "plugins": false,

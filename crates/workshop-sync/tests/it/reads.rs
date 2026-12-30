@@ -143,6 +143,13 @@ impl Host {
     }
 }
 
+/// The factory's own sample of the refusal `kind`.
+pub fn refusal(kind: &str) -> serde_json::Value {
+    let api = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vendor/tehas/api");
+    let text = std::fs::read(api.join(format!("read-problem.{kind}.json"))).unwrap();
+    serde_json::from_slice(&text).unwrap()
+}
+
 /// The two answers of the sample `name` that a factory gives of the same
 /// facts: over HTTPS and over MCP.
 pub fn sampled(name: &str) -> (serde_json::Value, serde_json::Value) {

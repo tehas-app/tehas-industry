@@ -4,6 +4,61 @@ Industry's changes, one section per release, newest first. Industry 1.x kept no 
 
 ## Unreleased
 
+## v2.4.0-alpha.5 (2026-12-31)
+
+The next alpha of industry 2.4 after v2.4.0-alpha.3, for those who build it with us. Do not run it on a host you need: 2.3 is the version for that. No real run was made with it: no new installation, no upgrade of a host or a factory, no way back.
+
+These versions belong together: industry v2.4.0-alpha.5, tehas v2.4.0-alpha.5, the GitHub plugin v2.2.0-beta.1, which comes with tehas, and the Interface v2.4.0-alpha.3, which comes with industry. There is no v2.4.0-alpha.4 of industry: tehas v2.4.0-alpha.4 was never published, and the two keep one number.
+
+**Industry goes first, then its factories.** Industry v2.4.0-alpha.3 takes no factory to tehas v2.4.0-alpha.5.
+
+**New: a factory can be read over HTTPS.** tehas v2.4.0-alpha.5 is the first release that offers it. Every factory is read by MCP as before until you say `sudo industry read on <project>`. Nobody has tried to break into this part yet; that comes before the first beta.
+
+### Changes
+
+- Industry carries the kit, the adapter host and the front of tehas v2.4.0-alpha.5, with the GitHub plugin v2.2.0-beta.1.
+- Where a factory's read server ends with 1 as it starts, `sudo industry read on` and `read confirm` say to look at the disk of its machine first. Since tehas v2.4.0-alpha.5 a start writes to that disk, so a full one ends it (tehas-app/tehas-industry#3401).
+- Each step that `sudo industry read` and its hourly pass name for a factory ends well where they name it. Some of them led back to the command that had named them. Where a factory's read server runs and does not answer well, or refuses a key just made, industry names the restart of that server (tehas-app/tehas-industry#3401).
+- A key at a factory whose removal could not be shown is told as left, by the hourly pass, `sudo industry doctor` and each command of `sudo industry read`, until the factory's own list no longer has it. Where the release that a factory runs has no read interface, no key is good there, and the pass and the doctor tell of one only while the readers' key files are still on the host.
+- The hourly pass asks each factory that is read by MCP too for keys of this host's to its read port, and removes those it finds. It leaves the keys of another host alone. A factory that does not answer is named as not known.
+- Where the record of how a factory is read was lost or cannot be read, industry says that a key may be left at that factory, beside the step that mends the record.
+- What a factory says in an error over MCP stands in quotes in industry's messages, and no more than 1000 characters of it.
+- In a session of a factory's chat, `industry status` names why a factory could not be read. It gave the note that the session has no gate to industry's host in its place (tehas-app/tehas-industry#3401).
+- Where a factory is read over HTTPS, the console on a ticket's page is read that way too, with a key of its own (tehas-app/tehas-industry#3401).
+- The console on a ticket's page shows the cycle that works on the ticket, however the factory is read. Over MCP it showed the run before it until the cycle had ended.
+- It says what is not sure of the run that it shows. A line before the console says since when the factory's word on a cycle at work is, where that is more than ten minutes old, and that a newer run may be missing, where the factory's list of runs is old or has gaps. Where the factory's status is as old and names no cycle of the ticket, or does not say which cycles run, no console is shown, and the answer says why. A console that is open when the word on its cycle grows old is not followed further: opened again it shows the line.
+- Where a factory is read over HTTPS, the sessions of its chat read it that way too, with a key of their own: its status, its runs, its events, its decisions and why a run stopped. A session sees the record and the key of its own factory alone (tehas-app/tehas-industry#3401).
+- A sweep that meets a list of runs which is old or has gaps says of a stopped issue that its run was not read. It took an older run for the last one.
+- `industry-mcp` ends with 78 and asks no server where one of the two folders for reading a factory by its record is set without the other, or both without the factory's name. The address and the key of the MCP server are asked for only where the record says MCP (tehas-app/tehas-industry#3401).
+- `sudo industry read confirm` leaves a factory alone whose reading was switched off at the factory. It says so before it asks anything. It asked twice, enabled the read server's unit again and only then said that the setting is off (tehas-app/tehas-industry#3401).
+- `sudo industry doctor` and a session of the chat no longer say that a session does not read its factory's records because of the address of the MCP server, where the factory is read over HTTPS (tehas-app/tehas-industry#3401).
+- Industry comes with the Interface v2.4.0-alpha.3. The queue in the chat says why it shows no next start, where industry does not know which slots are free. It said until now that every lane is busy or nothing can start (tehas-app/tehas-interface#248).
+- For people who come through the host's proxy, the landing page's links to a factory's dashboard and chat keep the port of `[workshop] url` (tehas-app/tehas-interface#237).
+- The large pages and files that visitors ask for have a limit of places, as in 2.3.5, and somebody who is signed in has a limit of their own for the program's files above 64 KiB (tehas-app/tehas-interface#26).
+
+### Adopter action
+
+**This is an alpha that nobody has run as a whole. Use a host that you can lose, with factories that you can lose. But for the reading over HTTPS, the steps were checked by reading the code, and none was run.** Industry goes first, then its factories, one after the other.
+
+**From v2.4.0-alpha.3, alpha.2 or alpha.1**
+
+1. **Industry:** `sudo industry upgrade --version v2.4.0-alpha.5`; without a version the command passes over an alpha. People are refused for a while, until the workshop runs again. When it is cut, run the same command again. It worked when `industry version` prints `v2.4.0-alpha.5`, `sudo industry doctor` ends with 0, and the workshop's page opens in a browser. Where a person works with the millwright's skill and `industry-millwright` on another computer, take both from this release there too.
+
+2. **Each factory.** First, where its settings have `TEHAS_SLICE_WAIT`, or its product is tehas-factory, tehas-industry or tehas-interface: do what "Only if you have it" in the changelog of tehas v2.4.0-alpha.5 says of it for before the update. Then `sudo industry factory upgrade <project> --tag v2.4.0-alpha.5`. It waits up to 30 minutes for the cycles that run, moves the factory and lets it go on. When it ends with an error, it says whether the factory stays drained: put right what it names and run the same command again. It worked when `sudo industry status --state /var/lib/industry/state/loop` has a line `tehas v2.4.0-alpha.5` below the factory's name. Then make the same change of `tag` in the settings repository.
+
+3. **Reading over HTTPS, only if you want it:** `sudo industry read on <project>`. It shows the pin of the factory's certificate and asks before it changes anything. It worked when it says that the factory is read over HTTPS from now on. A read that fails is not made by MCP instead: the queue pauses and says why. `sudo industry read pass` and `sudo industry doctor` name the next step.
+
+4. **From v2.4.0-alpha.1 alone:** steps 3 and 4 under v2.4.0-alpha.2 below, and what it says in step 2 of `TEHAS_MCP_CHECKOUT`.
+
+**From v2.3.5**
+
+The steps are the thirteen under v2.4.0-alpha.1 below, with "Only if you have it" and the way back. They are for a host on industry v2.3.5 whose factories run tehas v2.3.4; a host on an older 2.3 goes there first. The names that differ are listed under v2.4.0-alpha.2 below. Read `v2.4.0-alpha.5` there wherever it says `v2.4.0-alpha.2`, `v2.3.5` for industry `v2.3.3`, and `v2.3.4` for tehas `v2.3.2`.
+
+### Known issues
+
+- Where `TEHAS_BRANCH` names another branch than the default one, the factory does not refresh a pull request that conflicts, and its merge does not close the issue. Do both by hand (tehas-app/tehas-factory#6100).
+- The millwright can still take two stops on a red check for the same one, whatever was red in it. Read the park comment before you act on its word.
+
 ## v2.4.0-alpha.3 (2026-12-30)
 
 The third alpha of industry 2.4, for those who build it with us. Do not run it on a host you need: 2.3 is the version for that. No real run was made with it: no new installation, no upgrade of a host or a factory, no way back.

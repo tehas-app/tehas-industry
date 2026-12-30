@@ -27,6 +27,7 @@ use std::os::unix::fs::{self as unix_fs, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
+use tehas_core::call;
 use tehas_core::file::{write_atomic, Temp};
 use tehas_core::git_call::{self, At};
 use tehas_core::home::{Home, State};
@@ -1091,12 +1092,9 @@ enum Reuse {
 
 /// What docker answers for one field of an image, or None.
 fn inspect(image: &str, format: &str) -> Option<String> {
-    let (rc, said) = output(
-        timed(DOCKER_LIMIT, "docker")
-            .args(["image", "inspect", "--format", format, image])
-            .stderr(Stdio::null()),
-    );
-    (rc == 0).then_some(said)
+    let mut cmd = Command::new("docker");
+    cmd.args(["image", "inspect", "--format", format, image]);
+    call::read(cmd, Duration::from_secs(DOCKER_LIMIT.into())).printed()
 }
 
 fn image_id(image: &str) -> Option<String> {

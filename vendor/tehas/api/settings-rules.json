@@ -832,8 +832,7 @@
         "1",
         "0"
       ],
-      "reason": "expected on or off",
-      "building": true
+      "reason": "expected on or off"
     },
     {
       "name": "TEHAS_UPDATE_LOCK_WAIT",

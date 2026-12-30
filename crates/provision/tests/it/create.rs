@@ -7695,7 +7695,7 @@ fn the_pushed_secrets_are_the_render_s_secret_names() {
             settings::gateway_key_env(&f.name),
             settings::mcp_key_env(&f.name),
         );
-        let env = provision::create::upgrade_tokens(&s, f, &all, "2.0.0", &[]).unwrap();
+        let env = provision::create::upgrade_tokens(&s, f, &all, "2.0.0", None, &[]).unwrap();
         let stand_ins = [&gateway, &chat];
         let pushed: Vec<String> = env
             .lines()
@@ -7721,7 +7721,11 @@ fn the_read_server_is_industrys_to_switch_on() {
     let kit = [factory_read::FEATURE];
     for (tag, words, takes) in [
         ("v2.4.0", &kit[..], true),
-        ("v2.4.0-alpha.1", &kit, true),
+        ("v2.4.0-alpha.5", &kit, true),
+        // These have the unit, and refuse the setting with every command.
+        ("v2.4.0-alpha.1", &kit, false),
+        ("v2.4.0-alpha.3", &kit, false),
+        ("v2.4.0-alpha.4", &kit, false),
         ("v2.5.1", &kit, true),
         ("v2.4.0", &[], false),
         ("v2.3.1", &kit, false),
@@ -12432,7 +12436,7 @@ const BOOTSTRAP_PINS: &[(&str, &str)] = &[
     ),
     (
         "host/versions.env",
-        "54ea4c9c269bbe77964500aa806edc3ce3291c3c97940f23c0bac63741088f8d",
+        "6705cbdf864a7e66ea77bfbabde4f1a61db8412b0cc493c6d4797ae52956e8f6",
     ),
 ];
 

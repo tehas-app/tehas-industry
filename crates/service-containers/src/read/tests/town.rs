@@ -97,6 +97,8 @@ pub(super) struct Factory {
     pub(super) hides_settings: bool,
     /// Its read server ends with this status when it is started.
     pub(super) ends_with: Option<i32>,
+    /// So many of its next starts end with 1, and then no more.
+    pub(super) fails: u32,
     pub(super) reasons: Vec<String>,
     /// Its unit is active, whatever its port does.
     pub(super) runs: Option<tokio::task::JoinHandle<()>>,
@@ -105,6 +107,8 @@ pub(super) struct Factory {
     /// Its read server runs and waits for the clock.
     is_waiting: bool,
     status: i32,
+    /// How often systemd has started it again, as it does after each end but 0 and 78.
+    restarts: u32,
     pub(super) ran: Vec<String>,
 }
 
@@ -219,7 +223,10 @@ impl Factory {
     /// Its unit is started, and does what its files make of that. `all` are the factories
     /// that its port asks, itself among them by `name`.
     fn begins(&mut self, name: &str, all: &Factories) {
+        let falls = self.fails > 0;
+        self.fails = self.fails.saturating_sub(1);
         let starts = match self.ends_with {
+            _ if falls => ReadStart::Ends(1),
             Some(status) => ReadStart::Ends(status),
             // By the factory's unit it is off then, and well.
             None if !self.is_set => ReadStart::Ends(0),
@@ -391,11 +398,11 @@ fn status_of(name: &str) -> String {
 
 /// The refusal of a factory whose store of keys cannot be used.
 fn no_keys() -> String {
-    let file = "../testing/fixtures/read/refusal.no-source.json";
+    let file = "../../vendor/tehas/api/read-problem.no-source.json";
     let text = fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join(file)).unwrap();
-    let mut sample: serde_json::Value = serde_json::from_slice(&text).unwrap();
-    sample["answer"]["source"] = json!("keys");
-    sample["answer"].to_string()
+    let mut refusal: serde_json::Value = serde_json::from_slice(&text).unwrap();
+    refusal["source"] = json!("keys");
+    refusal.to_string()
 }
 
 /// What the factory's own command prints, and its exit status.
@@ -573,11 +580,13 @@ impl Town {
                 is_set: true,
                 hides_settings: false,
                 ends_with: None,
+                fails: 0,
                 reasons: Vec::new(),
                 runs: None,
                 door,
                 is_waiting: false,
                 status: 0,
+                restarts: 0,
                 ran: Vec::new(),
             };
             factories.insert(name.to_owned(), f);
@@ -656,15 +665,27 @@ impl Town {
                     Some(ended(status, String::new()))
                 }
                 (_, ["--user", "show", ..]) if program == systemctl => {
-                    let all = open(&factories);
-                    let f = &all[on.name()];
-                    let state = match (&f.runs, f.status) {
-                        _ if f.is_waiting => "active",
-                        (Some(_), _) => "active",
-                        (None, 0) => "inactive",
-                        (None, _) => "failed",
+                    let _on = runtime.enter();
+                    let mut all = open(&factories);
+                    let f = all.get_mut(on.name()).unwrap();
+                    // As systemd 259 shows a unit with the factory's Restart=on-failure and
+                    // RestartPreventExitStatus=78: after a 1 it is never failed.
+                    let (state, sub) = match (&f.runs, f.status) {
+                        _ if f.is_waiting => ("active", "running"),
+                        (Some(_), _) => ("active", "running"),
+                        (None, 0) => ("inactive", "dead"),
+                        (None, 78) => ("failed", "failed"),
+                        (None, _) => ("activating", "auto-restart"),
                     };
-                    let shown = format!("ActiveState={state}\nExecMainStatus={}\n", f.status);
+                    let shown = format!(
+                        "ActiveState={state}\nSubState={sub}\nNRestarts={}\nExecMainStatus={}\n",
+                        f.restarts, f.status
+                    );
+                    // The next look finds what came of the next start.
+                    if sub == "auto-restart" {
+                        f.restarts += 1;
+                        f.begins(on.name(), &factories);
+                    }
                     Some(ended(0, shown))
                 }
                 (_, ["--user", "enable", ..]) if program == systemctl => {

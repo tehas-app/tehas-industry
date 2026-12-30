@@ -3639,11 +3639,7 @@ mod tests {
 
     /// Every method word this file answers, on any port, read from its own
     /// match arms, so a method added later is in the law below unasked.
-    fn world_words() -> BTreeSet<&'static str> {
-        let source = include_str!("serve.rs");
-        let (host, _) = source
-            .split_once("\n#[cfg(test)]\nmod tests {")
-            .expect("the tests stand last");
+    fn world_words(host: &str) -> BTreeSet<&str> {
         let mut words: BTreeSet<&str> = host
             .lines()
             .filter_map(|l| l.trim_start().strip_prefix('"')?.split_once("\" =>"))
@@ -3666,7 +3662,8 @@ mod tests {
         let world = person_world();
         let site = FakeSite::new(&world);
         let desk = Desk::new(RENEW);
-        let words = world_words();
+        let host = tehas_core::testing::product_code(include_str!("serve.rs"));
+        let words = world_words(&host);
         let mut served = 0;
         for port in [
             Port::Site,

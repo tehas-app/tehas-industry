@@ -52,7 +52,6 @@ fn every_sample_passes_its_schema_and_every_schema_has_one() {
     let all = schemas();
     for (name, sample) in candidates() {
         let schema = match name.split_once('.').unwrap().0 {
-            "refusal" => "read-problem".to_owned(),
             command if command.starts_with("read-") => command.to_owned(),
             route => format!("read-{route}"),
         };

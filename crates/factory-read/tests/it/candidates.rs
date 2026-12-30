@@ -1,6 +1,5 @@
-//! Our own samples of the interface stand beside the factory's only while it
-//! is being built there. The factory's own, and its schemas, are the vendored
-//! ones, and no copy of them is kept.
+//! The factory's own samples of the interface, and its schemas, are the vendored ones,
+//! and no copy of them is kept. Ours hold what those do not.
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -15,23 +14,17 @@ fn names(folder: &Path) -> BTreeSet<String> {
     names.collect()
 }
 
-/// Whether the list of feature words `features` offers the interface.
-fn is_offered(features: &str) -> bool {
-    features
-        .split_whitespace()
-        .any(|word| word == factory_read::FEATURE)
-}
+/// A sample of ours with no answer of the MCP server beside it, for the tool gives none:
+/// the factory has no sample of its own for a status whose cycles it could not read.
+const ALONE: [&str; 1] = ["status.unknown.json"];
 
-/// Ours hold what the factory's do not: the answer of its MCP server to the same
-/// question, and answers that our tests change. Once a release offers the
-/// interface the factory's own are enough, and ours go.
+/// Ours hold the answer of the factory's MCP server to the same question, which the
+/// factory's samples do not. They stay as long as industry reads by that server too.
 #[test]
-fn no_sample_of_ours_outlives_the_building() {
+fn each_sample_of_ours_holds_what_the_factorys_do_not() {
     let api = root().join("vendor/tehas/api");
-    let (own, ours) = (
-        names(&api),
-        names(&root().join("crates/testing/fixtures/read")),
-    );
+    let folder = root().join("crates/testing/fixtures/read");
+    let (own, ours) = (names(&api), names(&folder));
     for begin in ["read-status.", "read-problem.", "read-cert-show."] {
         assert!(
             own.iter().any(|n| n.starts_with(begin)),
@@ -46,14 +39,16 @@ fn no_sample_of_ours_outlives_the_building() {
     );
     let features = std::fs::read_to_string(api.join("features.txt")).unwrap();
     assert!(
-        !is_offered(&features) || ours.is_empty(),
-        "the vendored tehas offers the interface: read its own samples and delete ours in \
-         crates/testing/fixtures/read: {ours:?}"
+        features.lines().any(|l| l == factory_read::FEATURE),
+        "the vendored tehas does not offer the interface"
     );
-}
-
-#[test]
-fn the_interfaces_whole_word_alone_offers_it() {
-    assert!(is_offered("limit\nread-interface\n"));
-    assert!(!is_offered("limit\nread-interfaces\nread\n"));
+    let alone: Vec<&String> = ours
+        .iter()
+        .filter(|name| {
+            let sample = std::fs::read(folder.join(name)).unwrap();
+            let sample: serde_json::Value = serde_json::from_slice(&sample).unwrap();
+            sample["mcp"].is_null()
+        })
+        .collect();
+    assert_eq!(alone, ALONE, "read the factory's own sample in its place");
 }

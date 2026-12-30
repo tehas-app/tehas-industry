@@ -139,6 +139,12 @@ fn sampled<T: DeserializeOwned>(name: &str, door: &str) -> T {
     serde_json::from_value(sample[door].clone()).unwrap()
 }
 
+/// The factory's own sample of the refusal `kind`.
+fn refusal(kind: &str) -> String {
+    let api = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vendor/tehas/api");
+    std::fs::read_to_string(api.join(format!("read-problem.{kind}.json"))).unwrap()
+}
+
 /// The body of the interface's own answer in the sample `name`.
 fn body(name: &str) -> String {
     sampled::<Value>(name, "answer").to_string()
@@ -228,9 +234,7 @@ async fn a_refusal_or_a_broken_factory_leads_to_no_other_door() {
         ("200 OK", None),
     ] {
         let bench = Bench::new();
-        let body = kind.map_or("\u{1b}[2J\u{202e}nothing".to_owned(), |kind| {
-            body(&format!("refusal.{kind}"))
-        });
+        let body = kind.map_or("\u{1b}[2J\u{202e}nothing".to_owned(), refusal);
         let (reads, server) = over_https(&bench, status, &body).await;
         let errors = all_fail(&bench, &reads, status).await;
         assert_eq!(server.seen.connections(), 10, "{status}: one for each read");
@@ -546,7 +550,13 @@ async fn both_roads_give_equal_values() {
         let (https, mcp, _bench, _server) =
             both(&format!("stop.{form}"), FactoryTool::Park.name()).await;
         let stop = https.stop_line(7).await.unwrap();
-        assert_eq!(stop, mcp.stop_line(7).await.unwrap(), "{form}");
+        // Over HTTPS the outage has a second name, with the same value.
+        let mut stop: serde_json::Value = serde_json::from_str(&stop).unwrap();
+        let outage = stop.as_object_mut().unwrap().remove("providerOutage");
+        assert_eq!(outage.as_ref(), stop.get("provider"), "{form}");
+        let by_mcp: serde_json::Value =
+            serde_json::from_str(&mcp.stop_line(7).await.unwrap()).unwrap();
+        assert_eq!(stop, by_mcp, "{form}");
 
         let (https, mcp, _bench, _server) =
             both(&format!("log.{form}"), FactoryTool::Log.name()).await;
