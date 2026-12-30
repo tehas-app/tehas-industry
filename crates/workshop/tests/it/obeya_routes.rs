@@ -7654,9 +7654,10 @@ async fn the_rest_of_an_ended_console_is_parted_between_lines() {
     r.runs.sessions.lock().unwrap().get_mut(&406).unwrap()[0]["ended"] =
         json!("2026-11-21T10:00:00Z");
     let before = lines(0, workshop::CHUNK / lines(0, 1).len());
-    let secret = "GITHUB_TOKEN=ghp_abcdefghijklmnopqrstuvwxyz0123456789\n";
-    let cut = before.len()..before.len() + secret.len();
-    assert!(cut.contains(&workshop::CHUNK), "the bound falls inside it");
+    // The bound falls behind `ghp_a`, and neither half of that key is known as one.
+    let secret = "the key is ghp_abcdefghijklmnopqrstuvwxyz0123456789\n";
+    let half = &secret[..workshop::CHUNK - before.len()];
+    assert_eq!(half, "the key is ghp_a");
     r.runs.console(&format!("{before}{secret}the last line"));
     let look = async |offset: usize| {
         let path = format!("ticket/406/session?offset={offset}");
@@ -7668,8 +7669,8 @@ async fn the_rest_of_an_ended_console_is_parted_between_lines() {
     assert_eq!(first["text"], before);
     let rest = look(before.len()).await;
     let text = rest["text"].as_str().unwrap();
-    assert!(!text.contains("abcdefghij"), "{text}");
-    assert!(text.starts_with("GITHUB_TOKEN=") && text.ends_with("\nthe last line"));
+    assert!(!text.contains("bcdefghij"), "{text}");
+    assert!(text.starts_with("the key is ") && text.ends_with("\nthe last line"));
     assert_eq!(rest["next"], rest["size"]);
 }
 
