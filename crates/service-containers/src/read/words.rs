@@ -314,7 +314,7 @@ pub(super) fn of_record(records: &Path, factory: &str, fault: &RecordError) -> S
 }
 
 /// Where the factory's own commands are typed.
-const THERE: &str = "as the factory's user in its machine";
+pub(super) const THERE: &str = "as the factory's user in its machine";
 
 /// What a person does where the certificate is not what is wrong.
 const OF_MAKE: &str = "Where read-cert make ends with 1, put only that right: its disk is full, or \

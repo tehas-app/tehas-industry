@@ -9,7 +9,7 @@ use crate::samples::{MOST, answer};
 
 #[test]
 fn the_certificates_are_read_with_the_factorys_time() {
-    let bytes = answer("read-cert-show.full");
+    let bytes = answer("read-cert-show.sample");
     let show = Body::new(&bytes, MOST).unwrap().cert_show().unwrap();
     assert_eq!(show.state.word, PortWord::Good);
     assert!(show.state.written.unwrap() <= show.now);
@@ -19,7 +19,7 @@ fn the_certificates_are_read_with_the_factorys_time() {
     let own = "3b7edf8e096ccdc1250774bdc9aba87581ee2d7578be55c9e46350e5771898cb";
     assert_eq!(current.pin.as_str(), own);
 
-    let bytes = answer("read-cert-show.empty");
+    let bytes = answer("read-cert-show.none");
     let show = Body::new(&bytes, MOST).unwrap().cert_show().unwrap();
     assert_eq!((show.current, show.next), (None, None));
     assert_eq!((show.state.word, show.state.written), (PortWord::New, None));
@@ -29,12 +29,12 @@ fn the_certificates_are_read_with_the_factorys_time() {
     assert_eq!(show.state.word, PortWord::Old);
     assert_eq!((show.now - show.state.written.unwrap()).num_minutes(), 120);
 
-    let bytes = answer("read-cert-make.full");
+    let bytes = answer("read-cert-make.sample");
     let made = Body::new(&bytes, MOST).unwrap().cert_made().unwrap();
     assert!(made.new);
     assert_eq!((made.place, &made.cert), (Place::Next, &next));
 
-    let bytes = answer("read-cert-switch.full");
+    let bytes = answer("read-cert-switch.sample");
     let to = Body::new(&bytes, MOST).unwrap().cert_switched().unwrap();
     assert!(to.switched && to.pin == next.pin);
 }
@@ -91,7 +91,7 @@ fn the_keys_are_listed_and_removed_by_their_ids() {
 /// word of a later release keeps it shut.
 #[test]
 fn a_word_of_the_ports_state_that_is_not_known_is_shut() {
-    let mut show: Value = serde_json::from_slice(&answer("read-cert-show.full")).unwrap();
+    let mut show: Value = serde_json::from_slice(&answer("read-cert-show.sample")).unwrap();
     for (word, is, shut) in [
         ("good", PortWord::Good, false),
         ("new", PortWord::New, false),
@@ -153,7 +153,7 @@ fn a_made_key_has_the_id_it_is_removed_by() {
 
 #[test]
 fn a_damaged_pin_or_time_fails_the_answer() {
-    let good: Value = serde_json::from_slice(&answer("read-cert-show.full")).unwrap();
+    let good: Value = serde_json::from_slice(&answer("read-cert-show.sample")).unwrap();
     for (at, bad) in [
         ("/current/pin", json!("A".repeat(64))),
         ("/current/pin", json!("a".repeat(63))),
@@ -197,7 +197,7 @@ fn a_key_is_in_no_text_but_its_own() {
         let error = Body::new(&bytes, MOST).unwrap().key_made().unwrap_err();
         assert!(!format!("{error} {error:?}").contains(secret), "{error:?}");
     }
-    let mut other: Value = serde_json::from_slice(&answer("read-cert-switch.full")).unwrap();
+    let mut other: Value = serde_json::from_slice(&answer("read-cert-switch.sample")).unwrap();
     other["switched"] = json!(key);
     let bytes = other.to_string().into_bytes();
     let error = Body::new(&bytes, MOST)

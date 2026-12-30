@@ -19,6 +19,7 @@
   "message": "the verify command failed in /home/x/work/widget, token GITHUB_TOKEN=***",
   "outcome": "handoff",
   "provider": false,
+  "providerOutage": false,
   "result": "read",
   "sig": "a3e22363362fd7e9eaeee67a44164f72acc1065fd338f9ba93ed49e21dab554b",
   "stale": true,

@@ -466,7 +466,7 @@ async fn after_a_refused_marker(https: bool) {
     let w = Workshop::new(&[FACTORY]);
     let host = Host::over_mcp(FACTORY);
     let read = FakeRead::start(interface());
-    let mut refusal = sampled("refusal.bad-parameter").0;
+    let mut refusal = refusal("bad-parameter");
     refusal["parameter"] = json!("after");
     read.set(interface().refuse_with(EVENTS, "after=", 400, refusal));
     let mut tools = server();
@@ -591,7 +591,7 @@ async fn a_new_factory_is_waited_for_and_goes_on_by_itself() {
     let mut early = status().0;
     early["status"] = json!("fail");
     early.as_object_mut().unwrap().remove("queue").unwrap();
-    let none = sampled("refusal.no-source").0;
+    let none = refusal("no-source");
     for (code, body, why) in [
         (200, early, "leaves out a fact"),
         (503, none, "503 no-source"),

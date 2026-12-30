@@ -125,6 +125,7 @@ use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
+use tehas_core::call;
 use tehas_core::home::{Home, State};
 
 /// What `console update api` answers. `run` passes this plan and these
@@ -292,16 +293,13 @@ pub(crate) fn timed(seconds: u32, program: impl AsRef<std::ffi::OsStr>) -> Comma
 }
 
 /// What a command printed on standard output, as a `$(...)` of the shell gives
-/// it, with its exit status: 127 for one that could not be started.
+/// it, with its exit status: 127 for one that could not be started. Its own end
+/// ends the wait, whatever it left running.
 pub(crate) fn output(cmd: &mut Command) -> (i32, String) {
-    match cmd
-        .stdout(Stdio::piped())
-        .spawn()
-        .and_then(|child| child.wait_with_output())
-    {
-        Ok(ran) => (
-            code(ran.status),
-            String::from_utf8_lossy(&ran.stdout)
+    match call::out_until_its_end(cmd) {
+        Ok((rc, said)) => (
+            rc,
+            String::from_utf8_lossy(&said)
                 .trim_end_matches('\n')
                 .to_string(),
         ),

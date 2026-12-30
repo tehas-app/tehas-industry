@@ -738,18 +738,17 @@ mod tests {
     #[test]
     fn a_program_asks_its_machine_and_the_answer_of_the_tests_is_in_none() {
         let source = include_str!("root.rs");
-        let (shipped, _) = source
-            .split_once("\n#[cfg(test)]\nmod tests {\n")
-            .expect("the tests are a module at the end");
+        let shipped = tehas_core::testing::product_code(source);
         let asks = "#[cfg(not(test))]\nfn on_this_machine(project: &str) -> Stands {\n    copy_of(Path::new(\"/\"), Path::new(PLACE), 0, project)\n}\n";
         let answers =
             "#[cfg(test)]\nfn on_this_machine(_: &str) -> Stands {\n    Stands::Nothing\n}\n";
+        // For tests alone: it is in the file, and not in what ships.
+        assert_eq!(source.matches(answers).count(), 1);
         for (text, times) in [
             (asks, 1),
-            (answers, 1),
-            ("fn on_this_machine(", 2),
+            ("fn on_this_machine(", 1),
             ("= on_this_machine(project);", 2),
-            ("cfg(", 2),
+            ("cfg(", 1),
             ("cfg!(", 0),
             ("cfg_attr(", 0),
             // No other way to the folder than `asks`.

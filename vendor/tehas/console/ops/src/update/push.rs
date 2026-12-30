@@ -378,7 +378,7 @@ mod tests {
         let d = tehas_core::testdir::TestDir::new("push-hook");
         let (home, tree, ran) = (d.join("home"), d.join("tree"), d.join("ran"));
         let git = |args: &[&str]| {
-            Command::new(tehas_core::testing::GIT_BIN)
+            tehas_core::testing::git()
                 .arg("-C")
                 .arg(d.path())
                 .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])

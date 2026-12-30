@@ -145,7 +145,8 @@ impl<C: ReadCert> ReadCommands<C> {
         if self.is_broken || is_alone && (self.is_next_broken || self.next.is_some()) {
             return ReadStart::Ends(SETTINGS);
         }
-        if is_alone && self.is_full {
+        // A start writes down what its mask is made from, and a first certificate too.
+        if self.is_full {
             return ReadStart::Ends(FAILED);
         }
         if is_alone {

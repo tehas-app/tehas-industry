@@ -10,6 +10,7 @@ mod known;
 mod machine_asked;
 mod machine_words;
 mod put_back;
+mod reads;
 mod ways;
 mod words;
 
@@ -223,7 +224,9 @@ impl Fake {
             return out(78, "", &format!("tehas: {refused} is refused"));
         }
         let state = self.state.lock().unwrap().clone();
-        if let Some(answer) = state.and_then(|s| s.answers(&line, &machine_env(self))) {
+        if let Some(answer) =
+            state.and_then(|s| s.answers(&line, &all_settings(&self.port().files(&a()))))
+        {
             return answer;
         }
         let mut answers = self.answers.lock().unwrap();
@@ -10925,6 +10928,20 @@ async fn a_check_that_did_not_fail_to_read_the_releases_lets_the_way_back_go_on(
     }
 }
 
+/// Both files that a factory's tehas reads its settings from, `~/.config/tehas/env`
+/// first.
+fn all_settings(files: &BTreeMap<GuestPath, Vec<u8>>) -> String {
+    let text = |path: &str| {
+        let text = files.get(&GuestPath::new(path).unwrap());
+        String::from_utf8_lossy(text.map_or(&[], Vec::as_slice)).into_owned()
+    };
+    format!(
+        "{}\n{}",
+        text("/home/tehas/.config/tehas/env"),
+        text(INSTANCE_ENV)
+    )
+}
+
 /// The `instance.env` on the machine of factory `a` now.
 fn machine_env(f: &Fake) -> String {
     let files = f.port().files(&a());
@@ -12223,7 +12240,7 @@ const UPDATE_PINS: &[(&str, &str)] = &[
     ),
     (
         "checkout.rs",
-        "2746a129b8248ebba3b4e84cb315320d13a4351a0ddf9748ee46e616bf51d237",
+        "c98fb898a294cc500b068e05f36f35e63256d3585d52c11bc9ed7c0cf712445f",
     ),
     (
         "entry.rs",
@@ -12235,11 +12252,11 @@ const UPDATE_PINS: &[(&str, &str)] = &[
     ),
     (
         "findings.rs",
-        "36583305ffae1077eb7637bc232e9babf1f7961f9450d13c35a7fca74b8efbe3",
+        "7b12a1377c5a39dc77f4ee91ec97244462ca5be655d3f152c89b72a7e67c63d5",
     ),
     (
         "finish.rs",
-        "1f41d2fa73e4a3f92d7f35bbb7830e15faa5c947f1a1e7362be42af673e41f46",
+        "aba0593c7e7130089373413307d2f440d386c581cb52d0e4a55185d4b74fd142",
     ),
     (
         "host.rs",
@@ -12259,11 +12276,11 @@ const UPDATE_PINS: &[(&str, &str)] = &[
     ),
     (
         "lock.rs",
-        "91cecd7108f12069ad15d45f86f201c44fce7e0be584f1c083a638c05e4b6515",
+        "ef4ab31e5de7d54fcb91e4d05fd9072d4f822b589fd8f169697052010e8fe6a7",
     ),
     (
         "mod.rs",
-        "e6eda8afbdecfbd530f89e1e8c1f7275763db2c6138c74cc76ce848afb9ac303",
+        "13256b9f15ac488a8e36cd01a4910f43c35ea6f91249b9af6b52b849641c0ae8",
     ),
     (
         "pages.rs",
@@ -12279,7 +12296,7 @@ const UPDATE_PINS: &[(&str, &str)] = &[
     ),
     (
         "push.rs",
-        "5efbfe94ae61516ac99bac126756fb3c85475f330ff757a553d9058739df36fb",
+        "234d1b8b801ffd404b6611d39389fffa2be157e6ecb987c640fedbdf8ef9ba0a",
     ),
     (
         "rehearsal.rs",
@@ -12287,11 +12304,11 @@ const UPDATE_PINS: &[(&str, &str)] = &[
     ),
     (
         "release.rs",
-        "473d48a4f946c04205a99be6ea72cdf440bb085eee16b3773eaa285a5e97ed05",
+        "448830c8999828f8dc4d6cc31a65c9c313f527268e1721628367004f0b4e729a",
     ),
     (
         "report.rs",
-        "4b076d1b08e5c266706cadb4a2889ed923f6ba11c71ca33d06b242126ce7ac19",
+        "2de36cef7ddcfde1992fefa0d14982a35fc5fe2a43a7e71c2509eb0c19f7af7f",
     ),
     (
         "retired.list",
@@ -12299,7 +12316,7 @@ const UPDATE_PINS: &[(&str, &str)] = &[
     ),
     (
         "root.rs",
-        "5e71f41a5f00c5f1d15df689f34e59a151bd68d9b5e6fae93bf11efd4b1a5a8c",
+        "9598e9fde7b99ff5b187c369ff333ef0f207c88cf12362b154dfafad70ebc443",
     ),
     (
         "run.rs",
@@ -12319,7 +12336,7 @@ const UPDATE_PINS: &[(&str, &str)] = &[
     ),
     (
         "tree.rs",
-        "a0e11f4fc0e5412ffb171b3221b5e43701dde0741410f8ef17bb7351056866ed",
+        "bf19617047bd67ab5c6656ec3249a46179d503ccfe787b591ba8e705d6f8ae31",
     ),
     (
         "types.rs",

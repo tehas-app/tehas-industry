@@ -401,7 +401,7 @@ async fn a_refused_plain_upgrade_names_what_finishes_the_install_of_the_carried_
 }
 
 /// The install of `tag` is on record as done, and no drain stands.
-fn finished(f: &Fake, state: &State, tag: &str) {
+pub(super) fn finished(f: &Fake, state: &State, tag: &str) {
     let done = provision::Install::Done(tag.to_owned());
     assert_eq!(provision::install_read(f, "a"), Ok(Some(done)));
     let now = state.0.lock().unwrap();
@@ -583,7 +583,7 @@ async fn a_new_factory_at_an_older_release_with_a_question_of_its_own_is_refused
 #[tokio::test(start_paused = true)]
 async fn a_way_back_is_not_cut_off() {
     let more = one_more_question();
-    let kit = "v2.4.0-alpha.3";
+    let kit = "v2.4.0-alpha.5";
     for (to, lists, says) in [
         ("v2.3.2", LISTS, None),
         ("v2.3.9", more.as_str(), Some("NewQuestion among them")),

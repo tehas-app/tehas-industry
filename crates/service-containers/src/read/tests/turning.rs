@@ -538,6 +538,26 @@ async fn a_failed_first_step_names_no_command_that_is_for_https() {
     }
 }
 
+/// systemd starts a server that ends with 1 again and again and never calls it failed.
+/// The second end is told, with the disk that may be full. One end alone may pass.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_that_ends_with_1_is_told_and_one_that_comes_up_after_it_is_not() {
+    let town = Town::new();
+    town.of(ACME, |f| f.ends_with = Some(1));
+    let why = town.turned_on(ACME).0.unwrap_err();
+    assert!(why.contains("its read server ended with 1. "), "{why}");
+    let next = "Next: as the factory's user in its machine: df -h, as its disk may be full; put \
+                that right, then sudo industry read on acme-web";
+    assert!(why.ends_with(next), "{why}");
+    assert_eq!(road(&town.l, ACME), Ok(Road::Mcp));
+
+    let town = Town::new();
+    town.of(ACME, |f| f.fails = 1);
+    town.turned_on(ACME).0.unwrap();
+    assert_eq!(town.of(ACME, |f| f.fails), 0);
+    town.is_settled(ACME, "one end");
+}
+
 /// A factory that writes a whole read key into its own words has it shown nowhere.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_key_in_a_factorys_own_words_is_not_shown() {

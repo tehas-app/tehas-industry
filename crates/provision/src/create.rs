@@ -5018,8 +5018,11 @@ pub fn with_mcp(tokens: &str, all: &str, name: &str) -> Result<String, String> {
     Ok(out)
 }
 
-/// The first tehas release whose factory can be read over HTTPS.
-const READS_SINCE: &str = "v2.4.0-alpha.1";
+/// The first tehas release whose factory can be read over HTTPS. The alphas before
+/// it have the unit and the commands, and refuse the setting with every command.
+const READS_SINCE: &str = "v2.4.0-alpha.5";
+/// The first tehas release with the unit of the read interface.
+const READ_UNIT_SINCE: &str = "v2.4.0-alpha.1";
 
 /// Whether industry switches the read server of a factory at `release` on. While
 /// the interface is being built a release refuses the setting with every
@@ -5030,10 +5033,10 @@ pub fn takes_reads(release: &str, words: &[&str]) -> bool {
 
 /// Whether a factory at `release` has the unit of the read interface.
 pub(crate) fn has_reads(release: &str) -> bool {
-    at_or_past(release, READS_SINCE)
+    at_or_past(release, READ_UNIT_SINCE)
 }
 
-/// Whether `release` is a release without the read interface. A tag that is no
+/// Whether `release` is a release that offers no read interface. A tag that is no
 /// release is not known to be one.
 pub fn before_the_reads(release: &str) -> bool {
     before(release, READS_SINCE)
@@ -5187,20 +5190,20 @@ pub fn pool_has_servers(
 /// The factory's `~/.config/tehas/env` from industry's tokens (`all`), as
 /// `create` pushes it: [`factory_tokens`], the MCP switch and keys when
 /// `[workshop]` reads the factory, and `industry_version`,
-/// the release industry runs.
+/// the release industry runs. `reads` is whether the tehas that reads the
+/// file takes the read server's setting.
 fn env_tokens(
     settings: &settings::Settings,
     name: &str,
     all: &str,
     gateway: Option<&[String]>,
     industry_version: &str,
-    words: &[&str],
+    reads: bool,
 ) -> Result<String, String> {
     let mut tokens = factory_tokens(all, name, gateway)?;
     if mcp_readers(settings, name) {
         tokens = with_mcp(&tokens, all, name)?;
-        let tag = settings.factories.get(name).map(|f| f.tag.as_str());
-        tokens = with_read_server(&tokens, tag.is_some_and(|tag| takes_reads(tag, words)));
+        tokens = with_read_server(&tokens, reads);
     }
     Ok(with_industry_version(&tokens, industry_version))
 }
@@ -5211,11 +5214,15 @@ fn env_tokens(
 /// and `tehas update` reads it. `all` is industry's tokens for the factory
 /// ([`tokens`]); a name the settings refuse stops here, as it stops `create`.
 /// `industry_version` is the release industry runs, as for `create`.
+/// `running` is the release that the machine runs: its `tehas update` reads this
+/// file, so the read server is switched on here only where that one takes the
+/// setting too. The install after the update switches it on by the new tag.
 pub fn upgrade_tokens(
     settings: &settings::Settings,
     f: &settings::Factory,
     all: &str,
     industry_version: &str,
+    running: Option<&str>,
     words: &[&str],
 ) -> Result<String, String> {
     let refused = settings::refused_secrets(all);
@@ -5226,13 +5233,14 @@ pub fn upgrade_tokens(
         Some(text) => Some(providers(&text)?),
         None => None,
     };
+    let reads = running.is_some_and(|now| takes_reads(now, words)) && takes_reads(&f.tag, words);
     env_tokens(
         settings,
         &f.name,
         all,
         gateway.as_deref(),
         industry_version,
-        words,
+        reads,
     )
 }
 
@@ -6915,7 +6923,7 @@ pub fn install<R: Runner>(
         &all_tokens,
         gateway_providers.as_deref(),
         industry_version,
-        &words,
+        takes_reads(&f.tag, &words),
     )?;
     let mcp = mcp_readers(settings, name);
     let instance_files = settings::view::files(f, true);

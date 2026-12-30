@@ -117,10 +117,9 @@ pub(super) fn git(root: &Path, words: &[&str]) -> Option<String> {
 mod tests {
     use super::super::testing::dir;
     use super::*;
-    use std::process::Command;
 
     fn run(root: &Path, words: &[&str]) -> String {
-        let out = Command::new("git")
+        let out = tehas_core::testing::git()
             .arg("-C")
             .arg(root)
             .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])

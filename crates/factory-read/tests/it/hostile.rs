@@ -222,7 +222,7 @@ fn reads(route: &str, answer: &Value) -> bool {
 /// The sample of `route` that has the most fields.
 fn full(route: &str) -> String {
     match route {
-        "read-key-list" => "read-key-list.sample".to_owned(),
+        "read-cert-show" | "read-key-list" => format!("{route}.sample"),
         "read-key-remove" => "read-key-remove.unreadable".to_owned(),
         _ => format!("{route}.full"),
     }
@@ -357,7 +357,7 @@ fn a_field_that_may_be_left_out_reads_when_it_is_there() {
 /// other kind as an item with nothing in it.
 #[test]
 fn an_item_or_an_object_given_as_a_list_does_not_read() {
-    let good: Value = serde_json::from_slice(&answer("read-cert-show.full")).unwrap();
+    let good: Value = serde_json::from_slice(&answer("read-cert-show.sample")).unwrap();
     let cert = &good["current"];
     let by_place = json!([cert["pin"], cert["made"], cert["ends"], cert["certificate"]]);
     for (route, place, list) in [

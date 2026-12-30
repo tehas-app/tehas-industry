@@ -6,7 +6,7 @@ use serde_json::json;
 use crate::samples::{MOST, answer};
 
 fn read(status: u16, name: &str) -> Refusal {
-    Refusal::read(status, &answer(&format!("refusal.{name}")), MOST)
+    Refusal::read(status, &answer(&format!("read-problem.{name}")), MOST)
 }
 
 #[test]
@@ -66,7 +66,7 @@ fn what_is_not_known_reads_as_unknown() {
         assert_eq!(refusal.kind, Kind::Unknown, "{why}");
         assert_eq!(refusal.status, status, "{why}");
     }
-    let busy = answer("refusal.busy");
+    let busy = answer("read-problem.busy");
     assert_eq!(Refusal::read(503, &busy, busy.len()).kind, Kind::Busy);
     assert_eq!(
         Refusal::read(503, &busy, busy.len() - 1).kind,

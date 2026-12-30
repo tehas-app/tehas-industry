@@ -105,20 +105,13 @@ fn each_candidate_names_what_it_stands_on() {
 fn every_sample_reads_into_our_type() {
     for (name, sample) in candidates() {
         let bytes = sample["answer"].to_string().into_bytes();
-        let (route, form) = name.split_once('.').unwrap();
-        if matches!(route, "refusal" | "read-problem") {
+        let (route, _) = name.split_once('.').unwrap();
+        if route == "read-problem" {
             let status = u16::try_from(sample["answer"]["status"].as_u64().unwrap()).unwrap();
             let refusal = Refusal::read(status, &bytes, MOST);
-            // The factory's sample may be named for a case of its kind.
-            let word = match route {
-                "read-problem" => sample["answer"]["type"]
-                    .as_str()
-                    .unwrap()
-                    .rsplit(':')
-                    .next(),
-                _ => Some(form),
-            };
-            assert_eq!(Some(refusal.kind.word()), word, "{name}");
+            // The sample may be named for a case of its kind.
+            let kind = sample["answer"]["type"].as_str().unwrap();
+            assert_eq!(kind.rsplit(':').next(), Some(refusal.kind.word()), "{name}");
             assert!(Kind::KNOWN.contains(&refusal.kind), "{name}");
             continue;
         }
@@ -165,7 +158,7 @@ fn each_route_and_each_refusal_has_its_samples() {
         }
     }
     for kind in Kind::KNOWN {
-        let name = format!("refusal.{}", kind.word());
+        let name = format!("read-problem.{}", kind.word());
         assert!(all.contains_key(&name), "no sample {name}");
     }
 }
@@ -214,7 +207,11 @@ fn both_doors_give_equal_values() {
 
         let (name, bytes) = read("stop");
         let ours = Body::new(&bytes, MOST).unwrap().line().unwrap();
-        assert_eq!(ours, over_mcp::<Value>(&name).to_string(), "{name}");
+        // The outage of a model's provider has a second name over HTTPS alone.
+        let mut ours: Value = serde_json::from_str(&ours).unwrap();
+        let outage = ours.as_object_mut().unwrap().remove("providerOutage");
+        assert_eq!(outage.as_ref(), ours.get("provider"), "{name}");
+        assert_eq!(ours, over_mcp::<Value>(&name), "{name}");
 
         let (name, bytes) = read("log");
         let ours = Body::new(&bytes, MOST).unwrap().log().unwrap();
@@ -303,8 +300,8 @@ fn cycles_or_a_queue_left_out_are_not_known() {
 #[test]
 fn the_factorys_own_samples_without_cycles_or_queue_free_no_start() {
     for (name, lacks, word) in [
-        ("status.no-cycles", "cycles", "warn"),
-        ("status.no-queue", "queue", "pass"),
+        ("read-status.no-cycles", "cycles", "warn"),
+        ("read-status.no-queue", "queue", "pass"),
     ] {
         let mut answer: Value = serde_json::from_slice(&answer(name)).unwrap();
         assert!(answer.get(lacks).is_none(), "{name}");

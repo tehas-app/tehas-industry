@@ -21,7 +21,9 @@ use std::fs;
 use std::io::{self, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
-use std::process::Stdio;
+use std::process::{Command, Stdio};
+use std::time::Duration;
+use tehas_core::call;
 use tehas_core::exit;
 use tehas_core::git_call::{self, At};
 use tehas_core::kept;
@@ -505,18 +507,13 @@ impl Run<'_> {
     /// the network. Nothing is decided on a missing answer: no image, no label,
     /// no clone is no evidence the clone is behind.
     fn rukas_later(&self, tree: &str) {
-        let (rc, image) = output(
-            timed(COMPOSE_LIMIT, "docker")
-                .args([
-                    "image",
-                    "inspect",
-                    "--format",
-                    "{{index .Config.Labels \"tehas.rukas\"}}",
-                    &self.host.image,
-                ])
-                .stderr(Stdio::null()),
-        );
-        if rc != 0 || image.is_empty() || image.contains("No such image") {
+        let mut cmd = Command::new("docker");
+        cmd.args(["image", "inspect", "--format"])
+            .arg("{{index .Config.Labels \"tehas.rukas\"}}")
+            .arg(&self.host.image);
+        let image = call::read(cmd, Duration::from_secs(COMPOSE_LIMIT.into())).printed();
+        let image = image.unwrap_or_default();
+        if image.is_empty() || image.contains("No such image") {
             return;
         }
         let (rc, clone) = output(
@@ -942,13 +939,7 @@ mod tests {
         // The file without its test module: what stands there is law
         // text, not the road the law reads.
         let outside_tests = |path: &std::path::Path| -> String {
-            let text = std::fs::read_to_string(path).unwrap();
-            let lines: Vec<&str> = text.lines().collect();
-            let cut = lines
-                .windows(2)
-                .position(|w| w[0].trim() == "#[cfg(test)]" && w[1].starts_with("mod "))
-                .unwrap_or(lines.len());
-            lines[..cut].join("\n")
+            tehas_core::testing::product_code(&std::fs::read_to_string(path).unwrap())
         };
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         let here = outside_tests(&root.join("src/update/finish.rs"));
