@@ -216,6 +216,9 @@ pub async fn chunk(
     Ok(got)
 }
 
+/// The most bytes of a character that a read can end in the middle of.
+const WIDE: usize = 3;
+
 /// A chunk as shown: from `offset`, the cleaned `text`, and where the next
 /// read starts.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -236,7 +239,8 @@ pub struct Shown {
 /// chunk is shown as it comes.
 ///
 /// The text has at most `most` bytes, as `raw` was read with: a page takes no more than
-/// [`CHUNK`] with the words before it. Whole lines left out are read next time.
+/// [`CHUNK`] with the words before it. Whole lines left out are read next time. A read is
+/// full too where only a part of a character is wanting, which the factory leaves out.
 pub fn shown(most: usize, raw: &str, start: u64, more: bool, first: bool) -> Shown {
     let mut from = 0;
     if first
@@ -250,7 +254,7 @@ pub fn shown(most: usize, raw: &str, start: u64, more: bool, first: bool) -> Sho
     if more {
         match rest.rfind('\n') {
             Some(i) => to = i + 1,
-            None if raw.len() < most => to = 0,
+            None if raw.len() + WIDE < most => to = 0,
             None => {}
         }
     }
@@ -701,9 +705,14 @@ mod tests {
             let s = super::shown(20, raw, 100, true, false);
             assert_eq!((s.offset, s.next, s.text.as_str()), (100, 120, raw));
         }
-        // One byte short of it, a line without its end still waits.
-        let s = super::shown(21, "a line of 20 bytes, ", 100, true, false);
+        // Shorter than that, a line without its end still waits.
+        let s = super::shown(24, "a line of 20 bytes, ", 100, true, false);
         assert_eq!((s.offset, s.next, s.text.as_str()), (100, 100, ""));
+        // The bound can fall inside a character, which is left out whole then.
+        for (most, raw) in [(20, "日日日日日日"), (19, "🏭🏭🏭🏭")] {
+            let s = super::shown(most, raw, 100, true, false);
+            assert_eq!((s.next, s.text.as_str()), (100 + raw.len() as u64, raw));
+        }
     }
 
     #[test]

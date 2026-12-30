@@ -1550,7 +1550,9 @@ impl App {
     /// follows it. `{"run": null}` when the ticket has no run with a
     /// console. Which run is the last one is `factory_read::TicketRuns`'s
     /// word: where that is not known the person is told so, and what else is
-    /// in doubt the first look says before the text.
+    /// in doubt the first look says before the text. A look with an offset
+    /// has no place for it: a run at work that is in doubt is followed no
+    /// further, so that nobody reads "live" on an old word.
     async fn obeya_session(&self, f: &str, n: &str, query: Option<&str>) -> Response<Out> {
         use crate::console;
         let (t, setup, n) = match self.ticket_of(f, n) {
@@ -1593,6 +1595,12 @@ impl App {
                 let doubt = doubts.into_iter().next();
                 let unsure = |doubt| ReadError::NotKnown(doubt).to_string();
                 return Ok(doubt.map_or(Ok(json!({ "run": null })), |d| Err(unsure(d))));
+            }
+            if offset.is_some()
+                && run.live
+                && let Some(doubt) = doubts.first()
+            {
+                return Ok(Err(doubt.to_string()));
             }
             let before = offset.map_or_else(|| console::before(&doubts), |_| String::new());
             let most = console::CHUNK - before.len();

@@ -2148,3 +2148,4 @@ workshop_auth::IdSource	tehas-app/tehas-interface#186
 \bcookie_names\b	tehas-app/tehas-interface#186
 \bnonce_cookie\b	tehas-app/tehas-interface#186
 \bclear_nonce\b	tehas-app/tehas-interface#186
+\bcurrent_run\b	tehas-app/tehas-industry#3401

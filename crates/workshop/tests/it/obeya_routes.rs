@@ -7372,7 +7372,15 @@ async fn each_place_that_shows_the_runs_says_what_is_in_doubt() {
                 (&body["offset"], &body["next"]),
                 (&sure["offset"], &sure["next"])
             );
-            assert_eq!(look("session?offset=0").await.1["text"], "one\n", "{what}");
+            // Further on there is no place to say it: a run at work is not followed then.
+            let (status, body) = look("session?offset=0").await;
+            if live && is_said {
+                assert_eq!(status, 502, "{what}");
+                assert!(body.to_string().contains(&words), "{body}");
+                assert!(body.get("live").is_none(), "{body}");
+            } else {
+                assert_eq!((status, &body["text"]), (200, &json!("one\n")), "{what}");
+            }
         }
     }
     // Two of them are both said, with the time and the number.
@@ -7389,6 +7397,35 @@ async fn each_place_that_shows_the_runs_says_what_is_in_doubt() {
     assert_eq!(look("session").await.1, json!({"run": null}));
 }
 
+/// A status that grows old while a page follows the console: the next look says so in place
+/// of a further piece, and the console opened again has the line before it.
+#[tokio::test]
+async fn a_console_is_not_followed_on_an_old_word() {
+    let r = rig().await;
+    let session = r.session().await;
+    let look = async |query: String| {
+        let path = format!("ticket/406/session{query}");
+        r.obeya(&session, "GET", &path, None).await
+    };
+    r.runs.console("one\n");
+    let (status, first) = look(String::new()).await;
+    assert_eq!((status, &first["live"]), (200, &json!(true)));
+    let further = format!("?offset={}", first["next"]);
+    r.runs.console("one\ntwo\n");
+    let (status, next) = look(further.clone()).await;
+    assert_eq!((status, &next["text"]), (200, &json!("two\n")));
+    let since = chrono::DateTime::from_timestamp(1_792_485_967, 0);
+    let doubt = factory_read::Doubt::OldAtWork(since);
+    *r.runs.doubts.lock().unwrap() = vec![doubt.clone()];
+    let (status, body) = look(further).await;
+    assert_eq!(status, 502, "{body}");
+    assert!(body.to_string().contains(&doubt.to_string()), "{body}");
+    let (status, again) = look(String::new()).await;
+    assert_eq!((status, &again["live"]), (200, &json!(true)));
+    let text = again["text"].as_str().unwrap();
+    assert_eq!(text, format!("[industry: {doubt}]\n\none\ntwo\n"));
+}
+
 /// With words before it a full piece is no longer than one without, which is the most that
 /// Obeya takes, and nothing of the log is lost from where the piece says that it starts.
 /// One line alone that is longer than what the words leave is before that: a first look
@@ -7397,7 +7434,10 @@ async fn each_place_that_shows_the_runs_says_what_is_in_doubt() {
 async fn words_before_a_console_take_nothing_from_it() {
     let r = rig().await;
     let session = r.session().await;
-    *r.runs.doubts.lock().unwrap() = vec![factory_read::Doubt::OldAtWork(None)];
+    // A run that has ended: one at work is not followed while it is in doubt.
+    r.runs.sessions.lock().unwrap().get_mut(&406).unwrap()[0]["ended"] =
+        json!("2026-11-21T10:00:00Z");
+    *r.runs.doubts.lock().unwrap() = vec![factory_read::Doubt::OldList];
     let look = async |query: String| {
         let path = format!("ticket/406/session{query}");
         r.obeya(&session, "GET", &path, None).await.1
