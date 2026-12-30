@@ -221,6 +221,25 @@ The steps are for a host on industry v2.3.2 whose factories run tehas v2.3.2. A 
 - A factory of 2.4 starts no issue without a pi-spec v1 block. The millwright's skill for writing issues does not say so yet. The factory's manual shows the block.
 - The millwright can take unrelated stops of 2.4 cycles for the same one. Read the park comment before you act on its word.
 
+## v2.3.5 (2026-12-30)
+
+A patch of 2.3. Industry carries tehas v2.3.4, so that its factories can go to it, and the Interface v2.3.2. In tehas v2.3.4, what git says when a plugin is refused goes through the mask of secrets: take every factory to it. Nothing else in industry's programs changes. What is new in tehas v2.3.4 stands in [its own changelog](https://github.com/tehas-app/tehas-factory/blob/v2.3.4/CHANGELOG.md), under v2.3.4.
+
+These versions belong together: industry v2.3.5, tehas v2.3.4, the GitHub plugin v2.1.0, which comes with tehas, and the Interface v2.3.2, which comes with industry. Obeya v2.1.1 fits it.
+
+### Changes
+
+- Industry carries the kit, the adapter host and the front of tehas v2.3.4, which has the GitHub plugin v2.1.0. `sudo industry factory upgrade` and `sudo industry factory create` take a factory to tehas v2.3.4 at the most.
+- The Interface's program is that of v2.3.2; its pages stay those of v2.3.1. While many large pages and files are still on their way to visitors who are not signed in, such a visitor can be told 429 or 503 for one more that is larger than 64 KiB, with a moment to try again. Nothing changes for people who are signed in (tehas-app/tehas-interface#26).
+
+### Adopter action
+
+- Upgrade industry first, then its factories: `sudo industry upgrade --version v2.3.5`, then for each factory `sudo industry factory upgrade <project> --tag v2.3.4`. Then make the same change of `tag` in the settings repository. Industry v2.3.4 refuses to take a factory to tehas v2.3.4, and changes nothing.
+- How to see that it worked: `industry version` prints `v2.3.5`, and `sudo industry status --state /var/lib/industry/state/loop` says `tehas v2.3.4` for each factory that was upgraded.
+- `sudo industry upgrade` moves no factory. One that you do not upgrade itself stays on the tehas it runs.
+- The numbers of the two differ, as before: industry v2.3.5 goes with tehas v2.3.4.
+- A factory on tehas v2.3.4 can show a warning that it did not show before, for a unit of tehas that systemd has failed.
+
 ## v2.3.4 (2026-12-30)
 
 A patch of 2.3. Industry carries tehas v2.3.3, so that its factories can go to it. tehas v2.3.3 is a security fix: take every factory to it. Nothing else in industry's programs changes. What is new in tehas v2.3.3 stands in [its own changelog](https://github.com/tehas-app/tehas-factory/blob/v2.3.3/CHANGELOG.md), under v2.3.3.
