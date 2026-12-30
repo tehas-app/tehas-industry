@@ -7605,6 +7605,34 @@ async fn a_session_console_opens_on_its_end_and_reads_on() {
     assert_eq!(status, 400, "{body}");
 }
 
+/// The log of a run that has ended is parted between two lines too while more of it follows:
+/// a secret in two halves is known in neither. Its last line is shown without an end.
+#[tokio::test]
+async fn the_rest_of_an_ended_console_is_parted_between_lines() {
+    let r = rig().await;
+    let session = r.session().await;
+    r.runs.sessions.lock().unwrap().get_mut(&406).unwrap()[0]["ended"] =
+        json!("2026-11-21T10:00:00Z");
+    let before = lines(0, workshop::CHUNK / lines(0, 1).len());
+    let secret = "GITHUB_TOKEN=ghp_abcdefghijklmnopqrstuvwxyz0123456789\n";
+    let cut = before.len()..before.len() + secret.len();
+    assert!(cut.contains(&workshop::CHUNK), "the bound falls inside it");
+    r.runs.console(&format!("{before}{secret}the last line"));
+    let look = async |offset: usize| {
+        let path = format!("ticket/406/session?offset={offset}");
+        r.obeya(&session, "GET", &path, None).await.1
+    };
+    let first = look(0).await;
+    assert_eq!(first["live"], false);
+    assert_eq!(first["next"], before.len());
+    assert_eq!(first["text"], before);
+    let rest = look(before.len()).await;
+    let text = rest["text"].as_str().unwrap();
+    assert!(!text.contains("abcdefghij"), "{text}");
+    assert!(text.starts_with("GITHUB_TOKEN=") && text.ends_with("\nthe last line"));
+    assert_eq!(rest["next"], rest["size"]);
+}
+
 #[tokio::test]
 async fn a_session_console_hides_secrets_and_escapes() {
     let r = rig().await;

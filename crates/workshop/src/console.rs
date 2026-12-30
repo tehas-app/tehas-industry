@@ -693,6 +693,19 @@ mod tests {
         assert_eq!((s.offset, s.next, s.text.as_str()), (15, 19, "half"));
     }
 
+    /// A read that is full to its last byte goes on behind it. Were nothing of it shown,
+    /// each later read would ask for the same place again.
+    #[test]
+    fn a_full_read_goes_on_behind_it() {
+        for raw in ["a line of 20 bytes, ", "four\nfour\nfour\nfour\n"] {
+            let s = super::shown(20, raw, 100, true, false);
+            assert_eq!((s.offset, s.next, s.text.as_str()), (100, 120, raw));
+        }
+        // One byte short of it, a line without its end still waits.
+        let s = super::shown(21, "a line of 20 bytes, ", 100, true, false);
+        assert_eq!((s.offset, s.next, s.text.as_str()), (100, 100, ""));
+    }
+
     #[test]
     fn a_chunk_cut_back_among_wide_characters_is_cut_whole() {
         // Masking makes the chunk longer than its bound, and the place the
@@ -711,6 +724,9 @@ mod tests {
         assert!(s.text.len() <= CHUNK);
         assert!(s.text.ends_with('\n'));
         assert!(s.next < line.len() as u64);
+        // No more is left for the next read than the bound asks for: not two lines more fit.
+        let a_line = s.text.find('\n').unwrap() + 1;
+        assert!(s.text.len() + 2 * a_line > CHUNK, "{}", s.text.len());
         assert_eq!(tail_start(10, CHUNK), 0);
         assert_eq!(tail_start(CHUNK as u64 + 5, CHUNK), 5);
     }
