@@ -171,6 +171,10 @@ pub struct KeyList {
     /// or removed, whatever the list says.
     #[serde(default, deserialize_with = "shape::given_object")]
     pub closed: Option<Closed>,
+    /// There only while the factory's log has a key that was never taken out and that
+    /// the store does not hold. It says nothing against the keys that are listed.
+    #[serde(default, deserialize_with = "shape::given_object")]
+    pub unlisted: Option<Unlisted>,
 }
 
 impl KeyList {
@@ -194,6 +198,25 @@ pub enum ClosedWord {
     /// The log of who read what is lost.
     LogLost,
     /// A word of a later release. The store is closed under it too.
+    #[serde(other)]
+    Unknown,
+}
+
+/// That an older store of keys, put back, would open a key that is not listed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+pub struct Unlisted {
+    #[serde(deserialize_with = "shape::word")]
+    pub word: UnlistedWord,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum UnlistedWord {
+    /// There is no store any more.
+    ListLost,
+    /// The store lacks a key of the log.
+    ListShort,
+    /// A word of a later release.
     #[serde(other)]
     Unknown,
 }

@@ -197,7 +197,7 @@ impl Reads {
             std::fs::set_permissions(&folder, PermissionsExt::from_mode(0o755)).unwrap();
         }
         let held = Writing::take_now(&reads.records(), factory).unwrap();
-        Record::first_mcp(&held, chrono::Utc::now()).unwrap();
+        Record::first_mcp(&held, factory_read::Before::NoKey, chrono::Utc::now()).unwrap();
         reads
     }
 

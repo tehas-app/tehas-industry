@@ -1109,6 +1109,7 @@ checksum = "47e1ffaa40ddd1f3ed91f717a33c8c0ee23fff369e3aa8772b9605cc1d22f4c3"
 name = "mcp"
 version = "0.1.0"
 dependencies = [
+ "bounded",
  "bytes",
  "factory-api",
  "http-body-util",
@@ -2135,12 +2136,14 @@ name = "testing"
 version = "0.1.0"
 dependencies = [
  "bytes",
+ "chrono",
  "http-body-util",
  "hyper",
  "hyper-util",
  "nix",
  "regex",
  "rustls",
+ "serde",
  "serde_json",
  "tokio",
  "tokio-rustls",

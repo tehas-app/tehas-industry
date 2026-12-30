@@ -373,6 +373,15 @@ async fn a_factory_whose_read_fails_is_read_by_no_other_door() {
             said.starts_with(start) && said.contains(why),
             "{wrong:?}: {said}"
         );
+        // Only the host can tell whether another certificate is the factory's own.
+        let is_of_the_cert = matches!(wrong, Wrong::Pin | Wrong::Ended);
+        assert!(
+            !is_of_the_cert
+                || said.ends_with(
+                    "Next, on the host: sudo industry doctor, which says the step for it"
+                ),
+            "{said}"
+        );
         assert!(!has_view, "{wrong:?}");
         assert!(w.asked.lock().unwrap().is_empty(), "{wrong:?}");
         assert!(w.session.0.lock().unwrap().is_empty(), "{wrong:?}");

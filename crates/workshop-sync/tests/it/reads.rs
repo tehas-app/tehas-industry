@@ -53,7 +53,7 @@ impl Host {
     /// The same with a record that says MCP, as each factory's first does.
     pub fn over_mcp(name: &str) -> Host {
         let host = Host::new(name);
-        Record::first_mcp(&host.hold(), Utc::now()).unwrap();
+        Record::first_mcp(&host.hold(), factory_read::Before::NoKey, Utc::now()).unwrap();
         host
     }
 

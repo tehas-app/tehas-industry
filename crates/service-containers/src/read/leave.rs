@@ -8,13 +8,16 @@ use std::time::Instant;
 
 use chrono::Utc;
 use factory_api::factory::{ApiOutcome, Backend, Factory};
-use factory_read::{FEATURE, Features, Mark, REMOVALS, Record, RecordError, Writing, remove_keys};
+use factory_read::{
+    COMMAND_TIME, FEATURE, Features, Mark, REMOVAL, REMOVALS, Record, RecordError, Writing,
+    remove_keys,
+};
 use provision::create::{Runner, Step, run_steps};
 use provision::layout::{Layout, READ_FORWARD, READ_FORWARD_PORT, READ_PASS};
-use provision::{Machines, STEP_BOUND};
+use provision::{Machines, REMOVE_TIMEOUT, RUN_TIMEOUT, STEP_BOUND};
 use settings::Settings;
 
-use super::words::{NEXT, of_record};
+use super::words::{ALL_OUT, NEXT, OF_ALL_OUT, of_record, server_goes_on};
 use super::{But, at, files, is_https, known, listed, recorded, step, write_list};
 use crate::fence;
 
@@ -90,6 +93,8 @@ pub(super) async fn back<B: Backend>(
                     return Err(Stands::ForAPerson(said));
                 }
             };
+            // The keys stay in the factory's store and are good again once it has a release
+            // with the interface. The record's writer leaves the word of them.
             match Record::back_to_mcp(&held, features, Utc::now()) {
                 Ok(()) => said.push(format!("{factory} is read by MCP again")),
                 Err(RecordError::Unchanged) => {}
@@ -147,6 +152,17 @@ pub fn is_here(l: &Layout) -> bool {
 /// factory's users can hold up of them. An upgrade ends the whole after
 /// [`STEP_BOUND`], so they have less than two thirds of that.
 const _: () = assert!((REMOVALS.as_secs() + files::FILES.as_secs()) * 3 < STEP_BOUND.as_secs() * 2);
+
+/// A factory with the three keys of a host is heard to its end though each command there
+/// takes as long as it may, a first look that ends with 1 and each removal that is refused
+/// among them; and the host's way to a command ends it before the caller does. What this
+/// does not count stands at [`REMOVAL`].
+const _: () = {
+    let (look, up) = (RUN_TIMEOUT.as_secs(), RUN_TIMEOUT.as_secs());
+    let keys = 3 * REMOVE_TIMEOUT.as_secs();
+    assert!(2 * look + up + keys <= REMOVAL.as_secs());
+    assert!(REMOVE_TIMEOUT.as_secs() < COMMAND_TIME.as_secs());
+};
 
 /// Takes the read interface out of the host, before a release of industry that
 /// does not know it is put in place, and says what it does. The readers of now
@@ -207,6 +223,7 @@ pub async fn leave<R: Runner, B: Backend>(
              the same"
         ));
     }
+    let mut are_led = false;
     for name in &recorded {
         let held = match Writing::take(&records, name).await {
             Ok(held) => held,
@@ -224,9 +241,12 @@ pub async fn leave<R: Runner, B: Backend>(
             *has = *has || may_have(name);
         }
         match Record::leave(&held, Utc::now()) {
-            Ok(true) => say(&format!(
-                "factory {name}: read by MCP again, until a person says yes to HTTPS once more"
-            )),
+            Ok(true) => {
+                are_led = true;
+                say(&format!(
+                    "factory {name}: read by MCP again, until a person says yes to HTTPS once more"
+                ));
+            }
             Ok(false) => {}
             Err(RecordError::NotWritten) => {
                 return Err(format!(
@@ -235,6 +255,10 @@ pub async fn leave<R: Runner, B: Backend>(
             }
             Err(e) => say(&format!("factory {name}: {e}. It is left as it is")),
         }
+    }
+
+    if are_led {
+        say(&server_goes_on("the read server of each"));
     }
 
     // The files last: while one is there the next run asks the factory too.
@@ -247,10 +271,35 @@ pub async fn leave<R: Runner, B: Backend>(
         Some(mark) => {
             let failed = remove_keys(backend, &asked, mark).await;
             for (name, why) in &failed {
+                // The word names them to a later release of industry, whose pass goes on. A
+                // record that was led to MCP has it already.
+                if !Record::has_first_step(&records, name)
+                    && let Err(e) =
+                        Writing::take_now(&records, name).and_then(|held| Record::key_left(&held))
+                {
+                    say(&format!(
+                        "factory {name}: {e}, so a later release of industry does not know that \
+                         keys may be left there"
+                    ));
+                }
+                let how = match why.is_of_the_store() {
+                    true => all_ended_there(),
+                    false => ended_there(Some(mark)),
+                };
                 say(&format!(
-                    "factory {name}: its keys to the read port may be left there: {why}. {}",
-                    ended_there(Some(mark))
+                    "factory {name}: its keys to the read port may be left there: {why}. {how}"
                 ));
+            }
+            // The rest have none any more, but for one that may land.
+            for name in asked
+                .iter()
+                .filter(|n| !failed.iter().any(|(f, _)| f == *n))
+            {
+                if !Record::may_land(&records, name, Utc::now())
+                    && let Ok(held) = Writing::take_now(&records, name)
+                {
+                    Record::first_step_ended(&held);
+                }
             }
             // A pass that was stopped above may have been making one.
             let is_late = |name: &&String| {
@@ -319,6 +368,15 @@ pub async fn leave<R: Runner, B: Backend>(
         l.read_known().display()
     ));
     Ok(())
+}
+
+/// How a person ends the keys at a factory whose store of them is closed or broken: one
+/// alone can go there, and the store stays closed.
+fn all_ended_there() -> String {
+    format!(
+        "No reader of this host uses them any more, and each ends by itself within 90 days. To \
+         end them now, {ALL_OUT}. {OF_ALL_OUT}"
+    )
 }
 
 /// How a person ends the keys that stay at a factory, of the host with `mark`. One

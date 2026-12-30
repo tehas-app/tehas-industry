@@ -12,6 +12,8 @@
 //! slice 23); the host's commands meet tehas's fake site over a `World`
 //! instead (I4 slice 22c).
 //! With the `read` feature, a factory's read interface over TLS too.
+//! With the `read-commands` feature, the commands that such a factory has for it.
+//! With the `read-scenes` feature, the table that holds those commands to the factory's.
 //! With the `schema` feature, a check of JSON against the schemas in
 //! `api/`.
 //!
@@ -40,6 +42,10 @@ mod keep_rules;
 pub mod node;
 #[cfg(feature = "fakes")]
 mod port;
+#[cfg(feature = "read-commands")]
+mod read_commands;
+#[cfg(feature = "read-scenes")]
+mod read_scenes;
 #[cfg(feature = "schema")]
 mod schema;
 #[cfg(feature = "fakes")]
@@ -47,7 +53,15 @@ mod units;
 #[cfg(feature = "read")]
 pub use fake_read::{FakeRead, ReadScript, ReadSeen};
 #[cfg(feature = "fakes")]
-pub use port::Port;
+pub use port::{Door, Port};
+#[cfg(feature = "read-commands")]
+pub use read_commands::{ReadCert, ReadCommands, ReadStart, read_key};
+#[cfg(feature = "read-scenes")]
+pub use read_scenes::{
+    READ_COMMANDS, READ_STATES, ReadScene, ReadSeenScene, read_changes, read_commit, read_played,
+    read_scene, read_scenes, read_signs, read_stand_in, read_table, read_table_lacks, read_then,
+    read_unfit,
+};
 #[cfg(feature = "schema")]
 pub use schema::check;
 

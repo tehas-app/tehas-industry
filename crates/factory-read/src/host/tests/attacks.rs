@@ -383,15 +383,18 @@ async fn passes_that_fail_pile_nothing_up() {
             let before = bench.world().count("");
             bench.host().pass(&bench.asked()).await;
             let ran = bench.world().count("") - before;
-            assert!(ran <= 12, "{what}: {ran} commands");
+            // One that ends with 1 costs the question whether the machine runs.
+            assert!(ran <= 14, "{what}: {ran} commands");
             assert!(bench.pins().len() <= 2, "{what}");
             assert!(names_in(&bench.keys()).len() <= 6, "{what}: files");
             assert!(bench.world().state().keys.len() <= 6, "{what}: keys");
         }
         let records = names_in(&bench.records().join(NAME));
-        // A key of a make that gave no answer may still land: the word tells of it.
+        // A key of a make that gave no answer may still land, and one that was not
+        // removed opens: the word tells of it.
         let has_word = records.iter().any(|name| name == "first-step");
-        assert_eq!(has_word, what == "a key's make is nonsense", "{records:?}");
+        let is_open = ["a key's make is nonsense", "a removal fails"].contains(&what);
+        assert_eq!(has_word, is_open, "{what}: {records:?}");
         assert_eq!(
             records.len() - usize::from(has_word),
             3,

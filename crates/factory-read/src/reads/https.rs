@@ -3,10 +3,11 @@
 
 use std::fmt::Write as _;
 use std::io::Read as _;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 
-use chrono::{DateTime, Utc};
+use bytes::Bytes;
+use chrono::Utc;
 use factory_api::mcp::{Decisions, SessionLines, Sessions};
 use mcp::SessionsAsk;
 use redact::Secret;
@@ -14,9 +15,9 @@ use redact::Secret;
 use super::ReadError;
 use crate::answers::{Body, Unread};
 use crate::client::{ANSWER_MOST, Ask, Client, Failure, REFUSAL_MOST};
-use crate::commands::{Key, KeyId};
+use crate::commands::Key;
 use crate::pages::{EventsPage, FactoryStatus, LogPart, RunFound, RunsPage};
-use crate::record::{self, HttpsRoad, Reader};
+use crate::record::{self, HttpsRoad, Reader, Record, Road};
 use crate::refusal::{Kind, Refusal};
 use crate::writing::{is_private, own_user};
 
@@ -25,30 +26,46 @@ const PART_MOST: usize = 1 << 20;
 /// The factory begins a part at the start of a character, so an offset inside
 /// one is moved on by what is left of it: 3 bytes at most.
 const CHARACTER_REST: u64 = 3;
+/// The status by which a factory says that it does not take the key.
+const KEY_REFUSED: u16 = 401;
 /// More than a key's file has.
 const KEY_MOST: u64 = 1 << 10;
+
+/// Whose reads they are, and where the host writes how they go.
+#[derive(Clone, Debug)]
+pub(super) struct Whose {
+    /// The folder of the records.
+    pub(super) records: PathBuf,
+    pub(super) factory: String,
+    pub(super) reader: Reader,
+    /// The folder of this program's key files.
+    pub(super) keys: PathBuf,
+}
 
 /// One factory's read interface with one reader's key.
 #[derive(Debug)]
 pub struct Https {
     client: Arc<Client>,
-    key: PathBuf,
-    id: KeyId,
-    compared: DateTime<Utc>,
+    whose: Whose,
+    /// As the record had it when these reads were made.
+    road: HttpsRoad,
 }
 
 impl Https {
-    /// The interface of `factory` as `road` has it. `client` is one of the
-    /// same address and pins, when there is one.
+    /// The interface of a factory as `road` has it. `before` are its reads until now:
+    /// their client stays where the address and the pins are the same.
     pub(super) fn new(
-        factory: &str,
+        whose: Whose,
         road: &HttpsRoad,
-        reader: Reader,
-        keys: &Path,
-        client: Option<Arc<Client>>,
+        before: Option<&Https>,
     ) -> Result<Https, ReadError> {
-        let client = match client {
-            Some(client) => client,
+        // A new comparison or a new key alone leaves the client: its bound on the log
+        // reads under way goes on.
+        let is_same = |old: &HttpsRoad| {
+            (old.at, &old.pin, &old.waiting) == (road.at, &road.pin, &road.waiting)
+        };
+        let client = match before.filter(|before| is_same(&before.road)) {
+            Some(before) => Arc::clone(&before.client),
             None => {
                 // One that waits is not enough: nothing has shown that the
                 // factory has its private key.
@@ -56,19 +73,18 @@ impl Https {
                     return Err(ReadError::NoPin);
                 }
                 let pins = road.pins().map(|p| p.held()).collect();
-                let client = Client::new(road.at, &record::host_name(factory), pins);
+                let client = Client::new(road.at, &record::host_name(&whose.factory), pins);
                 Arc::new(client.map_err(ReadError::Failed)?)
             }
         };
-        let id = road.keys.of(reader).clone();
         Ok(Https {
             client,
-            key: keys.join(reader.key_file(factory, &id)),
-            id,
-            compared: road.compared,
+            whose,
+            road: road.clone(),
         })
     }
 
+    #[cfg(test)]
     pub(super) fn client(&self) -> Arc<Client> {
         Arc::clone(&self.client)
     }
@@ -171,19 +187,55 @@ impl Https {
         ask: Ask,
         parse: impl FnOnce(Body<'_>) -> Result<T, Unread>,
     ) -> Result<T, ReadError> {
-        if !record::compared_within(self.compared, Utc::now()) {
-            return Err(ReadError::NotCompared(self.compared));
+        let bytes = match self.asked(path, ask).await {
+            // The host may have given the reader another key since its record was looked
+            // at: a read keeps its key over its tries, and the old one's file goes too.
+            // The other one is asked with once, whatever comes of that.
+            Err(e) if is_of_the_key(&e) => match self.with_another_key() {
+                Some(now) => now.asked(path, ask).await?,
+                None => return Err(e),
+            },
+            done => done?,
+        };
+        Ok(parse(Body::new(&bytes, ANSWER_MOST)?)?)
+    }
+
+    /// The answer's bytes, asked for with the one key of [`Https::road`].
+    async fn asked(&self, path: &str, ask: Ask) -> Result<Bytes, ReadError> {
+        if !self.road.is_compared(Utc::now()) {
+            return Err(ReadError::NotCompared(self.road.compared));
         }
         let key = self.key()?;
-        let bytes = self.client.read(&key, path, ask).await.map_err(failed)?;
-        Ok(parse(Body::new(&bytes, ANSWER_MOST)?)?)
+        self.client.read(&key, path, ask).await.map_err(failed)
+    }
+
+    /// The reads by the record as it is now, where it is a sound one of HTTPS that names
+    /// another key of this reader's than the one that stopped the read. The address and the
+    /// pins are of that record too, and none of the old one's.
+    fn with_another_key(&self) -> Option<Https> {
+        let Whose {
+            records,
+            factory,
+            reader,
+            ..
+        } = &self.whose;
+        let record = Record::read(records, factory, Utc::now()).ok()?;
+        match record.road() {
+            Road::Https(road) if road.keys.of(*reader) != self.road.keys.of(*reader) => {
+                Https::new(self.whose.clone(), road, Some(self)).ok()
+            }
+            _ => None,
+        }
     }
 
     /// The key, read from its file for each request. One with another id than
     /// the record names is not sent: it is another reader's, or another
     /// factory's.
     fn key(&self) -> Result<Secret, ReadError> {
-        let file = record::open(&self.key).map_err(|_| ReadError::Key("cannot be read"))?;
+        let id = self.road.keys.of(self.whose.reader);
+        let file = self.whose.reader.key_file(&self.whose.factory, id);
+        let file = record::open(&self.whose.keys.join(file))
+            .map_err(|_| ReadError::Key("cannot be read"))?;
         let about = file
             .metadata()
             .map_err(|_| ReadError::Key("cannot be read"))?;
@@ -195,10 +247,20 @@ impl Https {
             .read_to_string(&mut text)
             .map_err(|_| ReadError::Key("cannot be read"))?;
         let key = Key::new(text.trim_end()).ok_or(ReadError::Key("is damaged"))?;
-        if key.id() != self.id.as_str() {
+        if key.id() != id.as_str() {
             return Err(ReadError::Key("is not the one its record names"));
         }
         Ok(Secret::new(key.secret()))
+    }
+}
+
+/// Whether the key is what stopped a read: the factory does not take it, or it is not
+/// here any more, and then nothing was asked.
+fn is_of_the_key(e: &ReadError) -> bool {
+    match e {
+        ReadError::Refused(refused) => refused.status == KEY_REFUSED,
+        ReadError::Key(_) => true,
+        _ => false,
     }
 }
 

@@ -1,11 +1,11 @@
 {
-  "candidate": "A candidate, made by industry from the specification and held to the schemas of that commit. The factory has no sample of its own yet; its own takes this one's place.",
-  "factoryCommit": "1f7247fd1d5ec0b2885b8eca3796a2c57f6a82a6",
+  "candidate": "The factory's own sample, api/read-cert-switch.sample.json, its values as they are, from a commit that is in no release yet. The vendored one of a release takes its place.",
+  "factoryCommit": "ee88dab96f7e53298436cf38a41c8f02ac6f384b",
   "specification": "docs/specs/2026-12-24-read-interface.md",
   "sentence": "`switch --to <pin>` renames `next.pem` to `current.pem`, if the pin is that of `next`. If the pin is already that of `current`, it changes nothing and exits 0.",
   "answer": {
     "api": 1,
     "switched": true,
-    "pin": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    "pin": "4d4ffbd8175a70fc2602ea52afb67e3f0e1ff209bfc89ac5ffa64cf54cf8526d"
   }
 }

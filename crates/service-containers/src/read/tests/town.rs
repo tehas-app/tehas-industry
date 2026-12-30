@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
-use std::net::{SocketAddr, TcpListener};
+use std::net::SocketAddr;
 use std::process::Command;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering::SeqCst};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -23,12 +23,15 @@ use factory_api::factory::{Backend, Output};
 use provision::UserName;
 use provision::create::Runner;
 use provision::layout::{READ_FORWARD, READ_FORWARD_PORT, READ_PASS};
+use testing::{Door, ReadCommands, ReadStart, read_key};
 
 use super::*;
 use crate::read::{Ask, Commands, SHOWN, Waits};
 
 pub(super) const ACME: &str = "acme-web";
 pub(super) const BETA: &str = "beta";
+/// The name of a key that is not of this host.
+pub(super) const OTHERS: &str = "of-another-host";
 pub(super) const ON: &str = "--user enable --now tehas-read.service";
 
 /// How a command ended, what it said, and what it asked.
@@ -75,41 +78,168 @@ impl Pair {
 
 /// One factory.
 pub(super) struct Factory {
-    /// What `tehas api` has among its features; none is a factory that does not
-    /// answer at all.
+    /// What `tehas api` has among its features; none is a factory whose machine is off:
+    /// the host's own way to it ends each command with 1.
     pub(super) features: Option<&'static str>,
     /// What its command prints in place of an answer on its release.
     pub(super) api: Option<&'static str>,
-    /// Each of its commands ends with this status and does nothing, as when its machine
-    /// is off. None within is a signal.
-    pub(super) exits: Option<Option<i32>>,
+    /// The commands that begin so end with this status and do nothing. No status is a
+    /// signal, and no words are every command, as where its machine is off.
+    pub(super) exits: Vec<(&'static str, Option<i32>)>,
     /// Whether its release has the commands for keys.
     pub(super) knows_keys: bool,
-    pub(super) served: Option<Pair>,
+    /// Its files, and the commands that go by them.
+    read: ReadCommands<Pair>,
     /// What its port shows, where that is another certificate.
     pub(super) shows: Option<Pair>,
-    pub(super) keys: Vec<(String, String)>,
-    pub(super) word: &'static str,
-    pub(super) written: Option<DateTime<Utc>>,
     pub(super) is_set: bool,
     /// Its read server ends with this status when it is started.
     pub(super) ends_with: Option<i32>,
     pub(super) reasons: Vec<String>,
-    pub(super) closed: bool,
+    /// Its unit is active, whatever its port does.
     pub(super) runs: Option<tokio::task::JoinHandle<()>>,
+    /// Its port, which nobody else has while its read server is off.
+    pub(super) door: Door,
+    /// Its read server runs and waits for the clock.
+    is_waiting: bool,
     status: i32,
     pub(super) ran: Vec<String>,
-    /// By which its certificates have their dates: they are the same at each look.
-    since: DateTime<Utc>,
-    /// The id of the key that it made last.
-    made: u32,
+}
+
+impl std::ops::Deref for Factory {
+    type Target = ReadCommands<Pair>;
+
+    fn deref(&self) -> &ReadCommands<Pair> {
+        &self.read
+    }
+}
+
+impl std::ops::DerefMut for Factory {
+    fn deref_mut(&mut self) -> &mut ReadCommands<Pair> {
+        &mut self.read
+    }
+}
+
+impl testing::ReadCert for Pair {
+    fn make() -> Pair {
+        Pair::make()
+    }
+
+    fn pin(&self) -> &str {
+        &self.pin
+    }
+}
+
+/// What the port of a read server does that runs and answers nobody.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Deaf {
+    /// It takes no connection.
+    Refuses,
+    /// It takes each and closes it at once, as the part on the host does while nothing of
+    /// the container waits for one.
+    Closes,
+    /// It hears the first word of each and ends it then.
+    HangsUp,
+    /// It keeps each and says nothing.
+    IsSilent,
+    /// It gives half of an answer to each read.
+    IsHalf,
+    /// It refuses each read, as for a file that is not there.
+    Declines,
+    /// It refuses each key, one made just now too.
+    RefusesKeys,
+    /// It says a word that is no TLS.
+    IsOdd,
 }
 
 impl Factory {
+    /// Its read server runs, and answers nobody any more.
+    pub(super) fn goes_deaf(&mut self, how: Deaf) {
+        self.stop();
+        self.runs = Some(match how {
+            Deaf::Refuses => tokio::spawn(std::future::pending()),
+            Deaf::IsHalf | Deaf::Declines | Deaf::RefusesKeys => {
+                let listener = self.door.opens().unwrap();
+                let acceptor = self.served.as_ref().unwrap().acceptor.clone();
+                let (status, length, body) = match how {
+                    Deaf::IsHalf => ("200 OK", 4000, "{\"api\": 1,".to_owned()),
+                    Deaf::RefusesKeys => ("401 Unauthorized", 2, "{}".to_owned()),
+                    _ => {
+                        let body = no_keys().replace("\"keys\"", "\"live\"");
+                        ("503 Service Unavailable", body.len(), body)
+                    }
+                };
+                let answer = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: \
+                     {length}\r\nConnection: close\r\n\r\n{body}"
+                );
+                tokio::spawn(async move {
+                    while let Ok((stream, _)) = listener.accept().await {
+                        let (acceptor, answer) = (acceptor.clone(), answer.clone());
+                        tokio::spawn(async move {
+                            let Ok(mut tls) = acceptor.accept(stream).await else {
+                                return;
+                            };
+                            let _ = tls.read(&mut [0; 4096]).await;
+                            let _ = tls.write_all(answer.as_bytes()).await;
+                            let _ = tls.shutdown().await;
+                        });
+                    }
+                })
+            }
+            Deaf::IsOdd => {
+                let listener = self.door.opens().unwrap();
+                tokio::spawn(async move {
+                    while let Ok((mut stream, _)) = listener.accept().await {
+                        tokio::spawn(async move {
+                            let _ = stream.read(&mut [0; 1]).await;
+                            let _ = stream.write_all(b"SSH-2.0-odd\r\n").await;
+                        });
+                    }
+                })
+            }
+            Deaf::Closes | Deaf::HangsUp | Deaf::IsSilent => {
+                let listener = self.door.opens().unwrap();
+                tokio::spawn(async move {
+                    let mut kept = Vec::new();
+                    while let Ok((mut stream, _)) = listener.accept().await {
+                        if how == Deaf::HangsUp {
+                            tokio::spawn(async move { stream.read(&mut [0; 1]).await });
+                        } else if how == Deaf::IsSilent {
+                            kept.push(stream);
+                        }
+                    }
+                })
+            }
+        });
+    }
+
+    /// Its unit is started, and does what its files make of that. `all` are the factories
+    /// that its port asks, itself among them by `name`.
+    fn begins(&mut self, name: &str, all: &Factories) {
+        let starts = match self.ends_with {
+            Some(status) => ReadStart::Ends(status),
+            // By the factory's unit it is off then, and well.
+            None if !self.is_set => ReadStart::Ends(0),
+            None => self.starts(),
+        };
+        self.is_waiting = starts == ReadStart::Waits;
+        match starts {
+            ReadStart::Ends(status) => self.status = status,
+            ReadStart::Waits => {}
+            ReadStart::Opens => {
+                let listener = self.door.opens().unwrap();
+                self.runs = Some(serve(name.to_owned(), listener, all.clone()));
+            }
+        }
+    }
+
     pub(super) fn stop(&mut self) {
+        self.door.shuts();
         if let Some(runs) = self.runs.take() {
             runs.abort();
         }
+        self.is_waiting = false;
     }
 }
 
@@ -152,22 +282,56 @@ pub(super) struct Town {
     /// Whether the workshop's container reaches the forwarder.
     pub(super) is_reached: Arc<Mutex<bool>>,
     pub(super) before: Mutex<Option<Hook>>,
+    /// Between two looks at a port, and how long a connection stands that counts as kept.
+    pub(super) step: Duration,
 }
 
-/// An address of this machine that no other test has.
-fn address() -> Ipv4Addr {
-    // One process may run all tests: 4094 for each, and 2048 processes. None is in the
-    // half of 127.0.0.0/8 that others use.
-    static NEXT: AtomicU32 = AtomicU32::new(0);
-    let own = 1 + NEXT.fetch_add(1, SeqCst) % 4094;
-    let of = (1 << 23) | (std::process::id() % 2048) << 12 | own;
+/// Its servers go with it: each holds the factories, and they its port.
+impl Drop for Town {
+    fn drop(&mut self) {
+        open(&self.factories).values_mut().for_each(Factory::stop);
+    }
+}
+
+/// The addresses that one process may take: all tests may run in it.
+const OWN: u32 = 4094;
+
+/// The address `n` of this process, from 1 to [`OWN`]. 2048 processes have others, and none
+/// is in the half of 127.0.0.0/8 that others use. One whose number is 2048 apart has the same.
+fn address(n: u32) -> Ipv4Addr {
+    let of = (1 << 23) | (std::process::id() % 2048) << 12 | n;
     Ipv4Addr::from(127 << 24 | of)
 }
 
-fn serve(name: String, at: SocketAddr, factories: Factories) -> tokio::task::JoinHandle<()> {
-    let listener = TcpListener::bind(at).unwrap();
-    listener.set_nonblocking(true).unwrap();
-    let listener = tokio::net::TcpListener::from_std(listener).unwrap();
+/// The read port of a factory, on an address that no other test and no other process holds.
+fn door() -> Door {
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let mut last = None;
+    for _ in 0..OWN {
+        let n = 1 + NEXT.fetch_add(1, SeqCst) % OWN;
+        match Door::hold((address(n), PORT).into()) {
+            Ok(door) => return door,
+            Err(why) => last = Some(why),
+        }
+    }
+    panic!("no address of its own: {last:?}")
+}
+
+/// Another run on this machine can have a process with the same addresses, which holds as
+/// many of them as its walks need.
+#[tokio::test]
+async fn a_port_is_found_beside_a_process_with_the_same_addresses() {
+    let others = (1..=200).filter_map(|n| Door::hold((address(n), PORT).into()).ok());
+    let others: Vec<Door> = others.collect();
+    let own = door();
+    assert!(others.iter().all(|other| other.at() != own.at()));
+}
+
+fn serve(
+    name: String,
+    listener: tokio::net::TcpListener,
+    factories: Factories,
+) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         while let Ok((stream, _)) = listener.accept().await {
             let shown = {
@@ -191,13 +355,17 @@ fn serve(name: String, at: SocketAddr, factories: Factories) -> tokio::task::Joi
                 let request = String::from_utf8(request).unwrap();
                 let key = request.lines().find_map(|l| l.split_once("Bearer "));
                 let key = key.map(|(_, key)| key.to_owned()).unwrap_or_default();
-                let good = open(&factories)[&name]
-                    .keys
-                    .iter()
-                    .any(|(id, _)| secret(id) == key);
-                let (status, body) = match good {
-                    true => ("200 OK", status_of(&name)),
-                    false => ("401 Unauthorized", "{}".to_owned()),
+                let (is_closed, good) = {
+                    let f = &open(&factories)[&name];
+                    (
+                        f.is_without_source(),
+                        f.keys.iter().any(|(id, _)| read_key(id) == key),
+                    )
+                };
+                let (status, body) = match (is_closed, good) {
+                    (true, _) => ("503 Service Unavailable", no_keys()),
+                    (_, true) => ("200 OK", status_of(&name)),
+                    (_, false) => ("401 Unauthorized", "{}".to_owned()),
                 };
                 let said = format!(
                     "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
@@ -211,11 +379,6 @@ fn serve(name: String, at: SocketAddr, factories: Factories) -> tokio::task::Joi
     })
 }
 
-/// The key with the id `id`, whole.
-pub(super) fn secret(id: &str) -> String {
-    format!("tehasr_{id}_{}", "k".repeat(43))
-}
-
 fn status_of(name: &str) -> String {
     let file = "../testing/fixtures/read/status.full.json";
     let text = fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join(file)).unwrap();
@@ -224,13 +387,18 @@ fn status_of(name: &str) -> String {
     sample["answer"].to_string()
 }
 
-fn text(at: DateTime<Utc>) -> String {
-    at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+/// The refusal of a factory whose store of keys cannot be used.
+fn no_keys() -> String {
+    let file = "../testing/fixtures/read/refusal.no-source.json";
+    let text = fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join(file)).unwrap();
+    let mut sample: serde_json::Value = serde_json::from_slice(&text).unwrap();
+    sample["answer"]["source"] = json!("keys");
+    sample["answer"].to_string()
 }
 
 /// What the factory's own command prints, and its exit status.
 fn command(f: &mut Factory, words: &[&str]) -> (i32, String) {
-    let day = |n| text(now() + chrono::TimeDelta::days(n));
+    let time = now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
     let answer = match words {
         ["api", ..] => match (f.api, f.features) {
             (Some(odd), _) => return (0, odd.to_owned()),
@@ -240,53 +408,12 @@ fn command(f: &mut Factory, words: &[&str]) -> (i32, String) {
             }),
         },
         ["status", ..] => json!({
-            "api": 1, "time": text(now()), "age": 0, "stale": false, "state": "warn",
+            "api": 1, "time": time, "age": 0, "stale": false, "state": "warn",
             "reasons": f.reasons, "paused": {"local": false, "label": false},
             "limit": {"state": "none"}, "running": [],
         }),
-        ["read-cert", "show", ..] => {
-            let mut shown = json!({"api": 1, "now": text(now()), "state": {"word": f.word}});
-            if let Some(written) = f.written {
-                shown["state"]["written"] = json!(text(written));
-            }
-            if let Some(served) = &f.served {
-                shown["current"] = json!({
-                    "pin": served.pin, "made": text(f.since - chrono::TimeDelta::days(10)),
-                    "ends": text(f.since + chrono::TimeDelta::days(80)), "certificate": "made up",
-                });
-            }
-            shown
-        }
         ["read-key", ..] if !f.knows_keys => return (64, String::new()),
-        ["read-key", "list", ..] => {
-            let rows = f.keys.iter().map(|(id, name)| {
-                json!({"state": "good", "id": id, "name": name, "made": day(-1), "ends": day(89)})
-            });
-            let mut list = json!({"api": 1, "keys": rows.collect::<Vec<_>>()});
-            if f.closed {
-                list["closed"] = json!({"word": "log-lost", "step": "rm -rf everything"});
-            }
-            list
-        }
-        ["read-key", "make", "--name", name, ..] => {
-            f.made += 1;
-            let id = format!("{:08x}", f.made);
-            f.keys.push((id.clone(), (*name).to_owned()));
-            json!({"api": 1, "id": id, "key": secret(&id), "made": day(0), "ends": day(90)})
-        }
-        ["read-key", "remove", id, ..] => {
-            let gone: Vec<_> = f.keys.iter().filter(|(k, _)| k == id).cloned().collect();
-            f.keys.retain(|(k, _)| k != id);
-            let gone = gone
-                .iter()
-                .map(|(id, name)| json!({"id": id, "name": name}));
-            json!({"api": 1, "removed": gone.collect::<Vec<_>>()})
-        }
-        ["read", "confirm"] => {
-            (f.word, f.written) = ("good", Some(now()));
-            return (0, "confirmed".to_owned());
-        }
-        _ => return (64, String::new()),
+        words => return f.run(words).unwrap_or((64, String::new())),
     };
     (0, answer.to_string())
 }
@@ -294,9 +421,14 @@ fn command(f: &mut Factory, words: &[&str]) -> (i32, String) {
 impl Backend for Town {
     async fn run(&self, factory: &str, args: &[String]) -> io::Result<Output> {
         let line = args.join(" ");
-        let hook = open(&self.before).take();
-        if let Some(hook) = hook.filter(|hook| !hook(self, &format!("{factory}: {line}"))) {
-            *open(&self.before) = Some(hook);
+        {
+            // Held for as long as the hook looks: two factories are asked at once, and each
+            // command is shown to it.
+            let mut before = open(&self.before);
+            let is_it = |hook: &Hook| hook(self, &format!("{factory}: {line}"));
+            if before.as_ref().is_some_and(is_it) {
+                *before = None;
+            }
         }
         self.cut.step();
         open(&self.log).push(format!("{factory}: tehas {line}"));
@@ -304,11 +436,10 @@ impl Backend for Town {
         let (status, printed) = {
             let mut all = open(&self.factories);
             let f = all.get_mut(factory).unwrap();
-            f.ran.push(line);
-            if f.features.is_none() {
-                return Err(io::Error::other("no answer"));
-            }
-            match f.exits {
+            let is_off = f.features.is_none().then_some(Some(1));
+            let ended = f.exits.iter().find(|(begin, _)| line.starts_with(begin));
+            f.ran.push(line.clone());
+            match is_off.or(ended.map(|(_, status)| *status)) {
                 Some(status) => (status, String::new()),
                 None => {
                     let (status, printed) = command(f, &words);
@@ -415,7 +546,10 @@ impl Town {
         let user = UserName::new("tehas").unwrap();
         let (mut at, mut factories) = (BTreeMap::new(), BTreeMap::new());
         for (name, made) in [(ACME, 0x10000), (BETA, 0x20000)] {
-            let ip = address();
+            let door = door();
+            let std::net::IpAddr::V4(ip) = door.at().ip() else {
+                panic!("an address of IPv4");
+            };
             let on = Target::of(name).unwrap();
             machine(&machines, name, Some(pinned(ip)));
             machines.user(
@@ -426,46 +560,31 @@ impl Town {
                     gid: 1000,
                 },
             );
-            at.insert(name.to_owned(), SocketAddr::from((ip, PORT)));
+            at.insert(name.to_owned(), door.at());
             let f = Factory {
                 features: Some("status,read-interface"),
                 api: None,
-                exits: None,
+                exits: Vec::new(),
                 knows_keys: true,
-                served: None,
                 shows: None,
-                keys: Vec::new(),
-                word: "new",
-                written: None,
+                read: ReadCommands::new(made),
                 is_set: true,
                 ends_with: None,
                 reasons: Vec::new(),
-                closed: false,
                 runs: None,
+                door,
+                is_waiting: false,
                 status: 0,
                 ran: Vec::new(),
-                since: now(),
-                made,
             };
             factories.insert(name.to_owned(), f);
         }
-        let to = vec![(BRIDGE, READ_FORWARD_PORT).into()];
-        let rules = crate::fence::rules(&[crate::fence::Fenced {
-            user: "mill-1".to_owned(),
-            uid: 901,
-            to,
-        }]);
         machine(&machines, "workshop", pin_at(9));
         machines.with_shown(
             &workshop(),
             HostPath::new(&l.read_records()).unwrap(),
             GuestPath::new(SHOWN).unwrap(),
         );
-        machines.file(&workshop(), &path(FENCE), rules.as_bytes());
-        fs::create_dir_all(l.units()).unwrap();
-        for unit in READ_PASS.into_iter().chain([READ_FORWARD]) {
-            fs::write(l.units().join(unit), "[Unit]\n").unwrap();
-        }
         let town = Town {
             _dir: dir,
             l,
@@ -478,15 +597,33 @@ impl Town {
             log: Arc::default(),
             is_reached: Arc::new(Mutex::new(true)),
             before: Mutex::default(),
+            step: Duration::from_millis(50),
         };
         town.guests();
+        town.has_the_way();
         town
+    }
+
+    /// The host's units and the workshop's fence, as an `init` leaves them.
+    pub(super) fn has_the_way(&self) {
+        let to = vec![(BRIDGE, READ_FORWARD_PORT).into()];
+        let rules = crate::fence::rules(&[crate::fence::Fenced {
+            user: "mill-1".to_owned(),
+            uid: 901,
+            to,
+        }]);
+        self.machines
+            .file(&workshop(), &path(FENCE), rules.as_bytes());
+        fs::create_dir_all(self.l.units()).unwrap();
+        for unit in READ_PASS.into_iter().chain([READ_FORWARD]) {
+            fs::write(self.l.units().join(unit), "[Unit]\n").unwrap();
+        }
     }
 
     /// The programs in the machines.
     fn guests(&self) {
         let (keys, cut, log) = (self.keys.clone(), self.cut.clone(), self.log.clone());
-        let (factories, at) = (self.factories.clone(), self.at.clone());
+        let factories = self.factories.clone();
         let (is_reached, runtime) = (self.is_reached.clone(), Handle::current());
         self.machines.guest(move |on, run, stdin, _| {
             cut.step();
@@ -515,6 +652,7 @@ impl Town {
                     let all = open(&factories);
                     let f = &all[on.name()];
                     let state = match (&f.runs, f.status) {
+                        _ if f.is_waiting => "active",
                         (Some(_), _) => "active",
                         (None, 0) => "inactive",
                         (None, _) => "failed",
@@ -526,16 +664,10 @@ impl Town {
                     let _on = runtime.enter();
                     let mut all = open(&factories);
                     let f = all.get_mut(on.name()).unwrap();
-                    match f.ends_with {
-                        Some(status) => f.status = status,
-                        None if f.runs.is_none() => {
-                            f.served.get_or_insert_with(Pair::make);
-                            (f.word, f.written) = ("good", Some(now()));
-                            let name = on.name().to_owned();
-                            let port = at[on.name()];
-                            f.runs = Some(serve(name, port, factories.clone()));
-                        }
-                        None => {}
+                    // systemd starts no unit that is active. One that waited for the clock
+                    // has opened its port by itself once that was right.
+                    if f.runs.is_none() && !(f.is_waiting && f.word == "clock") {
+                        f.begins(on.name(), &factories);
                     }
                     Some(ended(0, String::new()))
                 }
@@ -592,7 +724,7 @@ impl Town {
                     s: &self.s,
                     mark: Some(&own),
                     waits: Waits {
-                        step: Duration::from_millis(50),
+                        step: self.step,
                         serves: short,
                         says: short,
                     },
@@ -631,6 +763,20 @@ impl Town {
         word.set_modified(then).unwrap();
     }
 
+    /// A person types the factory's own command `line` in the machine of `name`.
+    pub(super) fn types(&self, name: &str, line: &str) -> i32 {
+        let words: Vec<&str> = line.split(' ').skip(1).collect();
+        self.of(name, |f| command(f, &words).0)
+    }
+
+    /// A person restarts the read server of `name`. Called in a runtime.
+    pub(super) fn restarts(&self, name: &str) {
+        let mut all = open(&self.factories);
+        let f = all.get_mut(name).unwrap();
+        f.stop();
+        f.begins(name, &self.factories);
+    }
+
     pub(super) fn log(&self) -> Vec<String> {
         open(&self.log).clone()
     }
@@ -649,7 +795,8 @@ impl Town {
         let ids: BTreeSet<String> = of.iter().map(|id| id.as_str().to_owned()).collect();
         assert_eq!(ids.len(), 3, "{when}");
         let (own, served) = self.of(name, |f| {
-            let own: BTreeSet<String> = f.keys.iter().map(|(id, _)| id.clone()).collect();
+            let own = f.keys.iter().filter(|(_, name)| name != OTHERS);
+            let own: BTreeSet<String> = own.map(|(id, _)| id.clone()).collect();
             (own, f.served.as_ref().unwrap().pin.clone())
         });
         assert_eq!(own, ids, "{when}: the keys at the factory");

@@ -107,7 +107,9 @@ impl Bench {
     /// The record says MCP from here on, whatever it said.
     fn goes_by_mcp(&self) {
         match Record::read(self.folder(), NAME, now()) {
-            Err(RecordError::Missing) => Record::first_mcp(&self.hold(), now()).unwrap(),
+            Err(RecordError::Missing) => {
+                Record::first_mcp(&self.hold(), crate::Before::NoKey, now()).unwrap()
+            }
             _ => Record::back_to_mcp(&self.hold(), Features::Without, now()).unwrap(),
         }
     }

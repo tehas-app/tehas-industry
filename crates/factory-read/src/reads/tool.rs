@@ -19,8 +19,9 @@ use crate::answers::{damaged, no_more};
 use crate::pages::{EventsPage, FactoryStatus, Hold, LogPart, RunFound, RunsPage};
 use crate::refusal::soft;
 
-/// How `factory_events` begins to say that it does not take the marker.
-const MARKER_REFUSED: &str = "factory_events: after ";
+/// How `factory_events` begins to say that it does not take the marker, its words in the
+/// quotes of [`mcp`].
+const MARKER_REFUSED: &str = "factory_events: \"after ";
 
 /// One factory's MCP server.
 pub struct Tool(Client);

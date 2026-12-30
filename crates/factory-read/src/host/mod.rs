@@ -45,20 +45,20 @@ use factory_api::factory::Backend;
 use redact::Secret;
 use serde::{Deserialize, Serialize};
 
-use crate::commands::{CertPin, CertShow, ClosedWord, KeyId, Place, PortWord};
+use crate::commands::{CertPin, CertShow, ClosedWord, KeyId, Place, PortWord, UnlistedWord};
 use crate::pin::{NotTaken, Pinned};
 use crate::record::{Reader, Record, RecordError};
 use crate::writing::{Writing, own_user};
 use channel::Channel;
 
-pub use channel::{REMOVALS, Unasked, remove_keys};
+pub use channel::{Command, REMOVAL, REMOVALS, TIME as COMMAND_TIME, Unasked, remove_keys};
 pub use first::First;
 pub use mark::Mark;
 pub use notes::{Facts, KeyFacts, LastPass, facts};
 pub use pass::TIME as PASS_TIME;
-pub use person::{Answer, Offer, Port, Stood};
+pub use person::{Answer, Offer, Opening, Port, Stood};
 pub use place::{KeyPlace, PlaceFault, STAGED};
-pub use probe::ProbeFault;
+pub use probe::{ProbeFault, takes};
 
 /// How far a factory's clock and the host's may be apart.
 const CLOCKS_APART: TimeDelta = TimeDelta::minutes(5);
@@ -126,9 +126,21 @@ pub enum Fault {
     /// It was to remove a key of the reader's that it had listed, and says that
     /// it removed none.
     KeyNotRemoved(Reader),
+    /// The command that removes a key of the reader's gave no answer, so the key may
+    /// be good there still. It is named until the factory's list shows it gone.
+    KeyMayStay(Reader, Unasked),
     /// It closed its store of keys. None was made or removed, and no
     /// certificate either.
     StoreClosed(ClosedWord),
+    /// Its log has a key that its store of keys does not hold, and that nobody took
+    /// out. It confirms no state until that is.
+    Unlisted(UnlistedWord),
+    /// This certificate waits there and is to be served before its port may open: there
+    /// is no other, or no key to renew it for.
+    CertWaits(CertPin),
+    /// It serves none, and something keeps it from making a first one: by its contract that
+    /// is one that waits there and is broken.
+    CertBroken,
     /// The file with the reader's key cannot be used.
     KeyFile(Reader, PlaceFault),
     /// One of its answers does not fit the others.
@@ -212,6 +224,12 @@ impl fmt::Display for Fault {
                 "the factory did not remove a key {} that it has",
                 reader.word()
             ),
+            Fault::KeyMayStay(reader, why) => write!(
+                f,
+                "a key {} that was to be removed at the factory may be good there still: the \
+                 factory's command {why}",
+                reader.word()
+            ),
             Fault::StoreClosed(word) => write!(
                 f,
                 "the factory's store of the readers' keys is closed, {}: no key was made or removed",
@@ -219,6 +237,23 @@ impl fmt::Display for Fault {
                     ClosedWord::LogLost => "because its log of who read what is lost",
                     ClosedWord::Unknown => "for a reason that is not known here",
                 }
+            ),
+            Fault::Unlisted(UnlistedWord::ListLost) => f.write_str(
+                "the factory's store of the readers' keys is lost, and an older one that is put \
+                 back would open keys that nobody took out",
+            ),
+            Fault::Unlisted(_) => f.write_str(
+                "the factory's store of the readers' keys lacks a key that nobody took out, and \
+                 an older store that is put back would open it",
+            ),
+            Fault::CertWaits(pin) => write!(
+                f,
+                "a certificate waits at the factory and is not served yet: its pin is {}",
+                pin.as_str()
+            ),
+            Fault::CertBroken => f.write_str(
+                "the factory has no certificate to serve, and makes none, as one that waits there \
+                 may be broken",
             ),
             Fault::KeyFile(reader, why) => {
                 write!(f, "the file with the key {} {why}", reader.word())
@@ -239,6 +274,23 @@ impl Fault {
     /// status too.
     fn is_unheard(&self) -> bool {
         matches!(self, Fault::Unasked(_))
+    }
+
+    /// Whether it tells of a key that was to be removed at the factory and may be good
+    /// there still.
+    pub fn is_of_a_key_left(&self) -> bool {
+        matches!(self, Fault::KeyMayStay(..) | Fault::KeyNotRemoved(_))
+    }
+
+    /// Whether the factory's store of keys is closed, lost or broken, so that no key is
+    /// good there and its read server ends.
+    pub fn is_of_the_store(&self) -> bool {
+        matches!(
+            self,
+            Fault::StoreClosed(_)
+                | Fault::Unlisted(UnlistedWord::ListLost)
+                | Fault::Unasked(Unasked::Refused(Command::KeyList))
+        )
     }
 }
 
@@ -367,11 +419,7 @@ impl<'a, B: Backend + Sync, P: KeyPlace + Sync> Host<'a, B, P> {
     }
 
     fn channel<'b>(&'b self, factory: &'b str) -> Channel<'b, B> {
-        Channel {
-            backend: self.backend,
-            factory,
-            mark: &self.mark,
-        }
+        Channel::new(self.backend, factory, &self.mark)
     }
 
     /// The factory's word on its certificates, and whether its clock agrees

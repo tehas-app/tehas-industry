@@ -697,6 +697,103 @@ async fn a_way_back_says_what_it_leaves() {
     }
 }
 
+/// The keys were not removed: each way in which that ends is told, with what ends them
+/// there, and the word stays, so that this and a later release ask again. A read server
+/// that goes on is said once.
+#[tokio::test]
+async fn a_way_back_that_removed_no_key_keeps_their_names() {
+    let (_dir, l) = self::host();
+    let host = Host::new(&l);
+    let (done, said) = left(&host, &l, &Factories::with(None)).await;
+    assert_eq!(done, Ok(()));
+    for name in ["acme", "beta"] {
+        assert!(Record::has_first_step(&l.read_records(), name), "{name}");
+    }
+    let goes_on = of(&said, "goes on. To stop it");
+    assert_eq!(goes_on.len(), 1, "{said:#?}");
+    assert!(
+        goes_on[0].ends_with("disable --now tehas-read.service"),
+        "{goes_on:?}"
+    );
+    // Asked again, and they are gone.
+    let f = Factories::with(Some(r#","read-interface""#));
+    let (done, said) = left(&host, &l, &f).await;
+    assert_eq!(done, Ok(()));
+    assert_eq!(of(&said, "goes on. To stop it").len(), 0, "{said:#?}");
+    // They were there all the time, so none is still to come.
+    assert_eq!(of(&said, "may land").len(), 0, "{said:#?}");
+    for name in ["acme", "beta"] {
+        let asked = format!("{name}: read-key remove 0a0a0a0a --json");
+        assert!(f.ran.lock().unwrap().contains(&asked), "{name}");
+        // None is left for a later release to look for.
+        assert!(!Record::has_first_step(&l.read_records(), name), "{name}");
+    }
+}
+
+/// The word of keys that stay cannot be written, as others can write in the folder of a
+/// factory that has no record there: that is said, and the way back goes on.
+#[tokio::test]
+async fn a_word_that_the_way_back_cannot_write_is_said() {
+    let (_dir, l) = self::host();
+    let host = Host::new(&l);
+    first(&l, &["epsilon"]);
+    let own = l.read_records().join("epsilon");
+    fs::remove_file(own.join("record.json")).unwrap();
+    fs::set_permissions(&own, fs::Permissions::from_mode(0o777)).unwrap();
+    let (done, said) = left(&host, &l, &Factories::with(None)).await;
+    assert_eq!(done, Ok(()));
+    let told = of(&said, "does not know that keys may be left there");
+    assert!(
+        told.len() == 1 && told[0].starts_with("factory epsilon: "),
+        "{said:#?}"
+    );
+}
+
+/// A closed store stays closed whatever key is removed by its id: only the removal of all
+/// opens it.
+#[tokio::test]
+async fn a_way_back_at_a_closed_store_names_the_removal_that_works() {
+    struct Closed;
+    impl Backend for Closed {
+        async fn run(&self, _: &str, _: &[String]) -> io::Result<Output> {
+            let closed = r#"{"api":1,"keys":[],"closed":{"word":"log-lost","step":"x"}}"#;
+            Ok(Output {
+                status: Some(0),
+                stdout: closed.into(),
+                ..Output::default()
+            })
+        }
+    }
+    let (_dir, l) = self::host();
+    let host = Host::new(&l);
+    let mut said = Vec::new();
+    let mut say = |line: &str| said.push(line.to_owned());
+    let own = mark();
+    let done = leave(
+        &host,
+        &host.machines,
+        &l,
+        &host.s,
+        &Closed,
+        Some(&own),
+        &mut say,
+    )
+    .await;
+    assert_eq!(done, Ok(()));
+    for line in of(&said, "its keys to the read port may be left") {
+        assert!(
+            line.contains("tehas read-key remove --all, and run it again until"),
+            "{line}"
+        );
+        assert!(!line.contains("remove ID"), "{line}");
+        assert!(
+            line.contains("another host's too") && line.contains("make room"),
+            "{line}"
+        );
+    }
+    assert_eq!(of(&said, "remove --all").len(), 2, "{said:#?}");
+}
+
 /// Factories that were never read over HTTPS cause no alarm, and are asked
 /// nothing.
 #[tokio::test]

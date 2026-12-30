@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
-use factory_read::{Record, RecordError, Writing};
+use factory_read::{Before, Record, RecordError, Writing};
 use provision::layout::{release_is_new, top_folder};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -706,7 +706,7 @@ impl Host {
         }
         for f in &self.factories {
             let held = Writing::take_now(&records, f).map_err(|e| format!("{f}: {e}"))?;
-            match Record::first_mcp(&held, chrono::Utc::now()) {
+            match Record::first_mcp(&held, Before::NoKey, chrono::Utc::now()) {
                 Ok(()) | Err(RecordError::Stands) => {}
                 Err(e) => return Err(format!("{f}: {e}")),
             }

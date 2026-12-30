@@ -70,6 +70,8 @@
 //! needs the network the first time.
 //! `cargo xtask sandboxed` runs every test that needs a sandbox, where one must
 //! be, and fails when fewer ran than are written down ([`sandboxed`]).
+//! `cargo xtask scenes <folder>` plays the table of scenes of a factory's read commands
+//! with the factory's own programs, and holds the tests' stand-in to them so ([`scenes`]).
 //! `cargo xtask pins` is a check before a release is tagged: whatever this
 //! tree pins holds the newest published patch of the line before it, asked
 //! of the pinned repositories' own history ([`pins`]). It needs the network.
@@ -101,6 +103,10 @@ mod pins;
 /// The run of the tests that need a sandbox, binary-only like the ones above.
 mod sandboxed;
 
+/// The scenes of a factory's read interface by its own programs, binary-only like the
+/// ones above.
+mod scenes;
+
 /// The check of what moved to the Interface, binary-only like the ones above.
 mod pairs;
 
@@ -125,6 +131,7 @@ const USAGE: &str = "usage: cargo xtask tehas pull <tag> [--key <file>]
        cargo xtask config-check --settings <path> [--render <out>]
        cargo xtask hop [2.0] [2.1] [2.2] [2.3]
        cargo xtask sandboxed
+       cargo xtask scenes <folder of the factory's programs> [--print]
        cargo xtask pins [<checkout>]
        cargo xtask pairs check
        cargo xtask quick [base]
@@ -158,6 +165,7 @@ fn main() -> ExitCode {
         ["api-versions", "check"] => api_versions_check(),
         ["hop", from @ ..] if from.iter().all(|f| hop::HOPS.contains(f)) => hop::run(from),
         ["sandboxed"] => sandboxed::run(&root()),
+        ["scenes", rest @ ..] => scenes::run(rest),
         ["pins"] => pins::run(&root()),
         ["pins", checkout] => pins::run(std::path::Path::new(checkout)),
         ["pairs", "check"] => pairs::run(&root()),

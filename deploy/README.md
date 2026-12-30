@@ -376,7 +376,7 @@ write them.
 | `industry-archive@<project>.timer` | `industry factory archive <project>`, once a day at a random time in the first four hours after midnight. A template: every host has it and `init` enables no instance. See "Archiving a factory's history" |
 | `industry-om.timer` | `industry om intake` every five minutes: files tehas-om's field reports for each factory with `[om]`. Every host has it and `init` does not enable it. See "Field reports from tehas-om" |
 | `industry-read-forward.service` | The way from the workshop's container to the factories' read ports over HTTPS: it listens on the bridge at port 8483, for that container alone, and passes each connection on, unopened, to the factory that its TLS hello names. Its list is `/var/lib/industry-read/factories`. `industry workshop create` writes it, and it starts with the first `industry read on`. It has a user of its own and no rights |
-| `industry-read-pass.timer` | `industry read pass` every hour, as root: compares each factory that is read over HTTPS with its record, renews its certificate and its readers' keys when they are due, and writes that list. Every host has it, and it starts with the first `industry read on`. A pass ends with 1 where a person has to act, and `industry doctor` says all that it found, with the next step |
+| `industry-read-pass.timer` | `industry read pass` every hour, as root: compares each factory that is read over HTTPS with its record, renews its certificate and its readers' keys when they are due, and writes that list. It asks each factory that is read by MCP for keys of this host's that were left there, and removes them. Every host has it, and it starts with the first `industry read on`. A pass ends with 1 where a person has to act, and `industry doctor` says all that it found, with the next step |
 
 `sudo industry init --units-only` writes the units from this program and
 the current settings, and has systemd read them when one changed, or when a run
@@ -2740,6 +2740,37 @@ back to 2.2" says how long people are refused). From then on nobody is answered
 until the older release's `workshop create` has put that release's workshop in
 place, and a boot does not change that: when that run ends early, run `sudo
 industry workshop create`.
+
+### Keys to the read ports on the way back
+
+Where a factory was read over HTTPS, the way back leads its reads to MCP and
+removes this host's keys to its read port at the factory. When a factory does not
+answer or refuses, the upgrade prints a line `factory <name>: its keys to the read
+port may be left there`. Look for that line. No reader of this host uses such a key
+any more, and it ends by itself within 90 days, but until then it is good. It can
+be ended at once.
+
+To see whether one is left, run as the factory's user in its machine:
+
+```
+tehas read-key list
+```
+
+This host's keys are those whose name begins as the printed line says,
+`industry-` and a mark of this host. End each with `tehas read-key remove ID`.
+Another beginning is another host's, whose readers may need the key.
+
+The way back also stops the hourly pass, which looks for such keys, and an
+upgrade to a release with the read interface does not start it again by itself:
+the next `sudo industry read on` does. So look once by hand after that upgrade:
+
+```
+sudo systemctl start industry-read-pass.service
+```
+
+It asks each factory of the settings and removes the keys of this host that no
+record names. `journalctl -u industry-read-pass.service` says which factory gave no
+answer. Run it again for one that did not.
 
 ### Skills from other repositories
 

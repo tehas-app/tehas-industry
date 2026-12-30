@@ -94,7 +94,7 @@ async fn a_slow_factory_with_many_keys_holds_the_way_back_for_minutes_alone() {
     let (done, said) = left(&host, &l, &acme).await;
     let took = from.elapsed();
     assert_eq!(done, Ok(()));
-    assert!(took <= Duration::from_secs(2 * 60), "{took:?}");
+    assert!(took <= factory_read::REMOVAL, "{took:?}");
     assert!(acme.removed.load(Ordering::Relaxed) > 1);
     is_out(&host, &l, "slow");
     let told: Vec<_> = said
@@ -304,4 +304,67 @@ fn what_a_machine_says_is_in_no_line_of_industrys() {
     let why = provision::hold_address(&host, &acme, BRIDGE, "anew").unwrap_err();
     assert!(why.contains("exit 1"), "{why}");
     assert!(!bounded::outside_quotes(&why).contains("beta"), "{why}");
+}
+
+/// Each of its three removals takes as long as it may, and then goes through: the factory
+/// is heard to the end, and nobody is told of keys that are left. As many silent ones
+/// beside it as one industry is made for cost the time that each of them is given.
+#[tokio::test(start_paused = true)]
+async fn a_removal_that_is_slow_is_heard_and_a_silent_factory_holds_up_nobody() {
+    let (_dir, l) = self::host();
+    let host = Host::new(&l);
+    let slow = provision::REMOVE_TIMEOUT.as_secs() - 1;
+    let from = tokio::time::Instant::now();
+    let (done, said) = left(&host, &l, &many(3, slow)).await;
+    assert_eq!(done, Ok(()));
+    assert!(from.elapsed() > Duration::from_secs(3 * slow));
+    assert!(
+        !said.iter().any(|line| line.contains("may be left")),
+        "{said:#?}"
+    );
+    is_out(&host, &l, "slow and heard");
+
+    let (_dir, l) = self::host();
+    let host = Host::new(&l);
+    for n in 0..17u8 {
+        let name = format!("acme-{n}");
+        first(&l, &[&name]);
+        to_https(&l, &name, 10 + n);
+    }
+    let (done, said) = left(&host, &l, &many(3, 10_000)).await;
+    assert_eq!(done, Ok(()));
+    let others = |line: &&String| line.starts_with("factory beta: its keys");
+    assert_eq!(said.iter().filter(others).count(), 0, "{said:#?}");
+    is_out(&host, &l, "silent");
+}
+
+/// Each command takes as long as it may, the first look and each removal end with 1, and
+/// the question whether the machine runs is slow too: the factory is heard to its end.
+#[tokio::test(start_paused = true)]
+async fn a_factory_that_refuses_slowly_is_heard_to_its_end() {
+    struct Longest(AtomicUsize);
+    impl Backend for Longest {
+        async fn run(&self, _: &str, args: &[String]) -> std::io::Result<Output> {
+            let word = args.get(1).map_or("", String::as_str);
+            let most = match word {
+                "remove" => provision::REMOVE_TIMEOUT,
+                _ => provision::RUN_TIMEOUT,
+            };
+            tokio::time::sleep(most - Duration::from_millis(1)).await;
+            let is_first = word == "list" && self.0.fetch_add(1, Ordering::Relaxed) == 0;
+            if is_first || word == "remove" {
+                return Ok(out(1, String::new()));
+            }
+            let (status, text) = sound(args);
+            Ok(out(status, text))
+        }
+    }
+    let from = tokio::time::Instant::now();
+    let slow = Longest(AtomicUsize::new(0));
+    let left = factory_read::remove_keys(&slow, &["acme".to_owned()], &mark()).await;
+    let took = from.elapsed();
+    let refused = factory_read::Unasked::Refused(factory_read::Command::KeyRemove);
+    let stays = factory_read::Fault::KeyMayStay(factory_read::Reader::Watch, refused);
+    assert_eq!(left, [("acme".to_owned(), stays)], "{took:?}");
+    assert!(took > Duration::from_secs(190), "{took:?}");
 }

@@ -11,19 +11,24 @@ use redact::Secret;
 use rustls::pki_types::UnixTime;
 use rustls::time_provider::TimeProvider;
 use serde::{Deserialize, Serialize};
+use tokio::net::TcpStream;
+use tokio::time::timeout;
 
 use crate::answers::Body;
-use crate::client::{ANSWER_MOST, Ask, Client, Failure};
+use crate::client::{ANSWER_MOST, Ask, Client, Failure, REFUSAL_MOST};
 use crate::commands::CertPin;
 use crate::pin::Pinned;
 use crate::record;
+use crate::refusal::{Kind, Refusal};
 
 /// Why a probe was not good. It holds no word of the other side's.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ProbeFault {
-    /// Nothing answers: the port is shut, or closed before an answer began.
+    /// Nothing answers: the port takes no connection, or closes each at once.
     Shut,
+    /// It takes a connection and keeps it, and ends it before an answer began.
+    Cut,
     /// The certificate shown is none of the pins, or was shown without its
     /// private key. No key was sent.
     WrongPin {
@@ -34,6 +39,8 @@ pub enum ProbeFault {
     Ended,
     /// The factory does not take the key, with this HTTP status.
     KeyRefused(u16),
+    /// It takes no key at all: its store of them is closed or cannot be read.
+    NoKeys,
     /// It refused the read for another reason, with this HTTP status.
     Declined(u16),
     Busy,
@@ -51,6 +58,7 @@ impl fmt::Display for ProbeFault {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             ProbeFault::Shut => f.write_str("its read port does not answer"),
+            ProbeFault::Cut => f.write_str("its read port ends each connection without an answer"),
             ProbeFault::WrongPin { seen: Some(pin) } => write!(
                 f,
                 "its read port does not show the pinned certificate with its private key: \
@@ -62,6 +70,9 @@ impl fmt::Display for ProbeFault {
             }
             ProbeFault::Ended => f.write_str("its certificate has passed its end"),
             ProbeFault::KeyRefused(status) => write!(f, "it refused the key ({status})"),
+            ProbeFault::NoKeys => {
+                f.write_str("it takes no key, as its store of the readers' keys cannot be used")
+            }
             ProbeFault::Declined(status) => write!(f, "it refused the read ({status})"),
             ProbeFault::Busy => f.write_str("its read server is busy"),
             ProbeFault::Slow => f.write_str("its read server took too long"),
@@ -87,7 +98,13 @@ impl From<Failure> for ProbeFault {
             },
             Failure::Ended(_) => ProbeFault::Ended,
             Failure::Refused(said) => ProbeFault::KeyRefused(said.status),
-            Failure::Declined(said) => ProbeFault::Declined(said.status),
+            Failure::Declined(said) => {
+                let refusal = Refusal::read(said.status, &said.body, REFUSAL_MOST);
+                match (refusal.kind, refusal.source) {
+                    (Kind::NoSource, Some("keys")) => ProbeFault::NoKeys,
+                    _ => ProbeFault::Declined(said.status),
+                }
+            }
             Failure::Busy => ProbeFault::Busy,
             Failure::TooLarge => ProbeFault::TooLarge,
             Failure::TooSlow => ProbeFault::Slow,
@@ -107,6 +124,20 @@ impl TimeProvider for At {
     }
 }
 
+/// How long a connection stands that counts as kept.
+const KEEPS: Duration = Duration::from_secs(2);
+
+/// Whether the read port at `at` takes a connection and keeps it for `within`. The part of
+/// the server on the host takes each one, and closes it at once while nothing answers
+/// behind it.
+pub async fn takes(at: SocketAddr, within: Duration) -> bool {
+    let Ok(Ok(stream)) = timeout(within, TcpStream::connect(at)).await else {
+        return false;
+    };
+    // It speaks only after the client, so whatever comes here is its end.
+    timeout(within, stream.peek(&mut [0])).await.is_err()
+}
+
 /// Reads the status of `factory` at `at` with `key`, where one of `pins` must
 /// be shown and the status must be of `repo`.
 pub(super) async fn probe(
@@ -118,7 +149,12 @@ pub(super) async fn probe(
 ) -> Result<(), ProbeFault> {
     let pins = pins.iter().map(Pinned::held).collect();
     let client = Client::with_clock(at, &record::host_name(factory), pins, Arc::new(At(now)))?;
-    let bytes = client.read(key, "/v1/status", Ask::Facts).await?;
+    let bytes = match client.read(key, "/v1/status", Ask::Facts).await {
+        // By the same look that a start and a confirm go by, so that a person is not sent
+        // to one that finds nothing wrong.
+        Err(Failure::NotReached) if takes(at, KEEPS).await => return Err(ProbeFault::Cut),
+        read => read?,
+    };
     let status = Body::new(&bytes, ANSWER_MOST).and_then(|body| body.status());
     let status = status.map_err(|_| ProbeFault::NotUnderstood)?;
     match status.repo {
