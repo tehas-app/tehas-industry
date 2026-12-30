@@ -147,6 +147,23 @@ when the server refuses a request.
 | `merges` | unchanged: `industry-millwright` reads only the adapter, so it answers in the chat where a factory file read would exit 69 |
 | `titles` | reads `tehas api` through industry's gate, `ssh $MW_GATE factory api <project>`, with no tool on the server; without an answer, or with one of another repository, it writes no title, exit 3. While a pull request that changes the title rule is open, read and write no title |
 
+In a session of industry's workshop the same verbs go by the factory's record: where
+that says HTTPS, `industry-mcp` reads the factory's read interface with a key of the
+session's own, and never falls back to MCP. The workshop sets `MW_READ_RECORDS` and
+`MW_READ_KEYS` for it; set neither by hand. Each verb of the table is there on both
+roads, with these differences:
+
+- `industry-mcp call <tool>` has no such read over HTTPS and exits 69. That does not
+  pass: do not ask again, use the verb for it, or say in the report what was not read.
+- There is no health page to read in place of a refused status.
+- 78 is what industry's host has to put in order, a record or a key that cannot be
+  used. A session cannot mend it: say so in the report, with the line it printed.
+- A key that the host renews while a session runs is taken by the next verb.
+
+On both roads a list of runs can be old or have gaps, when the factory left damaged runs
+out. `history` then says so on the error output, and the sweep says `not read <n>` for
+a stop, since the newest run may be missing.
+
 The server does not say how many slots are free. The sweep's `free` is 0
 while the factory is paused, stale or without a usable limit, or while a
 cycle is building and an issue is in line (the line may be waiting for that

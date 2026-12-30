@@ -185,7 +185,7 @@ impl Factory {
             (_, Some((old, reads))) if old == record => reads,
             (Road::Mcp, _) => {
                 let (url, key) = self.mcp.as_ref().ok_or(ReadError::NoMcp)?;
-                Arc::new(Reads::Mcp(Box::new(tool::Tool::new(url, key)?)))
+                Arc::new(Reads::over_mcp(url, key)?)
             }
             (Road::Https(road), before) => {
                 let before = before.as_ref().map(|(_, reads)| &**reads);
@@ -233,6 +233,12 @@ pub enum Reads {
 }
 
 impl Reads {
+    /// The reads of the MCP server at `url` with the key `key`, for a program that has no
+    /// record of the factory: a person's own, away from industry's host.
+    pub fn over_mcp(url: &str, key: &Secret) -> Result<Reads, ReadError> {
+        Ok(Reads::Mcp(Box::new(tool::Tool::new(url, key)?)))
+    }
+
     /// The factory's status.
     ///
     /// - Cycles that the factory could not read are none over HTTPS, and an

@@ -1146,6 +1146,7 @@ dependencies = [
  "bytes",
  "chrono",
  "factory-api",
+ "factory-read",
  "http-body-util",
  "hyper",
  "hyper-util",

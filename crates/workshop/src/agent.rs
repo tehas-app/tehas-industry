@@ -78,6 +78,10 @@ pub struct Args {
     pub scratch: PathBuf,
     /// The folder of pi's keys to the factories, one file each.
     pub keys: PathBuf,
+    /// The folder with the record that says how the factory is read.
+    pub read_records: PathBuf,
+    /// The folder of the session's keys to the factory's read interface.
+    pub read_keys: PathBuf,
     /// pi's agent folder as the workshop's user keeps it: its skills and
     /// extensions are read by pi where they are ([`SHARED`]).
     pub shared: PathBuf,
@@ -103,6 +107,7 @@ pub fn parse(rest: &[String]) -> Result<Args, String> {
     let mut home = None;
     let mut scratch = None;
     let mut keys = None;
+    let (mut read_records, mut read_keys) = (None, None);
     let mut shared = None;
     let mut memory = None;
     let mut refused = None;
@@ -122,6 +127,8 @@ pub fn parse(rest: &[String]) -> Result<Args, String> {
             "--home" => &mut home,
             "--scratch" => &mut scratch,
             "--keys" => &mut keys,
+            "--read-records" => &mut read_records,
+            "--read-keys" => &mut read_keys,
             "--shared" => &mut shared,
             "--memory" => &mut memory,
             _ => return Err(format!("agent: {flag:?} is not a flag of agent")),
@@ -137,13 +144,16 @@ pub fn parse(rest: &[String]) -> Result<Args, String> {
     let refused = refused
         .map(|at: PathBuf| crate::fence::address(&at.to_string_lossy()))
         .transpose()?;
-    let missing = "agent needs --factory, --pi, --home, --scratch, --keys, --shared and --memory";
+    let missing = "agent needs --factory, --pi, --home, --scratch, --keys, --read-records, \
+                   --read-keys, --shared and --memory";
     Ok(Args {
         factory: factory.ok_or(missing)?.to_string_lossy().into_owned(),
         pi: pi.ok_or(missing)?,
         home: home.ok_or(missing)?,
         scratch: scratch.ok_or(missing)?,
         keys: keys.ok_or(missing)?,
+        read_records: read_records.ok_or(missing)?,
+        read_keys: read_keys.ok_or(missing)?,
         shared: shared.ok_or(missing)?,
         memory: memory.ok_or(missing)?,
         refused,
@@ -456,6 +466,8 @@ async fn run(a: &Args, start: &AgentStart) -> Result<u8, String> {
         .env("HOME", &a.home)
         .env("TMPDIR", &scratch)
         .env("MW_MCP_KEY_FILE", &key)
+        .env("MW_READ_RECORDS", &a.read_records)
+        .env("MW_READ_KEYS", &a.read_keys)
         .env("MW_MEMORY", &a.memory)
         .envs(
             ["USER", "LOGNAME"]
@@ -571,6 +583,10 @@ mod tests {
             "/s",
             "--keys",
             "/k",
+            "--read-records",
+            "/r",
+            "--read-keys",
+            "/rk",
             "--shared",
             "/sh",
             "--memory",
@@ -583,8 +599,10 @@ mod tests {
         assert_eq!(a.pi, PathBuf::from("/p"));
         assert_eq!(a.shared, PathBuf::from("/sh"));
         assert_eq!(a.refused, Some(IpAddr::from([192, 0, 2, 1])));
-        assert_eq!(parse(&all[..14]).expect("reads").refused, None);
-        assert!(parse(&all[..12]).is_err(), "one missing");
+        assert_eq!(a.read_records, PathBuf::from("/r"));
+        assert_eq!(a.read_keys, PathBuf::from("/rk"));
+        assert_eq!(parse(&all[..18]).expect("reads").refused, None);
+        assert!(parse(&all[..16]).is_err(), "one missing");
         let mut twice = all.clone();
         twice.extend(words(&["--pi", "/q"]));
         assert!(parse(&twice).is_err(), "given twice");

@@ -45,8 +45,11 @@ const READ_BOUND: Duration = Duration::from_secs(900);
 /// The most that is read of one answer.
 const READ_MAX: usize = 64 << 20;
 
-/// The refusal `industry-mcp` writes when the factory's server says no.
-const REFUSED: &str = "the MCP server refused the request";
+/// The refusals `industry-mcp` writes when the factory says no, over MCP and over HTTPS.
+const REFUSED: [&str; 2] = [
+    "the MCP server refused the request",
+    "the factory refused the read",
+];
 
 /// One `disk <mount> <free> <total> <floor>` line, sizes in bytes as written.
 #[derive(Debug, Clone, PartialEq)]
@@ -215,7 +218,10 @@ pub fn answer(factory: &str, code: u8, r: &Reading, stderr: &str) -> Answer {
     }
     // A refusal is the factory's server answering, so it is named as that
     // and not as a factory that gave nothing; it can follow another line.
-    if let Some(refused) = stderr.lines().find(|l| l.contains(REFUSED)) {
+    if let Some(refused) = stderr
+        .lines()
+        .find(|l| REFUSED.iter().any(|words| l.contains(words)))
+    {
         return Answer::Unreadable(format!(
             "{factory} unreadable | refused: {}",
             cut(refused, 300)
@@ -755,11 +761,18 @@ mod tests {
             Answer::Unreadable("f unreadable | no status (exit 0: gone)".into()),
             "no health line is no status, whatever the exit"
         );
-        let long = format!("x: {REFUSED}: {}", "y".repeat(400));
-        let Answer::Unreadable(line) = answer("f", 77, &r, &format!("first\n{long}\n")) else {
-            panic!("not unreadable");
-        };
-        assert_eq!(line, format!("f unreadable | refused: {}", cut(&long, 300)));
+        // Written out, not taken from REFUSED: what industry-mcp prints on each road
+        // (tests/it/mcp_verbs.rs and session_road.rs).
+        for words in [
+            "the MCP server refused the request",
+            "the factory refused the read",
+        ] {
+            let long = format!("x: {words}: {}", "y".repeat(400));
+            let Answer::Unreadable(line) = answer("f", 77, &r, &format!("first\n{long}\n")) else {
+                panic!("not unreadable");
+            };
+            assert_eq!(line, format!("f unreadable | refused: {}", cut(&long, 300)));
+        }
     }
 
     #[test]

@@ -193,6 +193,7 @@ fn a_session_has_the_user_and_the_folders_of_its_own_factory() {
             ("--home", "home"),
             ("--scratch", "tmp"),
             ("--keys", "keys"),
+            ("--read-keys", "read-keys"),
             ("--memory", "memory/memory.db"),
         ] {
             let given = start.iter().skip_while(|w| *w != flag).nth(1);
@@ -209,7 +210,20 @@ fn a_session_has_the_user_and_the_folders_of_its_own_factory() {
                 assert!(!named.contains(foreign), "{path}: {foreign}: {text}");
             }
         }
-        for own in ["home", "tmp", "keys"] {
+        // Of all the records' folder the unit shows the one of its own factory.
+        let records = start.iter().skip_while(|w| *w != "--read-records").nth(1);
+        let records = records.expect("the records").clone();
+        assert_eq!(
+            words(&unit, "TemporaryFileSystem=").last(),
+            Some(&"/var/lib/industry-read:ro".to_owned())
+        );
+        let shown = words(&unit, "BindReadOnlyPaths=");
+        let shown: Vec<_> = shown
+            .iter()
+            .filter(|w| w.contains("industry-read/"))
+            .collect();
+        assert_eq!(shown, [&format!("-{records}/{}", mill.factory)]);
+        for own in ["home", "tmp", "keys", "read-keys"] {
             let made = format!("install -d -m 0700 -o {user} -g {user} {at}/{own}");
             position(&ran, &made);
         }
