@@ -182,24 +182,20 @@ impl Factory {
                 Arc::new(Reads::Mcp(Box::new(tool::Tool::new(url, key)?)))
             }
             (Road::Https(road), before) => {
-                // A new comparison alone leaves the client: its bound on the
-                // log reads under way goes on.
-                let same = before.and_then(|(old, reads)| match (old.road(), &*reads) {
-                    (Road::Https(old), Reads::Https(https))
-                        if (old.at, &old.pin, &old.waiting)
-                            == (road.at, &road.pin, &road.waiting) =>
-                    {
-                        Some(https.client())
-                    }
+                let before = before.as_ref().map(|(_, reads)| &**reads);
+                let before = match before {
+                    Some(Reads::Https(https)) => Some(&**https),
                     _ => None,
-                });
-                Arc::new(Reads::Https(https::Https::new(
-                    &self.name,
-                    road,
-                    self.reader,
-                    &self.keys,
-                    same,
-                )?))
+                };
+                let whose = https::Whose {
+                    records: self.records.clone(),
+                    factory: self.name.clone(),
+                    reader: self.reader,
+                    keys: self.keys.clone(),
+                };
+                Arc::new(Reads::Https(Box::new(https::Https::new(
+                    whose, road, before,
+                )?)))
             }
         };
         *kept = Some((record, Arc::clone(&reads)));
@@ -225,7 +221,7 @@ fn is_marker(text: &str) -> bool {
 #[derive(Debug)]
 pub enum Reads {
     /// Its read interface, and nothing else of it.
-    Https(https::Https),
+    Https(Box<https::Https>),
     /// Its MCP server.
     Mcp(Box<tool::Tool>),
 }

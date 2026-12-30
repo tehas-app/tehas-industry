@@ -298,6 +298,41 @@ fn cycles_or_a_queue_left_out_are_not_known() {
     }
 }
 
+/// The factory's own samples of the two. What is left out is not known, and no start is
+/// free by it, whether the factory calls itself `warn`, as without cycles, or `pass`.
+#[test]
+fn the_factorys_own_samples_without_cycles_or_queue_free_no_start() {
+    for (name, lacks, word) in [
+        ("status.no-cycles", "cycles", "warn"),
+        ("status.no-queue", "queue", "pass"),
+    ] {
+        let mut answer: Value = serde_json::from_slice(&answer(name)).unwrap();
+        assert!(answer.get(lacks).is_none(), "{name}");
+        assert_eq!(
+            (&answer["status"], &answer["stale"]),
+            (&json!(word), &json!(true))
+        );
+        // As it is, and fresh: then nothing but the fact that lacks holds a start back.
+        for (health, is_stale) in [
+            ("warn", true),
+            ("pass", true),
+            ("warn", false),
+            ("pass", false),
+        ] {
+            let when = format!("{name}, {health}, stale: {is_stale}");
+            (answer["status"], answer["stale"]) = (json!(health), json!(is_stale));
+            let bytes = answer.to_string().into_bytes();
+            let status = Body::new(&bytes, MOST).unwrap().status().unwrap();
+            assert_eq!(status.cycles.is_none(), lacks == "cycles", "{when}");
+            assert_eq!(status.queue.is_none(), lacks == "queue", "{when}");
+            // An answer that is not whole goes to no reader who takes it for one.
+            assert_eq!((status.building(), status.answer()), (None, None), "{when}");
+            assert!(!is_stale || !status.is_fresh(), "{when}");
+            assert!(!status.nothing_stops_a_start(), "{when}");
+        }
+    }
+}
+
 /// Each fact left out of an answer that is idle, fresh and free to start: it
 /// is one that is not known, and the answer is no longer any of the three.
 #[test]

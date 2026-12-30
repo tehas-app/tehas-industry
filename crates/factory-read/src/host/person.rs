@@ -7,8 +7,8 @@ use chrono::{DateTime, TimeDelta, Utc};
 use factory_api::factory::Backend;
 
 use super::notes::{self, KeyEnds};
-use super::{Asked, Did, Fault, Host, KeyPlace, Passed};
-use crate::commands::{Cert, CertPin, CertShow, PortWord};
+use super::{Asked, Command, Did, Fault, Host, KeyPlace, Passed, Unasked};
+use crate::commands::{Cert, CertPin, CertShow, PortWord, UnlistedWord};
 use crate::pin::Pinned;
 use crate::record::{HttpsRoad, Record, Road};
 
@@ -65,6 +65,19 @@ impl Offer {
     fn is_still(&self, now: &Cert) -> bool {
         (&now.pin, now.made) == (&self.pin, self.made) && now.ends <= self.ends
     }
+}
+
+/// What a person is about to have a factory do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Opening {
+    /// Take its state for the last one it had: `tehas read confirm`.
+    Confirm,
+    /// Start its read server.
+    Start,
+    /// Nothing more: its read server was started and ended.
+    Ended,
+    /// Nothing more: it refused `tehas read confirm`.
+    Refused,
 }
 
 /// How a factory's read port stands, by its own word.
@@ -267,6 +280,43 @@ impl<B: Backend + Sync, P: KeyPlace + Sync> Host<'_, B, P> {
         all
     }
 
+    /// Err with what `factory` would refuse to do `what` for, and that no yes of a
+    /// person mends: the word on its port is judged by the time alone.
+    pub async fn hinders(&self, factory: &str, what: Opening) -> Result<(), Fault> {
+        let (show, _) = self.show(factory).await?;
+        if show.state.word == PortWord::Clock {
+            return Err(Fault::PortShut(PortWord::Clock));
+        }
+        let list = self.open_store(factory).await?;
+        let is_confirm = matches!(what, Opening::Confirm | Opening::Refused);
+        // A list that is short stops a confirm alone. What another word of a later
+        // release stops is seen once the server has ended.
+        let is_hindered = |word| match what {
+            Opening::Confirm | Opening::Refused => true,
+            Opening::Start => false,
+            Opening::Ended => word != UnlistedWord::ListShort,
+        };
+        if let Some(unlisted) = list.unlisted.filter(|u| is_hindered(u.word)) {
+            return Err(Fault::Unlisted(unlisted.word));
+        }
+        if what == Opening::Ended && show.state.word.is_shut() {
+            return Err(Fault::PortShut(show.state.word));
+        }
+        let is_first = show.current.is_none() || is_confirm && list.standing().next().is_none();
+        match show.next {
+            Some(next) if is_first => Err(Fault::CertWaits(next.pin)),
+            // A start makes the first one, and a confirm does not ask for one: what stops
+            // either is one that waits and does not read, which the factory names nowhere.
+            None if show.current.is_none()
+                && show.state.word != PortWord::New
+                && matches!(what, Opening::Ended | Opening::Refused) =>
+            {
+                Err(Fault::CertBroken)
+            }
+            _ => Ok(()),
+        }
+    }
+
     /// Carries a person's answer to the one factory of `stood`. Whether its
     /// port was confirmed: only by [`Answer::OnlyOff`]. The factory must stand
     /// as the person was told, and must say afterwards that the port may open.
@@ -280,7 +330,14 @@ impl<B: Backend + Sync, P: KeyPlace + Sync> Host<'_, B, P> {
             Port::Stood(now) if (now.word, now.written) == (stood.word, stood.written) => {}
             _ => return Err(Fault::Changed),
         }
-        self.channel(&stood.factory).confirm().await?;
+        match self.channel(&stood.factory).confirm().await {
+            // It says why in words alone, which are not read.
+            Err(why @ Unasked::Refused(Command::Confirm)) => {
+                self.hinders(&stood.factory, Opening::Refused).await?;
+                return Err(why.into());
+            }
+            done => done?,
+        }
         let show = self.channel(&stood.factory).show().await?;
         match show.state.word {
             word if word.is_shut() => Err(Fault::PortShut(word)),

@@ -1,7 +1,9 @@
 mod asking;
 mod hostile;
 mod leaving;
+mod left;
 mod passing;
+mod stepping;
 mod town;
 mod turning;
 mod twice;

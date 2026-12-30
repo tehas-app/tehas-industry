@@ -115,6 +115,16 @@ impl fmt::Display for RecordError {
 
 impl std::error::Error for RecordError {}
 
+/// What the writer of a factory's first record knows of its keys. The place is empty for a
+/// new factory and for one whose record was lost, and only the writer can tell them apart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Before {
+    /// This host never had a key made there.
+    NoKey,
+    /// The record that was here may have named keys.
+    MayHaveKeys,
+}
+
 /// One factory's record.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Record {
@@ -332,10 +342,23 @@ impl Record {
     /// over, which says that its reads go by MCP. It is refused where anything
     /// stands in the record's place, sound or not, and where the folder of the
     /// records is not there. So a record that was lost is never made anew by a
-    /// pass: a person says that this factory has none yet.
-    pub fn first_mcp(held: &Writing, now: DateTime<Utc>) -> Result<(), RecordError> {
+    /// pass: a person says that this factory has none yet, and `before` what may be left
+    /// at it.
+    pub fn first_mcp(
+        held: &Writing,
+        before: Before,
+        now: DateTime<Utc>,
+    ) -> Result<(), RecordError> {
         let folder = held.own();
-        let text = Record::mcp(held.factory()).text(now)?;
+        let record = Record::mcp(held.factory());
+        let text = record.text(now)?;
+        // Nobody else writes one while `held` lasts.
+        if std::fs::symlink_metadata(folder.join(RECORD)).is_ok() {
+            return Err(RecordError::Stands);
+        }
+        if before == Before::MayHaveKeys {
+            record.names_what_goes(held, &Err(RecordError::Missing))?;
+        }
         // The place is taken by a link, which another file there refuses. A
         // rename would take it from one.
         let whole = folder.join(format!(".first.{}", std::process::id()));
@@ -439,6 +462,22 @@ impl Record {
         files::write_atomic(&held.own().join(FIRST_STEP), b"", MODE)
             .map_err(|_| RecordError::NotWritten)?;
         sync(held.own())
+    }
+
+    /// Writes the word for a key that is at the factory already and was not removed: no
+    /// more of them can land, so it is as old as that takes.
+    pub fn key_left(held: &Writing) -> Result<(), RecordError> {
+        Record::first_step(held)?;
+        let word = OpenOptions::new()
+            .write(true)
+            .open(held.own().join(FIRST_STEP))
+            .map_err(|_| RecordError::NotWritten)?;
+        // And a minute: who asks for its age has the time in whole seconds.
+        let lands = LANDS_WITHIN + TimeDelta::minutes(1);
+        let lands = std::time::Duration::from_secs(lands.num_seconds().unsigned_abs());
+        // One that stays young costs a wait, and names the key all the same.
+        let _ = word.set_modified(std::time::SystemTime::now() - lands);
+        Ok(())
     }
 
     /// The word away again: the step ended with a record, or cleared all that it
@@ -594,11 +633,36 @@ impl Record {
         }
         let text = self.text(now)?;
         let folder = held.folder();
-        let before = Record::alone(folder, &self.factory, None, |_| Ok(())).ok();
-        self.shares_nothing(folder, before.as_ref())?;
+        let before = Record::alone(folder, &self.factory, None, |_| Ok(()));
+        self.shares_nothing(folder, before.as_ref().ok())?;
+        self.names_what_goes(held, &before)?;
         files::write_atomic(&held.own().join(RECORD), &text, MODE)
             .map_err(|_| RecordError::NotWritten)?;
         sync(held.own())
+    }
+
+    /// Writes the word for the keys that `before`, the record in whose place this one
+    /// comes, named and this one does not. One that was lost or does not read may have
+    /// named any. Each record is written after this, so nobody has to remember the word
+    /// beside it. One that is there already stays as old as it is.
+    fn names_what_goes(
+        &self,
+        held: &Writing,
+        before: &Result<Record, RecordError>,
+    ) -> Result<(), RecordError> {
+        let ids = |road: &Road| match road {
+            Road::Mcp => Vec::new(),
+            Road::Https(road) => road.keys.ids().map(KeyId::clone).to_vec(),
+        };
+        let own = ids(&self.road);
+        let goes = match before {
+            Ok(before) => ids(&before.road).iter().any(|id| !own.contains(id)),
+            Err(_) => true,
+        };
+        match goes && !Record::has_first_step(held.folder(), held.factory()) {
+            true => Record::key_left(held),
+            false => Ok(()),
+        }
     }
 
     /// The record of `factory`, not held against the others. `ours` judges its

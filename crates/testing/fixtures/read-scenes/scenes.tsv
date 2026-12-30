@@ -1,0 +1,310 @@
+# The scenes of a factory's read commands: how each ends, what it answers and what it leaves,
+# in each state. The factory's own programs play them (cargo xtask scenes), and so does the
+# stand-in of the tests. Both are held to this one table; crates/testing/src/read_scenes.rs
+# says what the commands, the states and the signs mean, and what may not be left out.
+# The commit below is the factory's whose programs played it last. A pull of another kit makes a
+# test red until they have played it again.
+# played by tehas-app/tehas-factory@eee9078c1da9474a94fb148b8007661159393875
+# Six parts with a tab between them. The last is "yes" where the factory's programs play the
+# line, or why they do not: "no: ..." or "later: ...".
+#
+# command	state	exit	answer	then: read-cert show / read-key list	the factory's programs
+read-cert show	ready	0	word=good written current	-	yes
+read-cert show	new	0	word=new	-	yes
+read-cert show	list-lost	0	word=good written current	-	yes
+read-cert show	log-lost	0	word=good written current	-	yes
+read-cert show	both-lost	0	word=good written current	-	yes
+read-cert show	list-short	0	word=good written current	-	yes
+read-cert show	list-broken	0	word=good written current	-	yes
+read-cert show	log-broken	0	word=good written current	-	yes
+read-cert show	closed	0	word=good written current	-	yes
+read-cert show	no-keys	0	word=good written current	-	yes
+read-cert show	key-ended	0	word=good written current	-	yes
+read-cert show	key-unknown	0	word=good written current	-	yes
+read-cert show	key-back	0	word=good written current	-	yes
+read-cert show	cert-none	0	word=good written	-	yes
+read-cert show	cert-broken	1	-	-	yes
+read-cert show	cert-old	0	word=good written current ends-soon	-	yes
+read-cert show	cert-ended	0	word=good written current ended	-	yes
+read-cert show	cert-waits	0	word=good written current next	-	yes
+read-cert show	cert-waits-alone	0	word=good written next	-	yes
+read-cert show	cert-waits-no-key	0	word=good written current next	-	yes
+read-cert show	next-broken-alone	0	word=good written	-	yes
+read-cert show	old	0	word=old written current	-	yes
+read-cert show	ahead	0	word=ahead written current	-	yes
+read-cert show	missing	0	word=missing current	-	yes
+read-cert show	time-broken	0	word=missing current	-	yes
+read-cert show	clock	0	word=clock written current	-	yes
+read-cert show	full	0	word=good written current	-	yes
+read-cert show	locked	0	word=good written current	-	yes
+read-cert show	refused	1	-	-	yes
+read-cert show	no-home	78	-	-	yes
+read-cert show	no-setting	0	word=good written current	-	yes
+read-cert show	silent	silent	-	-	no: a program is not silent by itself, it is the host's way to it that gives no answer in its time; read in crates/provision/src/incus/factory.rs, answered
+read-cert show	list-lost+old	0	word=old written current	-	yes
+read-cert show	closed+old	0	word=old written current	-	yes
+read-cert show	list-short+old	0	word=old written current	-	yes
+read-cert show	list-broken+old	0	word=old written current	-	yes
+read-cert show	cert-waits-alone+old	0	word=old written next	-	yes
+read-key list	ready	0	good*2	-	yes
+read-key list	new	0	no-key	-	yes
+read-key list	list-lost	0	no-key unlisted=list-lost	-	yes
+read-key list	log-lost	0	closed*2 closed=log-lost	-	yes
+read-key list	both-lost	0	no-key	-	yes
+read-key list	list-short	0	good*1 unlisted=list-short	-	yes
+read-key list	list-broken	1	-	-	yes
+read-key list	log-broken	0	closed*2 closed=log-lost	-	yes
+read-key list	closed	0	closed*2 closed=log-lost	-	yes
+read-key list	no-keys	0	no-key	-	yes
+read-key list	key-ended	0	ended*1 good*1	-	yes
+read-key list	key-unknown	0	good*1 unknown*1	-	yes
+read-key list	key-back	0	good*1 removed*1	-	yes
+read-key list	cert-none	0	good*2	-	yes
+read-key list	cert-broken	0	good*2	-	yes
+read-key list	cert-old	0	good*2	-	yes
+read-key list	cert-ended	0	good*2	-	yes
+read-key list	cert-waits	0	good*2	-	yes
+read-key list	cert-waits-alone	0	good*2	-	yes
+read-key list	cert-waits-no-key	0	no-key	-	yes
+read-key list	next-broken-alone	0	good*2	-	yes
+read-key list	old	0	good*2	-	yes
+read-key list	ahead	0	good*2	-	yes
+read-key list	missing	0	good*2	-	yes
+read-key list	time-broken	0	good*2	-	yes
+read-key list	clock	0	good*2	-	yes
+read-key list	full	0	good*2	-	yes
+read-key list	locked	0	good*2	-	yes
+read-key list	refused	1	-	-	yes
+read-key list	no-home	78	-	-	yes
+read-key list	no-setting	0	good*2	-	yes
+read-key list	silent	silent	-	-	no: a program is not silent by itself, it is the host's way to it that gives no answer in its time; read in crates/provision/src/incus/factory.rs, answered
+read-key list	list-lost+old	0	no-key unlisted=list-lost	-	yes
+read-key list	closed+old	0	closed*2 closed=log-lost	-	yes
+read-key list	list-short+old	0	good*1 unlisted=list-short	-	yes
+read-key list	list-broken+old	1	-	-	yes
+read-key list	cert-waits-alone+old	0	good*2	-	yes
+read-key remove ID	ready	0	took*1	word=good written current / good*1	yes
+read-key remove ID	new	0	took*0	word=new / no-key	yes
+read-key remove ID	list-lost	0	took*1	word=good written current / no-key unlisted=list-short	yes
+read-key remove ID	log-lost	0	took*1	word=good written current / closed*1 closed=log-lost	yes
+read-key remove ID	both-lost	0	took*0	word=good written current / no-key	yes
+read-key remove ID	list-short	0	took*1	word=good written current / no-key unlisted=list-short	yes
+read-key remove ID	list-broken	1	-	word=good written current / ends-1	yes
+read-key remove ID	log-broken	0	took*1	word=good written current / closed*1 closed=log-lost	yes
+read-key remove ID	closed	0	took*1	word=good written current / closed*1 closed=log-lost	yes
+read-key remove ID	no-keys	0	took*0	word=good written current / no-key	yes
+read-key remove ID	key-ended	0	took*1	word=good written current / good*1	yes
+read-key remove ID	key-unknown	0	took*1	word=good written current / good*1	yes
+read-key remove ID	key-back	0	took*1	word=good written current / good*1	yes
+read-key remove ID	cert-none	0	took*1	word=good written / good*1	yes
+read-key remove ID	cert-broken	0	took*1	ends-1 / good*1	yes
+read-key remove ID	cert-old	0	took*1	word=good written current ends-soon / good*1	yes
+read-key remove ID	cert-ended	0	took*1	word=good written current ended / good*1	yes
+read-key remove ID	cert-waits	0	took*1	word=good written current next / good*1	yes
+read-key remove ID	cert-waits-alone	0	took*1	word=good written next / good*1	yes
+read-key remove ID	cert-waits-no-key	0	took*0	word=good written current next / no-key	yes
+read-key remove ID	next-broken-alone	0	took*1	word=good written / good*1	yes
+read-key remove ID	old	0	took*1	word=old written current / good*1	yes
+read-key remove ID	ahead	0	took*1	word=ahead written current / good*1	yes
+read-key remove ID	missing	0	took*1	word=missing current / good*1	yes
+read-key remove ID	time-broken	0	took*1	word=missing current / good*1	yes
+read-key remove ID	clock	0	took*1	word=clock written current / good*1	yes
+read-key remove ID	full	1	-	word=good written current / ends-1	yes
+read-key remove ID	locked	75	-	word=good written current / good*2	yes
+read-key remove ID	refused	1	-	ends-1 / ends-1	yes
+read-key remove ID	no-home	78	-	word=good written current / good*2	yes
+read-key remove ID	no-setting	0	took*1	word=good written current / good*1	yes
+read-key remove ID	silent	silent	-	-	no: a program is not silent by itself, it is the host's way to it that gives no answer in its time; read in crates/provision/src/incus/factory.rs, answered
+read-key remove ID	list-lost+old	0	took*1	word=old written current / no-key unlisted=list-short	yes
+read-key remove ID	closed+old	0	took*1	word=old written current / closed*1 closed=log-lost	yes
+read-key remove ID	list-short+old	0	took*1	word=old written current / no-key unlisted=list-short	yes
+read-key remove ID	list-broken+old	1	-	word=old written current / ends-1	yes
+read-key remove ID	cert-waits-alone+old	0	took*1	word=old written next / good*1	yes
+read-key remove NONE	ready	0	took*0	word=good written current / good*2	yes
+read-key remove NONE	new	0	took*0	word=new / no-key	yes
+read-key remove NONE	list-lost	0	took*0	word=good written current / no-key unlisted=list-lost	yes
+read-key remove NONE	log-lost	0	took*0	word=good written current / closed*2 closed=log-lost	yes
+read-key remove NONE	both-lost	0	took*0	word=good written current / no-key	yes
+read-key remove NONE	list-short	0	took*0	word=good written current / good*1 unlisted=list-short	yes
+read-key remove NONE	list-broken	1	-	word=good written current / ends-1	yes
+read-key remove NONE	log-broken	0	took*0	word=good written current / closed*2 closed=log-lost	yes
+read-key remove NONE	closed	0	took*0	word=good written current / closed*2 closed=log-lost	yes
+read-key remove NONE	no-keys	0	took*0	word=good written current / no-key	yes
+read-key remove NONE	key-ended	0	took*0	word=good written current / ended*1 good*1	yes
+read-key remove NONE	key-unknown	0	took*0	word=good written current / good*1 unknown*1	yes
+read-key remove NONE	key-back	0	took*0	word=good written current / good*1	yes
+read-key remove NONE	cert-none	0	took*0	word=good written / good*2	yes
+read-key remove NONE	cert-broken	0	took*0	ends-1 / good*2	yes
+read-key remove NONE	cert-old	0	took*0	word=good written current ends-soon / good*2	yes
+read-key remove NONE	cert-ended	0	took*0	word=good written current ended / good*2	yes
+read-key remove NONE	cert-waits	0	took*0	word=good written current next / good*2	yes
+read-key remove NONE	cert-waits-alone	0	took*0	word=good written next / good*2	yes
+read-key remove NONE	cert-waits-no-key	0	took*0	word=good written current next / no-key	yes
+read-key remove NONE	next-broken-alone	0	took*0	word=good written / good*2	yes
+read-key remove NONE	old	0	took*0	word=old written current / good*2	yes
+read-key remove NONE	ahead	0	took*0	word=ahead written current / good*2	yes
+read-key remove NONE	missing	0	took*0	word=missing current / good*2	yes
+read-key remove NONE	time-broken	0	took*0	word=missing current / good*2	yes
+read-key remove NONE	clock	0	took*0	word=clock written current / good*2	yes
+read-key remove NONE	full	0	took*0	word=good written current / good*2	yes
+read-key remove NONE	locked	75	-	word=good written current / good*2	yes
+read-key remove NONE	refused	1	-	ends-1 / ends-1	yes
+read-key remove NONE	no-home	78	-	word=good written current / good*2	yes
+read-key remove NONE	no-setting	0	took*0	word=good written current / good*2	yes
+read-key remove NONE	silent	silent	-	-	no: a program is not silent by itself, it is the host's way to it that gives no answer in its time; read in crates/provision/src/incus/factory.rs, answered
+read-key remove NONE	list-lost+old	0	took*0	word=old written current / no-key unlisted=list-lost	yes
+read-key remove NONE	closed+old	0	took*0	word=old written current / closed*2 closed=log-lost	yes
+read-key remove NONE	list-short+old	0	took*0	word=old written current / good*1 unlisted=list-short	yes
+read-key remove NONE	list-broken+old	1	-	word=old written current / ends-1	yes
+read-key remove NONE	cert-waits-alone+old	0	took*0	word=old written next / good*2	yes
+read-key remove --all	ready	0	took*2	word=good written current / no-key	yes
+read-key remove --all	new	0	took*0	word=new / no-key	yes
+read-key remove --all	list-lost	0	took*2	word=good written current / no-key	yes
+read-key remove --all	log-lost	0	took*2	word=good written current / no-key	yes
+read-key remove --all	both-lost	0	took*0	word=good written current / no-key	yes
+read-key remove --all	list-short	0	took*1	word=good written current / no-key	yes
+read-key remove --all	list-broken	0	took*2 unreadable	word=good written current / no-key	yes
+read-key remove --all	log-broken	0	took*2	word=good written current / no-key	yes
+read-key remove --all	closed	0	took*2	word=good written current / no-key	yes
+read-key remove --all	no-keys	0	took*0	word=good written current / no-key	yes
+read-key remove --all	key-ended	0	took*2	word=good written current / no-key	yes
+read-key remove --all	key-unknown	0	took*2	word=good written current / no-key	yes
+read-key remove --all	key-back	0	took*2	word=good written current / no-key	yes
+read-key remove --all	cert-none	0	took*2	word=good written / no-key	yes
+read-key remove --all	cert-broken	0	took*2	ends-1 / no-key	yes
+read-key remove --all	cert-old	0	took*2	word=good written current ends-soon / no-key	yes
+read-key remove --all	cert-ended	0	took*2	word=good written current ended / no-key	yes
+read-key remove --all	cert-waits	0	took*2	word=good written current next / no-key	yes
+read-key remove --all	cert-waits-alone	0	took*2	word=good written next / no-key	yes
+read-key remove --all	cert-waits-no-key	0	took*0	word=good written current next / no-key	yes
+read-key remove --all	next-broken-alone	0	took*2	word=good written / no-key	yes
+read-key remove --all	old	0	took*2	word=old written current / no-key	yes
+read-key remove --all	ahead	0	took*2	word=ahead written current / no-key	yes
+read-key remove --all	missing	0	took*2	word=missing current / no-key	yes
+read-key remove --all	time-broken	0	took*2	word=missing current / no-key	yes
+read-key remove --all	clock	0	took*2	word=clock written current / no-key	yes
+read-key remove --all	full	0	took*2	word=good written current / no-key	yes
+read-key remove --all	locked	75	-	word=good written current / no-key unlisted=list-lost	yes
+read-key remove --all	refused	1	-	ends-1 / ends-1	yes
+read-key remove --all	no-home	78	-	word=good written current / good*2	yes
+read-key remove --all	no-setting	0	took*2	word=good written current / no-key	yes
+read-key remove --all	silent	silent	-	-	no: a program is not silent by itself, it is the host's way to it that gives no answer in its time; read in crates/provision/src/incus/factory.rs, answered
+read-key remove --all	list-lost+old	0	took*2	word=old written current / no-key	yes
+read-key remove --all	closed+old	0	took*2	word=old written current / no-key	yes
+read-key remove --all	list-short+old	0	took*1	word=old written current / no-key	yes
+read-key remove --all	list-broken+old	0	took*2 unreadable	word=old written current / no-key	yes
+read-key remove --all	cert-waits-alone+old	0	took*2	word=old written next / no-key	yes
+read confirm	ready	0	-	word=good written current / good*2	yes
+read confirm	new	0	-	word=new / no-key	yes
+read confirm	list-lost	1	-	word=good written current / no-key unlisted=list-lost	yes
+read confirm	log-lost	1	-	word=good written current / closed*2 closed=log-lost	yes
+read confirm	both-lost	0	-	word=good written current / no-key	yes
+read confirm	list-short	1	-	word=good written current / good*1 unlisted=list-short	yes
+read confirm	list-broken	1	-	word=good written current / ends-1	yes
+read confirm	log-broken	1	-	word=good written current / closed*2 closed=log-lost	yes
+read confirm	closed	1	-	word=good written current / closed*2 closed=log-lost	yes
+read confirm	no-keys	0	-	word=good written current / no-key	yes
+read confirm	key-ended	0	-	word=good written current / ended*1 good*1	yes
+read confirm	key-unknown	0	-	word=good written current / good*1 unknown*1	yes
+read confirm	key-back	1	-	word=good written current / good*1 removed*1	yes
+read confirm	cert-none	0	-	word=good written / good*2	yes
+read confirm	cert-broken	1	-	ends-1 / good*2	yes
+read confirm	cert-old	0	-	word=good written current ends-soon / good*2	yes
+read confirm	cert-ended	0	-	word=good written current ended / good*2	yes
+read confirm	cert-waits	0	-	word=good written current next / good*2	yes
+read confirm	cert-waits-alone	1	-	word=good written next / good*2	yes
+read confirm	cert-waits-no-key	1	-	word=good written current next / no-key	yes
+read confirm	next-broken-alone	1	-	word=good written / good*2	yes
+read confirm	old	0	-	word=good written current / good*2	yes
+read confirm	ahead	0	-	word=good written current / good*2	yes
+read confirm	missing	0	-	word=good written current / good*2	yes
+read confirm	time-broken	0	-	word=good written current / good*2	yes
+read confirm	clock	1	-	word=clock written current / good*2	yes
+read confirm	full	1	-	word=good written current / good*2	yes
+read confirm	locked	75	-	word=good written current / good*2	yes
+read confirm	refused	1	-	ends-1 / ends-1	yes
+read confirm	no-home	78	-	word=good written current / good*2	yes
+read confirm	no-setting	0	-	word=good written current / good*2	yes
+read confirm	silent	silent	-	-	no: a program is not silent by itself, it is the host's way to it that gives no answer in its time; read in crates/provision/src/incus/factory.rs, answered
+read confirm	list-lost+old	1	-	word=old written current / no-key unlisted=list-lost	yes
+read confirm	closed+old	1	-	word=old written current / closed*2 closed=log-lost	yes
+read confirm	list-short+old	1	-	word=old written current / good*1 unlisted=list-short	yes
+read confirm	list-broken+old	1	-	word=old written current / ends-1	yes
+read confirm	cert-waits-alone+old	1	-	word=old written next / good*2	yes
+start	ready	opens	-	word=good written current / good*2	yes
+start	new	opens	-	word=good written current / no-key	yes
+start	list-lost	78	-	word=good written current / no-key unlisted=list-lost	yes
+start	log-lost	78	-	word=good written current / closed*2 closed=log-lost	yes
+start	both-lost	opens	-	word=good written current / no-key	yes
+start	list-short	opens	-	word=good written current / good*1 unlisted=list-short	yes
+start	list-broken	78	-	word=good written current / ends-1	yes
+start	log-broken	78	-	word=good written current / closed*2 closed=log-lost	yes
+start	closed	78	-	word=good written current / closed*2 closed=log-lost	yes
+start	no-keys	opens	-	word=good written current / no-key	yes
+start	key-ended	opens	-	word=good written current / ended*1 good*1	yes
+start	key-unknown	opens	-	word=good written current / good*1 unknown*1	yes
+start	key-back	opens	-	word=good written current / good*1	yes
+start	cert-none	opens	-	word=good written current / good*2	yes
+start	cert-broken	78	-	ends-1 / good*2	yes
+start	cert-old	opens	-	word=good written current ends-soon / good*2	yes
+start	cert-ended	opens	-	word=good written current ended / good*2	yes
+start	cert-waits	opens	-	word=good written current next / good*2	yes
+start	cert-waits-alone	78	-	word=good written next / good*2	yes
+start	cert-waits-no-key	opens	-	word=good written current next / no-key	yes
+start	next-broken-alone	78	-	word=good written / good*2	yes
+start	old	78	-	word=old written current / good*2	yes
+start	ahead	78	-	word=ahead written current / good*2	yes
+start	missing	78	-	word=missing current / good*2	yes
+start	time-broken	78	-	word=missing current / good*2	yes
+start	clock	waits	-	word=clock written current / good*2	yes
+start	full	opens	-	word=good written current / good*2	yes
+start	locked	1	-	word=good written current / good*2	yes
+start	refused	78	-	ends-1 / ends-1	yes
+start	no-home	78	-	word=good written current / good*2	yes
+start	no-setting	0	-	word=good written current / good*2	yes
+start	silent	silent	-	-	no: a program is not silent by itself, it is the host's way to it that gives no answer in its time; read in crates/provision/src/incus/factory.rs, answered
+start	list-lost+old	78	-	word=old written current / no-key unlisted=list-lost	yes
+start	closed+old	78	-	word=old written current / closed*2 closed=log-lost	yes
+start	list-short+old	78	-	word=old written current / good*1 unlisted=list-short	yes
+start	list-broken+old	78	-	word=old written current / ends-1	yes
+start	cert-waits-alone+old	78	-	word=old written next / good*2	yes
+a bad argument	ready	64	-	-	yes
+a bad argument	new	64	-	-	yes
+a bad argument	list-lost	64	-	-	yes
+a bad argument	log-lost	64	-	-	yes
+a bad argument	both-lost	64	-	-	yes
+a bad argument	list-short	64	-	-	yes
+a bad argument	list-broken	64	-	-	yes
+a bad argument	log-broken	64	-	-	yes
+a bad argument	closed	64	-	-	yes
+a bad argument	no-keys	64	-	-	yes
+a bad argument	key-ended	64	-	-	yes
+a bad argument	key-unknown	64	-	-	yes
+a bad argument	key-back	64	-	-	yes
+a bad argument	cert-none	64	-	-	yes
+a bad argument	cert-broken	64	-	-	yes
+a bad argument	cert-old	64	-	-	yes
+a bad argument	cert-ended	64	-	-	yes
+a bad argument	cert-waits	64	-	-	yes
+a bad argument	cert-waits-alone	64	-	-	yes
+a bad argument	cert-waits-no-key	64	-	-	yes
+a bad argument	next-broken-alone	64	-	-	yes
+a bad argument	old	64	-	-	yes
+a bad argument	ahead	64	-	-	yes
+a bad argument	missing	64	-	-	yes
+a bad argument	time-broken	64	-	-	yes
+a bad argument	clock	64	-	-	yes
+a bad argument	full	64	-	-	yes
+a bad argument	locked	64	-	-	yes
+a bad argument	refused	64	-	-	yes
+a bad argument	no-home	64	-	-	yes
+a bad argument	no-setting	64	-	-	yes
+a bad argument	silent	silent	-	-	no: a program is not silent by itself, it is the host's way to it that gives no answer in its time; read in crates/provision/src/incus/factory.rs, answered
+a bad argument	list-lost+old	64	-	-	yes
+a bad argument	closed+old	64	-	-	yes
+a bad argument	list-short+old	64	-	-	yes
+a bad argument	list-broken+old	64	-	-	yes
+a bad argument	cert-waits-alone+old	64	-	-	yes
+read-cert make	*	-	-	-	later: put into the next unit of this work by a decision, and for no other reason
+read-cert switch	*	-	-	-	later: put into the next unit of this work by a decision, and for no other reason
+read-key make	*	-	-	-	later: put into the next unit of this work by a decision, and for no other reason

@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::commands::{ClosedWord, KeyId};
+use crate::host::Command;
 use crate::host::First;
 use crate::record::{Reader, Record, RecordError};
 use crate::writing::Writing;
@@ -24,7 +25,7 @@ async fn before(factories: &[(&str, &str)]) -> Bench {
 fn lead_back(bench: &Bench, name: &str) {
     std::fs::remove_file(bench.records().join(name).join("record.json")).unwrap();
     let held = Writing::take_now(&bench.records(), name).unwrap();
-    Record::first_mcp(&held, real_now()).unwrap();
+    Record::first_mcp(&held, crate::Before::NoKey, real_now()).unwrap();
 }
 
 async fn offered(bench: &Bench) -> First {
@@ -130,8 +131,11 @@ async fn a_failed_try_leaves_no_key_behind() {
     let (record, yes) = (bench.written(NAME), offered(&bench).await);
     let make = format!("read-key make --name {}", world::names()[1]);
     bench.world().state().lies = vec![(make.leak(), Lie::Exits(1))];
-    let failed = Fault::Unasked(Unasked::Ended(Some(1)));
-    assert_eq!(begun(&bench, &yes).await, only(&[], &[failed]));
+    let failed = Fault::Unasked(Unasked::Refused(Command::KeyMake));
+    assert_eq!(
+        begun(&bench, &yes).await,
+        only(&[], std::slice::from_ref(&failed))
+    );
     assert_eq!(bench.world().count("read-key make"), 2);
     as_before(&bench, &record, "a second key that is not made");
     // How the make ended says nothing of the key.
@@ -153,7 +157,9 @@ async fn a_failed_try_leaves_no_key_behind() {
         (make.leak(), Lie::Exits(1)),
         ("read-key remove", Lie::Exits(1)),
     ];
-    assert_eq!(begun(&bench, &yes).await.faults.len(), 1);
+    let refused = Unasked::Refused(Command::KeyRemove);
+    let stays = Fault::KeyMayStay(Reader::Watch, refused);
+    assert_eq!(begun(&bench, &yes).await, only(&[], &[failed, stays]));
     assert!(!bench.world().state().keys.is_empty() && step_word(&bench).exists());
 }
 

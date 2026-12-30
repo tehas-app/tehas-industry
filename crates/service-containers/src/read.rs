@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 
 use ::files::{Held, Lock, Locked};
 use chrono::{DateTime, Utc};
-use factory_read::{PORT, Record, RecordError, Road, Writing};
+use factory_read::{Before, PORT, Record, RecordError, Road, Writing};
 use provision::create::{MachineAct, Runner, Step, run_steps};
 use provision::layout::{Layout, READ_FORWARD, read_forward_unit};
 use provision::{GuestPath, HostPath, Machines, Service, Target};
@@ -36,6 +36,7 @@ pub use leave::{is_here, leave, led_back, moved_back, over_https};
 pub use pass::{Pass, pass};
 pub use person::{Ask, Commands, Waits};
 pub use place::{ContainerKeys, keys_folder};
+pub use words::NO_MARK;
 
 /// Every program reads what is here, and root alone writes it.
 const FOLDER_MODE: u32 = 0o755;
@@ -191,7 +192,8 @@ fn first_record(l: &Layout, factory: &str, now: DateTime<Utc>) -> Result<(), Str
     if names.contains(factory) {
         return Ok(());
     }
-    match Record::first_mcp(&held, now) {
+    // Its name is not among those that ever had a record.
+    match Record::first_mcp(&held, Before::NoKey, now) {
         Ok(()) => {}
         Err(RecordError::Stands) => {
             held.record(now).map_err(|e| e.to_string())?;

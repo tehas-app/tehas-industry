@@ -9,6 +9,8 @@ mod node;
 mod one_of_each;
 #[cfg(feature = "fakes")]
 mod port;
+#[cfg(feature = "read-scenes")]
+mod read_scenes;
 #[cfg(feature = "schema")]
 mod schema;
 mod test_dir;

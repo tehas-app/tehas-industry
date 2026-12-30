@@ -8,8 +8,8 @@ use provision::create::{OnProject, Runner};
 use provision::layout::Layout;
 use provision::{Incus, MachineState, Target};
 use service_containers::{
-    ReadAsk, ReadCommands, ReadWaits, first_records, is_https, leave_reads, moved_back,
-    read_is_left_over, reads_gone, reads_pass,
+    READ_NO_MARK, ReadAsk, ReadCommands, ReadWaits, first_records, is_https, leave_reads,
+    moved_back, read_is_left_over, reads_gone, reads_pass,
 };
 
 use super::cli::{self, want_project};
@@ -213,9 +213,6 @@ pub enum Stop {
     Failed(String),
 }
 
-const NO_MARK: &str = "this host has no id of its own in /etc/machine-id, by which its keys are told \
-     from another host's. Next: sudo systemd-machine-id-setup";
-
 /// Runs `order` as root on a host that init set up.
 pub fn run(l: &Layout, order: &Order) -> Result<(), Stop> {
     let loaded = super::cli::host_settings(l).map_err(Stop::Settings)?;
@@ -229,7 +226,7 @@ pub fn run(l: &Layout, order: &Order) -> Result<(), Stop> {
     };
     let mark = factory_read::Mark::of_this_host();
     if *order == Order::Pass {
-        let mark = mark.ok_or_else(|| Stop::Failed(NO_MARK.to_owned()))?;
+        let mark = mark.ok_or_else(|| Stop::Failed(READ_NO_MARK.to_owned()))?;
         let on = OnProject::new(project);
         let done = reads_pass(
             l,
@@ -266,12 +263,8 @@ pub fn run(l: &Layout, order: &Order) -> Result<(), Stop> {
             mark: mark.as_ref(),
             waits: ReadWaits::USUAL,
         };
-        // The answer is typed where the question is seen, or there is none.
         let mut typed = typed;
-        let ask: ReadAsk<'_> = match is_terminal() {
-            true => Some(&mut typed),
-            false => None,
-        };
+        let ask = asks(&mut typed);
         let mut say = |line: &str| say(line);
         match order {
             Order::On(name, yes) => commands.on(name, yes.as_deref(), ask, &mut say).await,
@@ -285,9 +278,11 @@ pub fn run(l: &Layout, order: &Order) -> Result<(), Stop> {
     .map_err(Stop::Failed)
 }
 
-fn is_terminal() -> bool {
+/// `typed` where the answer is typed where the question is seen, or nobody.
+fn asks(typed: &mut (dyn FnMut(&str) -> bool + Send)) -> ReadAsk<'_> {
     use std::io::IsTerminal;
-    std::io::stdin().is_terminal() && std::io::stderr().is_terminal()
+    let is_terminal = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
+    is_terminal.then_some(typed)
 }
 
 /// `question` as it stands on the terminal.
@@ -411,6 +406,106 @@ mod tests {
                 text.contains("[hidden]") && !text.contains(&secret[..4]),
                 "{text}"
             );
+        }
+    }
+
+    /// Set for the run of this program that a test starts as the one who asks.
+    const ASKS: &str = "INDUSTRY_TEST_ASKS";
+
+    /// Not a test by itself: asks one question as a `read` command does, and says on its
+    /// standard output what it took for the answer.
+    #[test]
+    fn asks_once() {
+        if std::env::var_os(ASKS).is_none() {
+            return;
+        }
+        let mut typed = typed;
+        let took = asks(&mut typed).map(|ask| ask("start it?"));
+        println!("TOOK {took:?}.");
+    }
+
+    /// Asks in a process of its own whose standard input and error are a terminal, or a
+    /// pipe where `false`, and types `answer` once the question stands there.
+    fn took(input: bool, error: bool, answer: &str) -> String {
+        use std::io::{Read as _, Write as _};
+        use std::process::{Command, Stdio};
+        // The two ends are open for each program that is started meanwhile.
+        static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _one = ONE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let nix::pty::OpenptyResult { master, slave } = nix::pty::openpty(None, None).unwrap();
+        let mut terminal = std::fs::File::from(master.try_clone().unwrap());
+        drop(master);
+        let end = |is_terminal: bool| match is_terminal {
+            true => Stdio::from(slave.try_clone().unwrap()),
+            false => Stdio::piped(),
+        };
+        let mut me = Command::new(std::env::current_exe().unwrap());
+        me.args(["--exact", "host::reads::tests::asks_once", "--nocapture"]);
+        me.args(["--test-threads", "1"]).env(ASKS, "1");
+        let mut me = me
+            .stdin(end(input))
+            .stderr(end(error))
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        drop(slave);
+        if let Some(mut pipe) = me.stdin.take() {
+            pipe.write_all(answer.as_bytes()).unwrap();
+        }
+        if input {
+            // Wherever the question comes out, or to the end of one that puts none.
+            let mut shown = Vec::new();
+            let mut pipe = me.stderr.take();
+            while !String::from_utf8_lossy(&shown).contains("Type yes: ") {
+                let mut some = [0; 256];
+                let read = match &mut pipe {
+                    Some(pipe) => pipe.read(&mut some),
+                    None => terminal.read(&mut some),
+                };
+                match read {
+                    Ok(n @ 1..) => shown.extend_from_slice(&some[..n]),
+                    _ => break,
+                }
+            }
+            terminal.write_all(answer.as_bytes()).unwrap();
+        }
+        let mut out = String::new();
+        let mut printed = me.stdout.take().unwrap();
+        printed.read_to_string(&mut out).unwrap();
+        me.wait().unwrap();
+        let took = out.split_once("TOOK ").expect(&out).1;
+        took.split_once('.').unwrap().0.to_owned()
+    }
+
+    /// The word yes alone is a yes, on a real terminal.
+    #[test]
+    fn only_the_word_yes_is_a_yes() {
+        assert_eq!(took(true, true, "yes\n"), "Some(true)");
+        for answer in [
+            "\n",
+            "y\n",
+            "Yes\n",
+            "YES\n",
+            "yes please\n",
+            " yes\n",
+            "yes \n",
+            "ja\n",
+            "no\n",
+            "1\n",
+            "\u{4}",
+        ] {
+            assert_eq!(took(true, true, answer), "Some(false)", "{answer:?}");
+        }
+    }
+
+    /// Where the question is not seen, or the answer is not typed, nobody is asked, though
+    /// a yes lies ready.
+    #[test]
+    fn nobody_is_asked_without_a_terminal() {
+        for (input, error) in [(false, true), (true, false), (false, false)] {
+            assert_eq!(took(input, error, "yes\n"), "None", "{input} {error}");
         }
     }
 

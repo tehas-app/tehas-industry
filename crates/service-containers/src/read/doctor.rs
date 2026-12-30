@@ -6,18 +6,20 @@
 use std::fs;
 
 use chrono::TimeDelta;
-use factory_read::{Facts, Fault, PORT, Record, RecordError, Road, facts};
+use factory_read::{Facts, Fault, Mark, PORT, Record, RecordError, Road, facts};
 use provision::create::{Runner, takes_reads};
 use provision::layout::{Layout, READ_FORWARD, READ_FORWARD_PORT};
 use provision::{Machines, Service, Target};
 use settings::Settings;
 
-use super::words::{NEXT, anew, line, long, time, told};
+use super::words::{By, NEXT, NO_MARK, anew, keys_left, line, long, once, time, told};
 use super::{ContainerKeys, SHOWN, is_here, known, over_https};
 use crate::fence;
 
 /// Has the hourly pass look now.
 const PASS_NOW: &str = "sudo systemctl start industry-read-pass.service";
+/// Where the pass says what keeps it from its end, with the step for that.
+const WHY: &str = "journalctl -u industry-read-pass.service where this line stays, which says why";
 const CREATE: &str = "sudo industry workshop create";
 /// The hourly pass has not looked for so long that it does not run.
 const LATE: TimeDelta = TimeDelta::hours(3);
@@ -68,6 +70,17 @@ pub fn doctor<R: Runner>(
     l: &Layout,
     s: &Settings,
 ) -> (Vec<String>, Vec<String>) {
+    told_by(r, machines, l, s, Mark::of_this_host)
+}
+
+/// [`doctor`] on a host whose mark is what `mark` gives. Without one no pass runs.
+pub(super) fn told_by<R: Runner>(
+    r: &R,
+    machines: &impl Machines,
+    l: &Layout,
+    s: &Settings,
+    mark: impl FnOnce() -> Option<Mark>,
+) -> (Vec<String>, Vec<String>) {
     let (mut wrong, mut notes) = (Vec::new(), Vec::new());
     let first = s.factories.keys().next().map_or("", String::as_str);
     let names = match known(l) {
@@ -95,6 +108,9 @@ pub fn doctor<R: Runner>(
     }
     if !https.is_empty() {
         wrong.extend(host_problems(r, machines, l));
+        if mark().is_none() {
+            wrong.push(NO_MARK.to_owned());
+        }
     }
     let list = fs::read_to_string(l.read_factories()).unwrap_or_default();
     // One whose record cannot be read has a line of its own below.
@@ -120,16 +136,25 @@ pub fn doctor<R: Runner>(
         let facts = facts(&l.read_records(), name);
         match &facts.road {
             Ok(Road::Mcp) => {
+                let has_reads = takes_reads(&f.tag, &r.kit_words());
+                // Without the interface no key is good there, and no pass can remove one.
                 let has_left = || {
-                    Record::has_first_step(&l.read_records(), name)
+                    has_reads && Record::has_first_step(&l.read_records(), name)
                         || has_keys && ContainerKeys(machines).has_any(name)
                 };
                 if has_left() {
                     let what = "it is read by MCP, and keys to its read port may have been left \
                                 by a step that was cut off";
-                    wrong.push(line(name, what, PASS_NOW));
+                    let next = match Record::may_land(&l.read_records(), name, facts.now) {
+                        // No pass ends it before.
+                        true => format!(
+                            "wait ten minutes, in which one more key may land there, then {PASS_NOW}"
+                        ),
+                        false => format!("{PASS_NOW}, then {WHY}"),
+                    };
+                    wrong.push(line(name, what, &next));
                 }
-                if shown.contains(name) && takes_reads(&f.tag, &r.kit_words()) {
+                if shown.contains(name) && has_reads {
                     let what = "it can be read over HTTPS, and is read by MCP";
                     let next = format!("sudo industry read on {name}, when you want it so");
                     notes.push(line(name, what, &next));
@@ -144,15 +169,18 @@ pub fn doctor<R: Runner>(
                 if names.is_some() {
                     let what = "nothing says how it is read, so it is not read";
                     wrong.push(line(name, what, "sudo industry init --units-only"));
+                } else if is_here(l) {
+                    wrong.extend(keys_left(&l.read_records(), name, &[]));
                 }
             }
             Err(e) => {
-                let said = told(&l.read_records(), name, &Fault::Record(e.clone()));
+                let said = told(&l.read_records(), name, &Fault::Record(e.clone()), By::Pass);
                 wrong.push(said.replacen(
                     &format!(". {NEXT}"),
                     &format!(", so it is not read. {NEXT}"),
                     1,
                 ));
+                wrong.extend(keys_left(&l.read_records(), name, &[]));
             }
         }
     }
@@ -178,15 +206,23 @@ fn host_problems<R: Runner>(r: &R, machines: &impl Machines, l: &Layout) -> Vec<
     out
 }
 
-/// A factory of HTTPS by its record and the last pass.
+/// A factory of HTTPS by its record and the last pass, and the keys that may be left there
+/// whatever that pass saw.
 fn of_https(l: &Layout, name: &str, facts: &Facts) -> Vec<String> {
+    let (mut out, shown) = of_its_reads(l, name, facts);
+    out.extend(keys_left(&l.read_records(), name, shown));
+    out
+}
+
+/// The lines on its reads, and the faults that have one.
+fn of_its_reads<'f>(l: &Layout, name: &str, facts: &'f Facts) -> (Vec<String>, &'f [Fault]) {
     let records = l.read_records();
     let Ok(Road::Https(road)) = &facts.road else {
-        return Vec::new();
+        return (Vec::new(), &[]);
     };
     let last = facts.last.as_ref();
     let faults = last.map_or(&[][..], |last| &last.faults);
-    let said = |fault: &Fault| told(&records, name, fault);
+    let said = |fault: &Fault| told(&records, name, fault, By::Pass);
     // What stopped its readers comes first, and is the one line.
     let stopped = match (&road.pin, &road.waiting) {
         (Some(_), _) if facts.is_compared == Some(true) => None,
@@ -204,11 +240,11 @@ fn of_https(l: &Layout, name: &str, facts: &Facts) -> Vec<String> {
                         more";
             let next =
                 format!("sudo industry read learn {name}, then sudo industry read keys {name}");
-            return vec![line(name, what, &next)];
+            return (vec![line(name, what, &next)], &[]);
         }
     };
     if let Some(stopped) = stopped {
-        return vec![match faults.first() {
+        let line = match faults.first() {
             Some(fault) => {
                 let said = said(fault);
                 let own = said
@@ -217,15 +253,16 @@ fn of_https(l: &Layout, name: &str, facts: &Facts) -> Vec<String> {
                 format!("factory {name}: {stopped}. The last pass: {own}")
             }
             None => line(name, &stopped, PASS_NOW),
-        }];
+        };
+        return (vec![line], &faults[..faults.len().min(1)]);
     }
-    let mut out: Vec<String> = faults.iter().map(said).collect();
+    let mut out = once(faults.iter().map(said).collect());
     let since = facts.now - last.map_or(road.compared, |last| last.at.max(road.compared));
     if since > LATE {
         let what = format!("no hourly pass has looked at its reads for {}", long(since));
         out.push(line(name, &what, PASS_NOW));
     }
-    out
+    (out, faults)
 }
 
 /// Whether the forwarder's `list` leads to the factory's machine as it is now.

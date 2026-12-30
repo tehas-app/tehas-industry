@@ -607,6 +607,8 @@ async fn a_key_that_the_record_names_is_never_cleared() {
     let passed = bench.host().pass(&bench.asked()).await;
     assert_eq!(passed, only(&[Did::Compared], &[Fault::Contradicts]));
     assert_eq!(bench.world().count("read-key remove"), 0);
+    // What the factory made for the order, if anything, is not known.
+    assert!(step_word(&bench).exists());
     bench.readers_read("a list that lies").await;
 }
 

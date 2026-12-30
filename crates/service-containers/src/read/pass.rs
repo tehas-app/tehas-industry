@@ -18,8 +18,8 @@ use provision::{Machines, Target};
 use tokio::time::timeout;
 
 use super::leave::{Stands, back};
-use super::words::{line, may_pass, told};
-use super::{But, ContainerKeys, files_out, over_https, person, write_list};
+use super::words::{By, keys_left, line, may_pass, once, step, told};
+use super::{But, ContainerKeys, files_out, known, over_https, person, write_list};
 
 /// How many factories are visited at once. Each step in a machine is a process
 /// of the host's, and each holds its thread.
@@ -52,8 +52,9 @@ pub struct Pass {
 }
 
 /// One pass over `factories`, the settings' own, on the host with the mark `mark`. Of
-/// a factory whose record says MCP it takes away what a cut step left: its line in the
-/// list, its keys and their files. What each visit saw is in its notes too, which the
+/// each factory whose record says MCP it asks for keys of this host's, whatever the host
+/// knows of one, and takes away what is left: them, their files and its line in the list.
+/// What each visit saw is in its notes too, which the
 /// doctor reads.
 pub fn pass<'s, M: Machines + Sync, B: Backend + Sync>(
     l: &Layout,
@@ -122,26 +123,49 @@ fn visited<M: Machines + Sync, B: Backend + Sync>(
     }
 }
 
+/// One factory, and the keys that may be left there whatever stopped the look at it.
 async fn visit<M: Machines + Sync, B: Backend + Sync>(
+    l: &Layout,
+    on: On<'_, M>,
+    backend: &B,
+    mark: &Mark,
+    f: &settings::Factory,
+) -> Pass {
+    let mut shown = Vec::new();
+    let mut pass = looked(l, on, backend, mark, f, &mut shown).await;
+    let records = l.read_records();
+    let record = Record::read(&records, &f.name, Utc::now());
+    // One that never had a record has no key. Of one that is read by MCP the pass over
+    // what was left tells itself.
+    let is_new = matches!(known(l), Ok(Some(names)) if !names.contains(&f.name));
+    if !(is_new || record.is_ok_and(|r| *r.road() == Road::Mcp)) {
+        pass.waits.extend(keys_left(&records, &f.name, &shown));
+    }
+    pass
+}
+
+/// Gives in `shown` the faults that have a line.
+async fn looked<M: Machines + Sync, B: Backend + Sync>(
     l: &Layout,
     (machines, project): On<'_, M>,
     backend: &B,
     mark: &Mark,
     f: &settings::Factory,
+    shown: &mut Vec<Fault>,
 ) -> Pass {
     let (records, name) = (l.read_records(), f.name.as_str());
     let mut pass = Pass::default();
     match Record::read(&records, name, Utc::now()).map(|r| r.road().clone()) {
         Ok(Road::Mcp) => {
-            pass.said = left_over(l, (machines, project), backend, mark, name).await;
-            return pass;
+            return left_over(l, (machines, project), backend, mark, name).await;
         }
         Ok(Road::Https(_)) => {}
         // One that shares a pin or a key is told by the pass itself, which clears
         // what it can.
         Err(RecordError::Shared { .. }) => {}
         Err(e) => {
-            pass.wrong.push(told(&records, name, &Fault::Record(e)));
+            pass.wrong
+                .push(told(&records, name, &Fault::Record(e), By::Pass));
             return pass;
         }
     }
@@ -204,11 +228,13 @@ async fn visit<M: Machines + Sync, B: Backend + Sync>(
             true => &mut pass.waits,
             false => &mut pass.wrong,
         };
-        to.push(told(&records, name, fault));
+        to.push(told(&records, name, fault, By::Pass));
     }
+    (pass.waits, pass.wrong) = (once(pass.waits), once(pass.wrong));
     if passed.faults.is_empty() {
         pass.good = 1;
     }
+    *shown = passed.faults;
     stopped_or_not(l, name, pass)
 }
 
@@ -224,7 +250,8 @@ fn stopped_or_not(l: &Layout, name: &str, mut pass: Pass) -> Pass {
 }
 
 /// The keys of a factory that is read by MCP are of a first step to HTTPS, or of a way
-/// back, that was cut off: they go at the factory, and then their files. A person's
+/// back, that was cut off: they go at the factory, and then their files. The factory's own
+/// list says whether there is one, as each trace of it on this host can be lost. A person's
 /// command that is at work has the record, and is left alone.
 async fn left_over<M: Machines + Sync, B: Backend + Sync>(
     l: &Layout,
@@ -232,63 +259,86 @@ async fn left_over<M: Machines + Sync, B: Backend + Sync>(
     backend: &B,
     mark: &Mark,
     name: &str,
-) -> Vec<String> {
+) -> Pass {
+    let mut pass = Pass::default();
     let records = l.read_records();
     let has_files = ContainerKeys(machines).has_any(name);
-    if !has_files && !Record::has_first_step(&records, name) {
-        return Vec::new();
-    }
-    let Ok(held) = Writing::take_now(&records, name) else {
-        return Vec::new();
+    let held = Writing::take_now(&records, name);
+    let road = held.as_ref().map_err(Clone::clone);
+    let road = road.and_then(|held| Ok(held.record(Utc::now())?.road().clone()));
+    let held = match (held, road) {
+        (Ok(held), Ok(Road::Mcp)) => held,
+        // A command that is at work, or that has just led it to HTTPS.
+        (_, Ok(_) | Err(RecordError::Busy)) => return pass,
+        (_, Err(e)) => {
+            let fault = Fault::Record(e);
+            pass.wrong.push(told(&records, name, &fault, By::LeftOver));
+            return pass;
+        }
     };
-    if !matches!(
-        held.record(Utc::now()).map(|r| r.road().clone()),
-        Ok(Road::Mcp)
-    ) {
-        return Vec::new();
-    }
     let may_land = Record::may_land(&records, name, Utc::now());
     let there = remove_keys(backend, &[name.to_owned()], mark).await;
-    let mut said = Vec::new();
     // How a command ended says nothing of the keys: a machine that is off ends it too.
-    // Only a removal that went well settles them, a release without the interface, or
-    // the time by which each has ended.
+    // Only a removal that went well settles them, or the time by which each has ended.
     let is_settled = match there.first() {
         None => !may_land,
         Some((_, why)) => {
             let api = timeout(SAYS, Factory::new(backend, name).api_outcome()).await;
             let is_without = matches!(api, Ok(ApiOutcome::Named(api)) if !api.has(FEATURE));
+            // Nothing says that a key is there, and nothing that none is.
+            let is_told = has_files || Record::has_first_step(&records, name);
+            if !is_told && !why.is_of_a_key_left() {
+                if !is_without {
+                    pass.said.push(format!(
+                        "factory {name}: it is read by MCP, and whether it has a key of this \
+                         host's to its read port is not known: {why}. The next hourly pass asks \
+                         it again"
+                    ));
+                }
+                return pass;
+            }
             let is_outlived = Record::has_outlived_keys(&records, name, Utc::now());
             let then = match is_without {
                 true => "The release that it runs has no read interface, so none is good there now",
                 false => "The next hourly pass asks it again",
             };
-            said.push(format!(
-                "factory {name}: its keys to the read port may be left there: {why}. {then}, and \
-                 each ends by itself within 90 days"
-            ));
-            is_without || is_outlived
+            let may_be_left = "its keys to the read port may be left there";
+            // What only a person mends is no end of a pass that is good.
+            match is_without || is_outlived || may_pass(why) {
+                // Said once, with the files. The word waits for a release with the interface.
+                true if is_without && !has_files => {}
+                true => pass.said.push(format!(
+                    "factory {name}: {may_be_left}: {why}. {then}, and each ends by itself within \
+                     90 days"
+                )),
+                false => {
+                    let what = format!("{may_be_left}: {why}");
+                    pass.wrong
+                        .push(line(name, &what, &step(&records, name, why, By::LeftOver)));
+                }
+            }
+            is_outlived
         }
     };
     // The files go whatever the factory says. The word is there before they do, or
     // nothing names keys that are left.
     if !is_settled
         && !Record::has_first_step(&records, name)
-        && let Err(why) = Record::first_step(&held)
+        && let Err(why) = Record::key_left(&held)
     {
-        said.push(format!("factory {name}: {why}"));
-        return said;
+        pass.said.push(format!("factory {name}: {why}"));
+        return pass;
     }
     let left = files_out(machines, project, &[(name.to_owned(), true)], Instant::now);
     if left.is_empty() && is_settled {
         Record::first_step_ended(&held);
     }
     if left.is_empty() && has_files {
-        said.push(format!(
+        pass.said.push(format!(
             "factory {name}: the files with keys that were left in the workshop's container are \
              removed"
         ));
     }
-    said.extend(left);
-    said
+    pass.said.extend(left);
+    pass
 }
