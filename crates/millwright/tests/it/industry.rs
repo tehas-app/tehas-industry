@@ -575,6 +575,7 @@ fn a_sweep_through_the_adapter_says_why_it_read_nothing() {
     write_exe(
         &dir.join("bin/industry-mcp"),
         "#!/usr/bin/env bash\n[ \"$1\" = status-sweep ] || exit 69\n\
+         if [ -n \"${MCP_SAYS:-}\" ]; then echo \"$MCP_SAYS\" >&2; exit 78; fi\n\
          if [ -n \"${MCP_REFUSE:-}\" ]; then\n  echo \"industry-mcp: factory_status: the MCP server refused the request: $MCP_REFUSE (MW_MCP_URL $MW_MCP_URL, MW_MCP_KEY_FILE ${MW_MCP_KEY_FILE##*/})\" >&2\n  exit 1\nfi\n\
          printf '%s\\n' \"$MCP_SWEEP\"\n",
     );
@@ -611,6 +612,14 @@ fn a_sweep_through_the_adapter_says_why_it_read_nothing() {
         "w1 unreadable | refused: industry-mcp: factory_status: the MCP server refused the request: 401 (MW_MCP_URL http://w1, MW_MCP_KEY_FILE INDUSTRY_MCP_KEY_W1)"
     );
     assert_eq!(swept(&dir, "w1"), "0");
+    // The note that this run has no gate is written first, and is not the reason.
+    let why = "industry-mcp: factory_status: the record of w1 is missing";
+    let (code, unread) = run(&[("MCP_SAYS", why)]);
+    assert_eq!(code, 1);
+    assert_eq!(
+        unread,
+        format!("w1 unreadable | no status (exit 78: {why})")
+    );
     let (code, read) = run(&[("MCP_SWEEP", "health pass\nfree 1\nqueued 2")]);
     assert_eq!(code, 0, "{read}");
     assert_eq!(read.split(';').next().unwrap(), "w1 ok | free 1, queued 2");

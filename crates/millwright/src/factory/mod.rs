@@ -226,12 +226,16 @@ fn say(why: impl std::fmt::Display) {
     eprintln!("millwright: {why}");
 }
 
+/// The words of a note that a run without the gate writes before it reads on. It is no
+/// reason why a read failed.
+pub(crate) const NO_GATE: &str = "no gate to industry's host";
+
 /// Says that `what` goes through industry's gate, which this run does not
 /// hold, and `so`, what it leaves undone. An agent session of the workshop
 /// holds none: the gate is a host's, above the agent's scope.
 fn no_gate(what: &str, so: &str) {
     say(format!(
-        "{what}: no gate to industry's host: MW_GATE is unset, as in an agent session of the \
+        "{what}: {NO_GATE}: MW_GATE is unset, as in an agent session of the \
          workshop, which holds none; {so}"
     ));
 }
