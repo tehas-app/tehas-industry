@@ -18,7 +18,7 @@ name: vendored
 on:
   pull_request:
   push:
-    branches: [main, v2.4]
+    branches: [main, v2.4, v2.5]
 permissions:
   contents: read
 concurrency:
