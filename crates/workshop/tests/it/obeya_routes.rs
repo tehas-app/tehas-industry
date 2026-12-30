@@ -1103,6 +1103,8 @@ struct Runs {
     later: Mutex<VecDeque<String>>,
     /// What `factory_status` answers.
     status: Mutex<Value>,
+    /// What is in doubt of each ticket's runs.
+    doubts: Mutex<Vec<factory_read::Doubt>>,
 }
 
 /// 406's console: colour, a progress line, and secrets.
@@ -1133,6 +1135,7 @@ impl Default for Runs {
             sized: AtomicBool::new(false),
             reads: Mutex::default(),
             later: Mutex::default(),
+            doubts: Mutex::default(),
             status: Mutex::new(
                 json!({"api": 1, "status": "pass", "time": "2026-11-21T09:30:00Z",
                 "cycles": [{"issue": 406, "running": true, "step": "implement",
@@ -1213,12 +1216,16 @@ impl Runs {
 }
 
 impl workshop::Consoles for Runs {
-    fn sessions(&self, n: u64) -> Fut<'_, factory_api::mcp::Sessions> {
-        Box::pin(async move { typed(self.page(n)) })
-    }
-
-    fn session_lines(&self, n: u64) -> Fut<'_, factory_api::mcp::SessionLines> {
-        Box::pin(async move { typed(self.page(n)) })
+    /// The first run without an end is the one at work here.
+    fn runs(&self, n: u64) -> Fut<'_, factory_read::TicketRuns> {
+        Box::pin(async move {
+            let lines: factory_api::mcp::SessionLines = typed(self.page(n))?;
+            let ended = |run: &&Value| run["ended"].as_str().is_some_and(|e| !e.is_empty());
+            let at_work = lines.sessions.iter().find(|run| !ended(run));
+            let at_work = at_work.map(|run| run["id"].as_str().unwrap().to_owned());
+            let doubts = self.doubts.lock().unwrap().clone();
+            Ok(factory_read::TicketRuns::new(lines, at_work, doubts))
+        })
     }
 
     fn session<'a>(&'a self, id: &'a str) -> Fut<'a, factory_api::mcp::SessionDetail> {
@@ -7298,6 +7305,160 @@ fn lines(from: usize, n: usize) -> String {
         .collect()
 }
 
+/// Every place that shows a ticket's runs, the console and the debug output, says each doubt
+/// there is of them. Where the last run is not known no older one is shown. A cycle at work
+/// is shown with the age of the word on it. What follows a first look goes on as ever.
+#[tokio::test]
+async fn each_place_that_shows_the_runs_says_what_is_in_doubt() {
+    use factory_read::Doubt;
+    let r = rig().await;
+    let session = r.session().await;
+    let doubt = |doubts: &[Doubt]| *r.runs.doubts.lock().unwrap() = doubts.to_vec();
+    let look = async |rest: &str| {
+        r.obeya(&session, "GET", &format!("ticket/406/{rest}"), None)
+            .await
+    };
+    let ends = |ended: &str| {
+        r.runs.sessions.lock().unwrap().get_mut(&406).unwrap()[0]["ended"] = json!(ended);
+    };
+    let time = chrono::DateTime::from_timestamp(1_792_485_967, 0);
+    // The doubt, whether it hides an ended run, whether it is said of a cycle at work.
+    let doubts = [
+        (Doubt::NoCycles, true, true),
+        (Doubt::OldCycles(time), true, true),
+        (Doubt::OldAtWork(time), false, true),
+        (Doubt::MaybeUnread, false, true),
+        (Doubt::OldList, false, false),
+        (Doubt::CutList(3), false, false),
+    ];
+    for (live, ended) in [(true, ""), (false, "2026-11-21T10:00:00Z")] {
+        ends(ended);
+        r.runs.console("one\n");
+        doubt(&[]);
+        let (status, sure) = look("session").await;
+        assert_eq!(
+            (status, &sure["text"], &sure["live"]),
+            (200, &json!("one\n"), &json!(live))
+        );
+        let (_, flow) = look("debug").await;
+        assert_eq!(flow["unread"], json!([]));
+        for (one, hides, of_live) in &doubts {
+            let what = format!("live {live}: {one:?}");
+            doubt(std::slice::from_ref(one));
+            let (_, flow) = look("debug").await;
+            assert_eq!(flow["unread"], json!(["factory_sessions"]), "{what}");
+            assert!(flow.to_string().contains("work-406-2"), "{what}");
+            let (status, body) = look("session").await;
+            let words = one.to_string();
+            if *hides {
+                assert_eq!(status, 502, "{what}");
+                let body = body.to_string();
+                assert!(
+                    body.contains("last run is not known") && body.contains(&words),
+                    "{body}"
+                );
+                assert!(!body.contains("work-406"), "{body}");
+                continue;
+            }
+            assert_eq!(status, 200, "{what}: {body}");
+            let is_said = !live || *of_live;
+            let before = if is_said {
+                format!("[industry: {words}]\n\n")
+            } else {
+                String::new()
+            };
+            assert_eq!(body["text"], format!("{before}one\n"), "{what}");
+            assert_eq!(
+                (&body["offset"], &body["next"]),
+                (&sure["offset"], &sure["next"])
+            );
+            // Further on there is no place to say it: a run at work is not followed then.
+            let (status, body) = look("session?offset=0").await;
+            if live && is_said {
+                assert_eq!(status, 502, "{what}");
+                assert!(body.to_string().contains(&words), "{body}");
+                assert!(body.get("live").is_none(), "{body}");
+            } else {
+                assert_eq!((status, &body["text"]), (200, &json!("one\n")), "{what}");
+            }
+        }
+    }
+    // Two of them are both said, with the time and the number.
+    doubt(&[Doubt::OldList, Doubt::CutList(3)]);
+    let text = look("session").await.1["text"].as_str().unwrap().to_owned();
+    assert!(
+        text.contains("list of runs is old") && text.contains("left 3 damaged"),
+        "{text}"
+    );
+    // A run without a console is no word that the ticket has none, while one may be missing.
+    r.runs.logs.lock().unwrap().remove("work-406-2");
+    assert_eq!(look("session").await.0, 502);
+    doubt(&[]);
+    assert_eq!(look("session").await.1, json!({"run": null}));
+}
+
+/// A status that grows old while a page follows the console: the next look says so in place
+/// of a further piece, and the console opened again has the line before it.
+#[tokio::test]
+async fn a_console_is_not_followed_on_an_old_word() {
+    let r = rig().await;
+    let session = r.session().await;
+    let look = async |query: String| {
+        let path = format!("ticket/406/session{query}");
+        r.obeya(&session, "GET", &path, None).await
+    };
+    r.runs.console("one\n");
+    let (status, first) = look(String::new()).await;
+    assert_eq!((status, &first["live"]), (200, &json!(true)));
+    let further = format!("?offset={}", first["next"]);
+    r.runs.console("one\ntwo\n");
+    let (status, next) = look(further.clone()).await;
+    assert_eq!((status, &next["text"]), (200, &json!("two\n")));
+    let since = chrono::DateTime::from_timestamp(1_792_485_967, 0);
+    let doubt = factory_read::Doubt::OldAtWork(since);
+    *r.runs.doubts.lock().unwrap() = vec![doubt.clone()];
+    let (status, body) = look(further).await;
+    assert_eq!(status, 502, "{body}");
+    assert!(body.to_string().contains(&doubt.to_string()), "{body}");
+    let (status, again) = look(String::new()).await;
+    assert_eq!((status, &again["live"]), (200, &json!(true)));
+    let text = again["text"].as_str().unwrap();
+    assert_eq!(text, format!("[industry: {doubt}]\n\none\ntwo\n"));
+}
+
+/// With words before it a full piece is no longer than one without, which is the most that
+/// Obeya takes, and nothing of the log is lost from where the piece says that it starts.
+/// One line alone that is longer than what the words leave is before that: a first look
+/// never shows the line that it starts in the middle of, for a secret in it would be cut.
+#[tokio::test]
+async fn words_before_a_console_take_nothing_from_it() {
+    let r = rig().await;
+    let session = r.session().await;
+    // A run that has ended: one at work is not followed while it is in doubt.
+    r.runs.sessions.lock().unwrap().get_mut(&406).unwrap()[0]["ended"] =
+        json!("2026-11-21T10:00:00Z");
+    *r.runs.doubts.lock().unwrap() = vec![factory_read::Doubt::OldList];
+    let look = async |query: String| {
+        let path = format!("ticket/406/session{query}");
+        r.obeya(&session, "GET", &path, None).await.1
+    };
+    let one_line = format!("{}\n", "x".repeat(workshop::CHUNK - 40));
+    for (log, least) in [(lines(0, 9000), workshop::CHUNK / 2), (one_line, 0)] {
+        r.runs.console(&log);
+        let mut piece = look(String::new()).await;
+        let text = piece["text"].as_str().unwrap();
+        assert!(text.len() <= workshop::CHUNK, "{}", text.len());
+        let mut shown = text.split_once("]\n\n").unwrap().1.to_owned();
+        let from = usize::try_from(piece["offset"].as_u64().unwrap()).unwrap();
+        while piece["next"].as_u64() < piece["size"].as_u64() {
+            piece = look(format!("?offset={}", piece["next"])).await;
+            shown.push_str(piece["text"].as_str().unwrap());
+        }
+        assert!(shown.len() >= least, "{}", shown.len());
+        assert_eq!(shown, log[from..]);
+    }
+}
+
 /// The size is asked once, as a long console is first shown, and only of a
 /// factory that leaves it out; a short console takes one read, and so does
 /// each look at what follows.
@@ -7482,6 +7643,35 @@ async fn a_session_console_opens_on_its_end_and_reads_on() {
         .obeya(&session, "GET", "ticket/406/session?offset=abc", None)
         .await;
     assert_eq!(status, 400, "{body}");
+}
+
+/// The log of a run that has ended is parted between two lines too while more of it follows:
+/// a secret in two halves is known in neither. Its last line is shown without an end.
+#[tokio::test]
+async fn the_rest_of_an_ended_console_is_parted_between_lines() {
+    let r = rig().await;
+    let session = r.session().await;
+    r.runs.sessions.lock().unwrap().get_mut(&406).unwrap()[0]["ended"] =
+        json!("2026-11-21T10:00:00Z");
+    let before = lines(0, workshop::CHUNK / lines(0, 1).len());
+    // The bound falls behind `ghp_a`, and neither half of that key is known as one.
+    let secret = "the key is ghp_abcdefghijklmnopqrstuvwxyz0123456789\n";
+    let half = &secret[..workshop::CHUNK - before.len()];
+    assert_eq!(half, "the key is ghp_a");
+    r.runs.console(&format!("{before}{secret}the last line"));
+    let look = async |offset: usize| {
+        let path = format!("ticket/406/session?offset={offset}");
+        r.obeya(&session, "GET", &path, None).await.1
+    };
+    let first = look(0).await;
+    assert_eq!(first["live"], false);
+    assert_eq!(first["next"], before.len());
+    assert_eq!(first["text"], before);
+    let rest = look(before.len()).await;
+    let text = rest["text"].as_str().unwrap();
+    assert!(!text.contains("bcdefghij"), "{text}");
+    assert!(text.starts_with("the key is ") && text.ends_with("\nthe last line"));
+    assert_eq!(rest["next"], rest["size"]);
 }
 
 #[tokio::test]

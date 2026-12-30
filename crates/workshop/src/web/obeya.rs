@@ -17,6 +17,7 @@ use queue::{Order, Pin};
 
 use super::streams::{Session, signed_out};
 use super::*;
+use factory_read::ReadError;
 use port_site::targets::target_of;
 use port_site::{callers, pass};
 use tehas_ports::{Outcome, Ref, TargetName, TicketDigest, TicketKey};
@@ -1543,11 +1544,15 @@ impl App {
     }
 
     /// `GET .../ticket/<n>/session?offset=<bytes>`: a chunk of the console
-    /// of the run the factory is on for open ticket `n`, building or
-    /// planning, else of its last run, cleaned for a page (`crate::console`).
+    /// of the cycle the factory is on for open ticket `n`, else of the
+    /// ticket's last run, cleaned for a page (`crate::console`).
     /// Without an offset it is the end of the console; with one, what
     /// follows it. `{"run": null}` when the ticket has no run with a
-    /// console.
+    /// console. Which run is the last one is `factory_read::TicketRuns`'s
+    /// word: where that is not known the person is told so, and what else is
+    /// in doubt the first look says before the text. A look with an offset
+    /// has no place for it: a run at work that is in doubt is followed no
+    /// further, so that nobody reads "live" on an old word.
     async fn obeya_session(&self, f: &str, n: &str, query: Option<&str>) -> Response<Out> {
         use crate::console;
         let (t, setup, n) = match self.ticket_of(f, n) {
@@ -1575,30 +1580,48 @@ impl App {
             return error(StatusCode::SERVICE_UNAVAILABLE, UNREAD_CONSOLE);
         };
         let read = async {
-            let Some(run) = console::current_run(&c.sessions(n).await?, n)? else {
-                return Ok(json!({ "run": null }));
+            let (run, doubts) = match c.runs(n).await?.last() {
+                Ok(Some(last)) => last,
+                Ok(None) => return Ok(Ok(json!({ "run": null }))),
+                Err(why @ ReadError::NotKnown(_)) => return Ok(Err(why.to_string())),
+                Err(e) => return Err(e.to_string()),
             };
             let logs = match run.logs.clone() {
                 Some(l) => l,
                 None => c.session(&run.id).await?.logs,
             };
             if !console::has_log(&logs, console::LOG) {
-                return Ok(json!({ "run": null }));
+                // That there is no console is not said where a newer run may have one.
+                let doubt = doubts.into_iter().next();
+                let unsure = |doubt| ReadError::NotKnown(doubt).to_string();
+                return Ok(doubt.map_or(Ok(json!({ "run": null })), |d| Err(unsure(d))));
             }
-            let got = console::chunk(c.as_ref(), &run.id, offset).await?;
+            if offset.is_some()
+                && run.live
+                && let Some(doubt) = doubts.first()
+            {
+                return Ok(Err(doubt.to_string()));
+            }
+            let before = offset.map_or_else(|| console::before(&doubts), |_| String::new());
+            let most = console::CHUNK - before.len();
+            let got = console::chunk(c.as_ref(), &run.id, offset, most).await?;
             let more = run.live || got.more;
-            let s = console::shown(&got.text, got.start, more, offset.is_none());
-            Ok::<_, String>(json!({
+            let s = console::shown(most, &got.text, got.start, more, offset.is_none());
+            Ok::<_, String>(Ok(json!({
                 "run": run.id,
                 "live": run.live,
                 "offset": s.offset,
                 "next": s.next,
                 "size": got.size,
-                "text": s.text,
-            }))
+                "text": format!("{before}{}", s.text),
+            })))
         };
         match tokio::time::timeout(CONSOLE_WAIT, read).await {
-            Ok(Ok(v)) => json_answer(StatusCode::OK, &v),
+            Ok(Ok(Ok(v))) => json_answer(StatusCode::OK, &v),
+            Ok(Ok(Err(why))) => error(
+                StatusCode::BAD_GATEWAY,
+                &format!("{UNREAD_CONSOLE} It is not shown because {why}."),
+            ),
             Ok(Err(e)) => {
                 eprintln!("industry-workshop: {f} #{n}: the session console: {e}");
                 error(StatusCode::BAD_GATEWAY, UNREAD_CONSOLE)

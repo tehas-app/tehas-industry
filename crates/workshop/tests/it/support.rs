@@ -211,9 +211,21 @@ impl Reads {
 
     /// `factory` as the watch reads it, with its MCP server at `url`.
     pub fn factory(&self, factory: &str, url: &str) -> factory_read::Factory {
+        self.factory_of(Reader::Watch, factory, url)
+    }
+
+    /// The record of `factory` says MCP again.
+    pub fn go_back_to_mcp(&self, factory: &str) {
+        let held = Writing::take_now(&self.records(), factory).unwrap();
+        let without = factory_read::Features::Without;
+        Record::back_to_mcp(&held, without, chrono::Utc::now()).unwrap();
+    }
+
+    /// The same as `reader` reads it.
+    pub fn factory_of(&self, reader: Reader, factory: &str, url: &str) -> factory_read::Factory {
         let mcp = (url.to_owned(), redact::Secret::new(testing::fake_mcp::KEY));
         let (records, keys) = (self.records(), self.keys());
-        factory_read::Factory::new(records, factory, Reader::Watch, keys, Some(mcp))
+        factory_read::Factory::new(records, factory, reader, keys, Some(mcp))
     }
 
     /// The record of `factory` says HTTPS from here on, at `fake`.
