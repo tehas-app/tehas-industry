@@ -107,12 +107,20 @@ impl Reads {
 
     /// After it has ended, `well` or not.
     pub fn after(self, l: &Layout, well: bool) -> Result<(), String> {
-        let (machine, back) = match self {
-            Reads::Destroy(machine) if well => (machine, false),
-            Reads::Back(machine) => (machine, true),
-            Reads::Nothing | Reads::Destroy(_) => return Ok(()),
+        let Some((machine, back)) = self.left(well) else {
+            return Ok(());
         };
         after_on(l, &machine.on().machines(), &machine, back)
+    }
+
+    /// The machine with something left to do, and whether it is one that moved back. A
+    /// destroy that did not go `well` leaves nothing; a move is looked at however it ended.
+    fn left(self, well: bool) -> Option<(Machine, bool)> {
+        match self {
+            Reads::Destroy(machine) if well => Some((machine, false)),
+            Reads::Back(machine) => Some((machine, true)),
+            Reads::Nothing | Reads::Destroy(_) => None,
+        }
     }
 }
 
@@ -649,6 +657,21 @@ mod tests {
         ));
     }
 
+    /// A move back is looked at however the command ended, and a command that has nothing to
+    /// do with the reads never.
+    #[test]
+    fn a_move_back_is_looked_at_however_it_ended() {
+        let (_dir, l) = host();
+        before(&l, "create acme-web");
+        to_https(&l);
+        for well in [true, false] {
+            let moved = before(&l, "upgrade acme-web --tag v2.3.1").left(well);
+            let (machine, back) = moved.expect("the reads are to be led to MCP");
+            assert_eq!((machine.name.as_str(), back), (NAME, true), "{well}");
+            assert!(Reads::Nothing.left(well).is_none(), "{well}");
+        }
+    }
+
     /// A destroy that did not go through forgets nothing.
     #[test]
     fn a_failed_destroy_leaves_the_record() {
@@ -658,11 +681,11 @@ mod tests {
         reads.after(&l, false).unwrap();
         assert_eq!(road(&l), Ok(Road::Mcp));
         // One over MCP has nothing in the container and no line.
-        let Reads::Destroy(machine) = before(&l, "destroy acme-web --delete-disk") else {
-            panic!("no destroy");
-        };
+        let well = before(&l, "destroy acme-web --delete-disk").left(true);
+        let (machine, back) = well.expect("the record is left to clear");
+        assert_eq!((machine.name.as_str(), back), (NAME, false));
         let none = provision::FakeMachines::new();
-        after_on(&l, &none, &machine, false).unwrap();
+        after_on(&l, &none, &machine, back).unwrap();
         assert_eq!(road(&l), Err(RecordError::Missing));
         before(&l, "create acme-web");
         assert_eq!(road(&l), Ok(Road::Mcp));
