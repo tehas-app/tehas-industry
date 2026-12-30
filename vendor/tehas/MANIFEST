@@ -2,9 +2,9 @@
 # `cargo xtask tehas pull <tag>`. Never edit this folder by hand:
 # run the step with the new tag. `cargo xtask tehas check` pulls
 # the tag again and compares.
-tag v2.3.3
-commit 855084841569460ce35363d15b60a491ac89f2c5
-release tehas-v2.3.3-linux-x86_64.tar.gz 8821e3f6b714702b9565c2952ede6da8019902fedd5c4f33b3101208ff7e8da5
+tag v2.3.4
+commit 372ada33742314e88127bb8f681cc47ff34dbab2
+release tehas-v2.3.4-linux-x86_64.tar.gz a7fe8503298d1fe41226b1ba4452a198486db3973a238f8629f86c60c01cf283
 file c0e69c21a78b60c7163402ee00848dab851eaad9eb21d67e04f56e1feae08f72 LICENSE
 file 3b3e4fbb91a6f6d370cfa5997962790851f2fe1c68931aacbba1ed6a9bc1231e NOTICE
 file a2010f343487d3f7618affe54f789f5487602331c0a8d03f49e9a7c547cf0499 api/LICENSE
