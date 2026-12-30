@@ -198,7 +198,7 @@ fn command(d: &Checkout, tag: &str) -> (i32, String) {
 }
 
 /// The program of the machines, which the tests stand in for.
-const MACHINES: &str = "incus";
+pub(super) const MACHINES: &str = "incus";
 
 /// `command`, with the host's `industry` user holding `industry_uid`: a
 /// law gives the test's own uid when the caller is meant to be that user,

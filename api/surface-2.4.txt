@@ -43,6 +43,8 @@ command industry millwright
 command industry millwright-gate
 command industry pool
 command industry pool set
+command industry queue
+command industry queue check
 command industry secrets
 command industry secrets list
 command industry secrets renew
@@ -59,6 +61,7 @@ command industry workshop
 command industry workshop create
 exit industry 0
 exit industry 1
+exit industry 2
 exit industry 64
 exit industry 75
 exit industry 77
@@ -719,6 +722,8 @@ flag industry pool set --no-budget
 flag industry pool set --repo
 flag industry pool set --tokens-per-day
 flag industry pool set --tokens-per-month
+flag industry queue check --json
+flag industry queue check --repo
 flag industry secrets list --factory
 flag industry secrets set --factory
 flag industry secrets unset --factory

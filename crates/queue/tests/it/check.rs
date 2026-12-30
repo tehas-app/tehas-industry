@@ -23,6 +23,15 @@ fn refused(text: Option<&str>) -> String {
     r.not_read.unwrap()
 }
 
+/// Only a file that was not written here says both.
+#[test]
+fn a_report_that_moves_and_was_not_read_was_not_read() {
+    let mut r: Report = serde_json::from_str(&moving(NOW)).unwrap();
+    assert_eq!(code(&r), 0);
+    r.not_read = Some("a test".into());
+    assert_eq!((r.verdict, code(&r)), (Verdict::Moving, 2));
+}
+
 #[test]
 fn a_report_counts_for_ten_minutes_either_way() {
     let oldest = OLDEST_REPORT as i64;

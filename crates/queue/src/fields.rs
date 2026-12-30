@@ -293,6 +293,17 @@ impl Refused {
         news
     }
 
+    /// The links, by issue and blocker, that GitHub refused to take back and
+    /// that are left alone at `now`.
+    pub fn stays(&self, now: i64) -> std::collections::BTreeSet<(u64, u64)> {
+        let held = self.by.iter().filter(|(_, r)| now < r.until);
+        held.filter_map(|(&(issue, part), _)| match part {
+            Part::Remove(on) => Some((issue, on)),
+            Part::Type | Part::Add(_) => None,
+        })
+        .collect()
+    }
+
     /// Forgets every refusal no longer held at `now` and every write the
     /// caller no longer wants, so what is kept stays as small as what is
     /// refused.

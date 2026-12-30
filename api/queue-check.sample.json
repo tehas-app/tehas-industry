@@ -1,0 +1,54 @@
+{
+  "api": 1,
+  "factory": "shop",
+  "read_at": 1799999940,
+  "verdict": "dead_ends",
+  "roots": [
+    {
+      "issue": 4,
+      "why": "question",
+      "holds": [
+        3
+      ]
+    }
+  ],
+  "cycles": [
+    {
+      "ask": {
+        "cycle": [
+          1,
+          2,
+          1
+        ],
+        "cut": {
+          "from": 1,
+          "on": 2
+        },
+        "by": [
+          "person_link"
+        ]
+      },
+      "holds": []
+    }
+  ],
+  "take_back": [
+    {
+      "from": 6,
+      "on": 5
+    }
+  ],
+  "unread": [
+    9
+  ],
+  "not_read": null,
+  "stays": [
+    {
+      "from": 8,
+      "on": 7
+    }
+  ],
+  "limit": {
+    "plan": null,
+    "places": null
+  }
+}

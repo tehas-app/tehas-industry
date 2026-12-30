@@ -32,8 +32,8 @@ pub use line::{Line, columns, gather as line_gather, read};
 pub use liveness::{
     ALERTS_KEPT, ANSWER_MAX, FactoryReading, LIVENESS, PULL, PULL_ALERT, PULL_WHY, Probe,
     RESTART_WINDOW, RESTARTS, Reading as LivenessReading, Restarts, Service, State, Verdict,
-    factory_alerts, gather as liveness_gather, load as liveness_load, parts, pull_verdict,
-    read_show, step, verdicts,
+    factory_alerts, file as workshop_file, gather as liveness_gather, load as liveness_load, parts,
+    pull_verdict, read_show, step, verdicts,
 };
 pub use refused::{keep_last, lines};
 pub use reviews::{

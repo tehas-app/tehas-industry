@@ -917,6 +917,19 @@ async fn queue_route_says_why_a_stale_status_shows_no_next_start() {
     }
 }
 
+/// The last sync's report is the millwright's (`mill.rs`), and no browser's.
+#[tokio::test]
+async fn queue_route_leaves_the_last_sync_s_report_out() {
+    let s = rig().await;
+    let report = queue::report(FACTORY, 7, &Default::default(), Err("a test".into()));
+    s.app.board().report_read(FACTORY, report);
+    let path = format!("/api/{FACTORY}/queue");
+    let (status, body) = s.ask("GET", &path, None, None).await;
+    let queue: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!((status, queue.get("report")), (200, None), "{body}");
+    assert!(queue.get("paused").is_some(), "{body}");
+}
+
 #[tokio::test]
 async fn queue_route_says_when_github_was_read_and_a_failed_sync_keeps_it() {
     let s = rig().await;

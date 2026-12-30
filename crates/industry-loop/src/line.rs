@@ -7,7 +7,7 @@ use queue::line::{Column, Record};
 use settings::Settings;
 pub use wire::Line;
 
-use crate::liveness::Probe;
+use crate::liveness::{Probe, file};
 
 /// Where the workshop keeps the latest record of `factory`, in its
 /// container, whose workshop keeps its state in `state` (`Probe::state`).
@@ -37,12 +37,10 @@ pub async fn gather<P: Probe>(probe: &P, settings: &Settings) -> Vec<Line> {
     };
     let mut out = Vec::new();
     for name in &workshop.factories {
-        let cat = ["cat".to_owned(), record_path(probe.state(), name)];
-        let read = match probe.exec(&cat).await {
-            Ok(o) if o.ok() => read(name, &String::from_utf8_lossy(&o.stdout)),
+        let read = match file(probe, record_path(probe.state(), name)).await {
+            Ok(text) => read(name, &text),
             // Before its first pass there is no file, which is no fault.
-            Ok(o) => Err(format!("no line record read: {}", o.failure())),
-            Err(e) => Err(format!("no line record read: {e}")),
+            Err(why) => Err(format!("no line record read: {why}")),
         };
         out.push(match read {
             Ok(r) => Line {

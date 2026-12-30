@@ -1298,6 +1298,7 @@ async fn serve(s: Serve, handed: Option<SignIn>, sockets: workshop::HandedSocket
             Arc::clone(&app),
             Arc::clone(&store),
             w,
+            s.state.clone(),
         ));
     }
     tokio::spawn(workshop_sync::keep_status(

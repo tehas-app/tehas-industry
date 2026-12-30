@@ -397,6 +397,16 @@ pub trait Probe {
     fn exec(&self, args: &[String]) -> impl Future<Output = io::Result<Output>> + Send;
 }
 
+/// The text of the file at `path` in the workshop's container, or why there is
+/// none: the container was not asked, or the read there failed.
+pub async fn file<P: Probe>(probe: &P, path: String) -> Result<String, String> {
+    match probe.exec(&["cat".to_owned(), path]).await {
+        Ok(o) if o.ok() => Ok(String::from_utf8_lossy(&o.stdout).into_owned()),
+        Ok(o) => Err(o.failure()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
 /// What the check reads this turn, of the factories of `[workshop]`. None
 /// without `[workshop]`: there is nothing to check.
 pub async fn gather<P: Probe>(probe: &P, settings: &Settings) -> Option<Reading> {
@@ -415,15 +425,8 @@ pub async fn gather<P: Probe>(probe: &P, settings: &Settings) -> Option<Reading>
     let mut factories = Vec::new();
     for name in &workshop.factories {
         let max_age = max_age(settings, name, workshop.pass_minutes);
-        let cat = ["cat".to_owned(), beat_path(probe.state(), name)];
-        let beat = match probe.exec(&cat).await {
-            Ok(out) if out.ok() => Ok(String::from_utf8_lossy(&out.stdout).into_owned()),
-            Ok(out) => Err(format!(
-                "its liveness file does not read: {}",
-                out.failure()
-            )),
-            Err(e) => Err(format!("its liveness file does not read: {e}")),
-        };
+        let beat = file(probe, beat_path(probe.state(), name)).await;
+        let beat = beat.map_err(|why| format!("its liveness file does not read: {why}"));
         factories.push(FactoryReading {
             name: name.clone(),
             max_age,

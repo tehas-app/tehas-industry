@@ -246,6 +246,13 @@ impl Board {
         let _ = self.changes.send(Change::Queue(factory.to_owned()));
     }
 
+    /// The last sync's report on the queue of `factory`.
+    pub fn report_read(&self, factory: &str, report: queue::Report) {
+        if let Some(tab) = self.tabs.get(factory) {
+            lock(&tab.synced).report = Some(report);
+        }
+    }
+
     /// What `industry status --json` printed last, if it has been read.
     pub fn status(&self) -> Option<Status> {
         lock(&self.status).clone()
@@ -424,6 +431,9 @@ pub struct Synced {
     pub held: BTreeMap<u64, String>,
     /// Why the labels are left as they are, when the last sync failed.
     pub paused: Option<String>,
+    /// Why the queue stands still, or that it does not, by the last sync, a
+    /// failed one too ([`crate::standing::report`]).
+    pub report: Option<queue::Report>,
     /// What the line's record takes from the last sync: each open issue's
     /// creation, and the cycles the factory said were running.
     pub created: BTreeMap<u64, i64>,

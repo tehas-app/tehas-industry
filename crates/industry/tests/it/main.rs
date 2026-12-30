@@ -17,6 +17,7 @@ mod obeya_guide;
 mod om;
 mod om_kept;
 mod plugin_command;
+mod queue_check;
 mod refused_command;
 mod root_loads;
 mod secrets_dir;

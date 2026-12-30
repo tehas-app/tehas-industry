@@ -321,3 +321,20 @@ fn what_is_not_wanted_or_held_any_more_is_forgotten() {
     r.forget(|_, _| true, NOW + REFUSED_HOLD_SECS);
     assert!(r.is_empty());
 }
+
+#[test]
+fn the_links_that_stay_are_the_refused_retractions_while_they_are_held() {
+    let mut refused = Refused::default();
+    for (issue, part) in [
+        (1, Part::Type),
+        (2, Part::Add(9)),
+        (3, Part::Remove(9)),
+        (4, Part::Remove(8)),
+    ] {
+        let hold = if issue == 4 { 10 } else { 100 };
+        assert!(refused.refused(issue, part, "seen".to_owned(), 1000, hold));
+    }
+    assert_eq!(refused.stays(1009), [(3, 9), (4, 8)].into());
+    assert_eq!(refused.stays(1010), [(3, 9)].into());
+    assert!(refused.stays(1100).is_empty());
+}

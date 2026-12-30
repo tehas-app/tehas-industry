@@ -1,0 +1,226 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/tehas-app/tehas-industry/api/queue-check.schema.json",
+  "title": "industry queue check --json",
+  "description": "What industry queue check --json prints, version 1: why one factory's queue stands still, by the report of the workshop's last sync. Within version 1 a field or a value is only added. A reader ignores a field it does not know and treats a value it does not know as unknown. Every object is closed, so a field industry adds is added here too. crates/industry/tests/it/queue_check.rs checks queue-check.sample.json beside this file against it, and that the command prints the sample. The numbers are of issues of the factory's repository, the times seconds since the epoch.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "api",
+    "factory",
+    "read_at",
+    "verdict",
+    "roots",
+    "cycles",
+    "take_back",
+    "unread",
+    "not_read",
+    "stays",
+    "limit"
+  ],
+  "properties": {
+    "api": {
+      "const": 1
+    },
+    "factory": {
+      "type": "string"
+    },
+    "read_at": {
+      "type": "integer",
+      "description": "When the queue was read; when it was asked, where it was not."
+    },
+    "verdict": {
+      "enum": [
+        "moving",
+        "dead_ends",
+        "not_read"
+      ],
+      "description": "The command ends with 0, 1 and 2 for them."
+    },
+    "roots": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/root"
+      },
+      "description": "The held issues that hold another one."
+    },
+    "cycles": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/circle"
+      }
+    },
+    "take_back": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/pair"
+      },
+      "description": "The links that the next sync takes back by itself: only industry's app wrote them."
+    },
+    "stays": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/pair"
+      },
+      "description": "The links that the code host refused to take back."
+    },
+    "unread": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/issue"
+      },
+      "description": "The open issues that did not read."
+    },
+    "not_read": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "Why the queue was not read. Then there is no root, no cycle and no link to take back; `unread`, `stays` and `limit` are said beside it."
+    },
+    "limit": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "plan",
+        "places"
+      ],
+      "description": "The graphs with more issues than industry looks through. Each says nothing then.",
+      "properties": {
+        "plan": {
+          "$ref": "#/$defs/many"
+        },
+        "places": {
+          "$ref": "#/$defs/many"
+        }
+      }
+    }
+  },
+  "$defs": {
+    "issue": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "pair": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "from",
+        "on"
+      ],
+      "properties": {
+        "from": {
+          "$ref": "#/$defs/issue"
+        },
+        "on": {
+          "$ref": "#/$defs/issue"
+        }
+      },
+      "description": "from waits on on."
+    },
+    "root": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "issue",
+        "why",
+        "holds"
+      ],
+      "properties": {
+        "issue": {
+          "$ref": "#/$defs/issue"
+        },
+        "why": {
+          "enum": [
+            "question",
+            "person",
+            "elsewhere",
+            "unreadable",
+            "approval",
+            "stopped"
+          ]
+        },
+        "holds": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/issue"
+          }
+        }
+      }
+    },
+    "circle": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "ask",
+        "holds"
+      ],
+      "properties": {
+        "ask": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "cycle",
+            "cut",
+            "by"
+          ],
+          "properties": {
+            "cycle": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/issue"
+              },
+              "description": "The issues that wait on each other, round to the first again."
+            },
+            "cut": {
+              "$ref": "#/$defs/pair",
+              "description": "The link that a person has to cut."
+            },
+            "by": {
+              "type": "array",
+              "items": {
+                "enum": [
+                  "marker",
+                  "person_link",
+                  "app_link",
+                  "unknown_link",
+                  "part",
+                  "app_link_stays"
+                ]
+              },
+              "description": "Who wrote that link."
+            }
+          }
+        },
+        "holds": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/issue"
+          },
+          "description": "What else waits on them."
+        }
+      }
+    },
+    "many": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": false,
+      "required": [
+        "found",
+        "most"
+      ],
+      "properties": {
+        "found": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "most": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    }
+  }
+}

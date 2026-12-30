@@ -50,6 +50,8 @@ pub fn checked(factory: &str, text: Option<&str>, now: i64) -> Report {
 /// What a command that prints `report` ends with. The one place that says it.
 pub fn code(report: &Report) -> u8 {
     match report.verdict {
+        // A report that says both is not one that was made here.
+        Verdict::Moving if report.not_read.is_some() => 2,
         Verdict::Moving => 0,
         Verdict::DeadEnds => 1,
         Verdict::NotRead => 2,

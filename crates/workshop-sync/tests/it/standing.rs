@@ -69,6 +69,7 @@ struct Sync {
     takes_back: bool,
     counted: BTreeMap<u64, Vec<u64>>,
     stays: BTreeSet<(u64, u64)>,
+    taken: BTreeSet<(u64, u64)>,
 }
 
 impl Sync {
@@ -79,6 +80,7 @@ impl Sync {
             takes_back: true,
             counted: BTreeMap::new(),
             stays: BTreeSet::new(),
+            taken: BTreeSet::new(),
         }
     }
 
@@ -88,6 +90,7 @@ impl Sync {
             repo: REPO,
             view: &self.view,
             takes_back: self.takes_back,
+            taken: &self.taken,
             counted: &self.counted,
             stays: &self.stays,
         }
@@ -195,6 +198,33 @@ fn what_the_report_takes_back_is_what_the_fields_pass_takes_back() {
         .collect();
     assert_eq!(pass, [(1, 2), (5, 2), (6, 2)]);
     assert_eq!(pairs(&s.report().take_back), pass);
+}
+
+/// What the pass after the read has taken back holds nothing, whether the pass
+/// went on or stopped. The epic #1, #3 by the App and #4 by a person wait on #2.
+#[test]
+fn a_link_that_is_gone_already_is_not_said() {
+    let mut view = loose(vec![
+        at(2, State::NeedsApproval),
+        waits(3, &[2]),
+        waits(4, &[2]),
+    ]);
+    view.epics = [epic(1, vec![])].into();
+    let issues = [
+        issue(1, &[(2, APP)]),
+        issue(2, &[]),
+        issue(3, &[(2, APP)]),
+        issue(4, &[(2, PERSON)]),
+    ];
+    let mut s = Sync::new(&issues, view);
+    s.taken = [(1, 2), (3, 2), (4, 2)].into();
+    for goes_on in [true, false] {
+        s.takes_back = goes_on;
+        assert_eq!(s.edges(), [(4, 2, By::PersonLink)], "{goes_on}");
+        let r = s.report();
+        assert_eq!((r.take_back.len(), r.stays.len()), (0, 0), "{r:?}");
+        assert_eq!(r.roots[0].holds, [4]);
+    }
 }
 
 /// #3 has the App's link to #2, which needs approval, and so has the epic #1.

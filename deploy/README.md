@@ -400,6 +400,15 @@ names the settings to read the lists against, the same files the other
 commands take; none named, the host's own settings answer. A host whose
 settings name no `[workshop]` says no lists and asks nothing of any
 container.
+`industry queue check <factory> --repo DIR` says why that factory's queue
+stands still, or that it does not: each issue that only a person can free and
+that holds others, with those; for issues that wait on each other, a circle and
+the one link that a person has to cut; and the links that the workshop's next
+sync takes back by itself. An issue that waits for approval and holds no other
+is no dead end, so 0 does not mean that an issue can start. It reads the report that
+the last sync left in the workshop's container and changes nothing. It ends
+with 0 where the queue has no dead end, 1 where it has, and 2 where it was not
+read.
 
 ### Docker on the host
 

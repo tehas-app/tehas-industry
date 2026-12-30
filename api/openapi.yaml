@@ -1328,5 +1328,7 @@ components:
       $ref: "status.schema.json"
     ViewList:
       $ref: "view-list.schema.json"
+    QueueCheck:
+      $ref: "queue-check.schema.json"
     ChatCatalog:
       $ref: "chat-catalog.schema.json"
