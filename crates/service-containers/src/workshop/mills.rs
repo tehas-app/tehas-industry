@@ -409,6 +409,7 @@ pub(super) fn units(
                 .replace("@ROWS@", super::ADAPTER_ROWS)
                 .replace("@READS@", crate::read::IN_CONTAINER)
                 .replace("@READ_RECORD@", &crate::read::record_shown(factory))
+                .replace("@READ_RECORDS@", crate::read::SHOWN)
                 .replace("@HOSTS@", crate::fence::HOSTS)
                 .replace("@FACTORY@", factory)
                 .replace("@UNREACHED@", &unreached)
@@ -446,7 +447,7 @@ pub(super) fn puts(mills: &[Mill], models: &str, secrets: &[(String, String)]) -
             Some(own("home/.pi/agent/models.json", models.to_owned())),
             Some(own(
                 &format!("home/.config/millwright/{f}.env"),
-                super::agent_factory_env(f, &mill.settings(), &mill.keys()),
+                super::agent_factory_env(f, &mill.settings(), &mill.keys(), &mill.read_keys()),
             )),
             value.map(|(_, v)| own(&format!("keys/{key}"), format!("{}\n", v.trim_end()))),
         ]

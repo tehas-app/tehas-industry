@@ -1,7 +1,10 @@
-//! `industry-mcp`: call a factory's read-only MCP server from a script.
+//! `industry-mcp`: read a factory from a script, over its read-only MCP server
+//! or, where the factory's record says so, its read interface over HTTPS.
 //!
 //! The URL comes from `MW_MCP_URL` and the key from the file
-//! `MW_MCP_KEY_FILE`, never from the command line (rule 5). Beside `call`,
+//! `MW_MCP_KEY_FILE`, never from the command line (rule 5). In a session of the
+//! workshop's `MW_READ_RECORDS` names the folder with the factory's record and
+//! `MW_READ_KEYS` that with the session's own keys (`factory-read`). Beside `call`,
 //! it has the skill's adapter verbs that have a tool, in the words the
 //! adapter's SSH path prints.
 //!
@@ -21,13 +24,16 @@
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::Arc;
 use std::time::Duration;
 
 use factory_api::mcp as answers;
+use factory_read::{Factory, ReadError, Reader, Reads};
 use mcp::chat::{self, Answer, Chat, ChatError};
-use mcp::{Client, FactoryTool, McpError, SessionsAsk, ToolArgs, verbs};
+use mcp::{FactoryTool, McpError, SessionsAsk, ToolArgs, verbs};
 use millwright::{NotRead, Records, Store};
 use net::now;
+use redact::Secret;
 use serde_json::Value;
 
 const USAGE: &str = "usage: industry-mcp call <tool> [<json args>]
@@ -87,6 +93,11 @@ const USAGE: &str = "usage: industry-mcp call <tool> [<json args>]
                 does the same
   MW_MCP_URL       the factory's MCP URL: https, or plain http to a local address
   MW_MCP_KEY_FILE  a file that holds the key, readable by its owner only
+  MW_READ_RECORDS  a folder with the record that says how the factory
+                   MW_FACTORY is read, which the workshop sets in pi's
+                   environment. Over HTTPS there are no tools to call by name
+                   and no health page. Unset, the factory is read over MCP
+  MW_READ_KEYS     the folder of the keys for that, set beside it
   MW_SETTINGS_DIR  a directory holding industry.toml, for the two millwright
                    verbs: the index, millwright's login and the factories
   MW_MILLWRIGHT_LOGIN  the app's login (<slug>[bot]), for the two millwright
@@ -97,13 +108,15 @@ const USAGE: &str = "usage: industry-mcp call <tool> [<json args>]
   MW_CHAT_KEY_FILE a file that holds this sender's key, for chat-send
 exit: 0 done, 1 failed (for chat-send, the words say whether the message was
       not delivered or that is not known, and then look in the chat before
-      you send it again), 64 bad argument, 69 the factory has no such tool,
+      you send it again), 64 bad argument, 69 the factory has no such tool
+      by the road it is read by,
       75 chat-send delivered the message but no answer came in time, 4 the
       same but it gets no answer any more (after both, look in the chat
-      before you send it again), 77 the MCP server refused the request (401, 403,
+      before you send it again), 77 the factory refused the request (401, 403,
       405, or 502 from the proxy in front of it) and, for status and
       status-sweep, the health page did not answer either; for chat-send,
-      the chat refused the key (401, 403), 78 a setting missing or wrong";
+      the chat refused the key (401, 403), 78 a setting missing or wrong, or what
+      industry's host keeps for reading the factory";
 
 /// The most issues `refused` asks about in one call: one request each.
 const REFUSED_MAX: usize = 100;
@@ -391,22 +404,37 @@ fn seconds(flag: &str, n: &str, least: u64, most: Duration) -> Result<Duration, 
     }
 }
 
-/// The client the environment names, with the words a refusal names it by:
-/// the URL dialed and the key file's basename, never its path's directories
-/// or its key. Anything missing stops here, before a request is made (rule 2).
-fn client() -> Result<(Client, String), String> {
-    let url = std::env::var("MW_MCP_URL")
-        .ok()
-        .filter(|v| !v.is_empty())
-        .ok_or("MW_MCP_URL is not set")?;
-    let path = std::env::var("MW_MCP_KEY_FILE")
-        .ok()
-        .filter(|v| !v.is_empty())
-        .ok_or("MW_MCP_KEY_FILE is not set")?;
+/// What the environment has under `name`, unless it is empty.
+fn var(name: &str) -> Option<String> {
+    std::env::var(name).ok().filter(|v| !v.is_empty())
+}
+
+/// The factory as the environment names it, with the words a refusal over MCP names it by:
+/// the URL dialed and the key file's basename, never its path's directories or its key.
+/// Anything missing stops here, before a request is made (rule 2).
+///
+/// In a session of the workshop's the environment names the folder with the factory's
+/// record too, and then the record says by which road the factory is read. Elsewhere there
+/// is none, and it is read over MCP.
+fn reads() -> Result<(Arc<Reads>, String), String> {
+    let need = |name: &str| var(name).ok_or(format!("{name} is not set"));
+    let url = need("MW_MCP_URL")?;
+    let path = need("MW_MCP_KEY_FILE")?;
     let key = settings::secrets::secret(std::path::Path::new(&path))
         .map_err(|e| format!("MW_MCP_KEY_FILE {e}"))?;
-    let client = Client::new(&url, key).map_err(|e| format!("MW_MCP_URL: {e}"))?;
-    Ok((client, dialed(&url, &path)))
+    let key = Secret::new(key);
+    let over_mcp = Reads::over_mcp(&url, &key).map_err(|e| format!("MW_MCP_URL: {e}"))?;
+    let reads = match var("MW_READ_RECORDS") {
+        None => Arc::new(over_mcp),
+        Some(records) => {
+            let (keys, name) = (need("MW_READ_KEYS")?, need("MW_FACTORY")?);
+            let mcp = Some((url.clone(), key));
+            let (records, keys) = (records.into(), keys.into());
+            let factory = Factory::new(records, &name, Reader::Session, keys, mcp);
+            factory.reads().map_err(|e| e.to_string())?
+        }
+    };
+    Ok((reads, dialed(&url, &path)))
 }
 
 /// How a refused request names the pair it used, so a key sent to the wrong
@@ -536,26 +564,23 @@ async fn main() -> ExitCode {
     {
         return chat_send(factory, *wait, *retry).await;
     }
-    let (client, pair) = match client() {
+    let (reads, pair) = match reads() {
         Ok(c) => c,
         Err(why) => {
             eprintln!("industry-mcp: {why}");
             return ExitCode::from(78);
         }
     };
-    match run(&client, command).await {
+    match run(&reads, command).await {
         Ok(()) => ExitCode::SUCCESS,
-        Err(Failure::Mcp(tool, e @ McpError::Refused(_))) => {
-            eprintln!("industry-mcp: {tool}: {e} ({pair})");
-            ExitCode::from(77)
-        }
-        Err(Failure::Mcp(tool, e)) => {
-            eprintln!("industry-mcp: {tool}: {e}");
-            ExitCode::from(match e {
-                McpError::Unavailable(_) => 69,
-                McpError::Refused(_) => 77,
-                McpError::Failed(_) | McpError::Unreadable(_) => 1,
-            })
+        Err(Failure::Read(tool, e)) => {
+            // Over HTTPS the key's file is not one that a person set, so none is named.
+            let pair = match *e {
+                ReadError::Mcp(McpError::Refused(_)) => format!(" ({pair})"),
+                _ => String::new(),
+            };
+            eprintln!("industry-mcp: {tool}: {e}{pair}");
+            ExitCode::from(exit_of(&e))
         }
         Err(Failure::Other(why)) => {
             eprintln!("industry-mcp: {why}");
@@ -736,23 +761,67 @@ async fn chat_send(factory: &str, wait: Duration, retry: Duration) -> ExitCode {
 }
 
 enum Failure {
-    Mcp(String, McpError),
+    /// The read, by the name of its tool, whatever the road.
+    Read(String, Box<ReadError>),
     Other(String),
 }
 
-async fn call(client: &Client, tool: &str, args: &ToolArgs) -> Result<String, Failure> {
-    client
-        .call_text(tool, args)
-        .await
-        .map_err(|e| Failure::Mcp(tool.to_owned(), e))
+/// The exit status for a read that failed: 69 where the factory's road does not have it,
+/// 77 where the factory turned the key away, 78 where what industry's host has to put in
+/// order stops every read, 1 for the rest, which may pass by itself.
+fn exit_of(e: &ReadError) -> u8 {
+    match e {
+        ReadError::Mcp(McpError::Unavailable(_)) | ReadError::OnlyOverMcp(_) => 69,
+        ReadError::Mcp(McpError::Refused(_)) => 77,
+        ReadError::Refused(no) if matches!(no.status, 401 | 403) => 77,
+        ReadError::Record(_)
+        | ReadError::NotCompared(_)
+        | ReadError::NoPin
+        | ReadError::Key(_)
+        | ReadError::NoMcp => 78,
+        _ => 1,
+    }
 }
 
-/// The failure of a named read of `tool`. An answer that does not read says
-/// so in its own words, which name the tool.
-fn failed(tool: FactoryTool) -> impl Fn(McpError) -> Failure {
+impl Failure {
+    /// The status with which the MCP server turned the read away, if that is what failed.
+    fn refused_over_mcp(&self) -> Option<u16> {
+        match self {
+            Failure::Read(_, e) => match **e {
+                ReadError::Mcp(McpError::Refused(code)) => Some(code),
+                _ => None,
+            },
+            Failure::Other(_) => None,
+        }
+    }
+}
+
+/// The failure of a named read of `tool`. An answer over MCP that does not read
+/// says so in its own words, which name the tool.
+fn failed(tool: FactoryTool) -> impl Fn(ReadError) -> Failure {
     move |e| match e {
-        McpError::Unreadable(why) => Failure::Other(why),
-        e => Failure::Mcp(tool.name().to_owned(), e),
+        ReadError::Mcp(McpError::Unreadable(why)) => Failure::Other(why),
+        e => Failure::Read(tool.name().to_owned(), Box::new(e)),
+    }
+}
+
+/// The status as those who print it take it. Over HTTPS the factory may leave a fact out
+/// as not known, and there are no lines without it: a line left out reads as nothing there.
+async fn status(reads: &Reads) -> Result<answers::StatusAnswer, Failure> {
+    let status = reads.status().await.map_err(failed(FactoryTool::Status))?;
+    status.answer().cloned().ok_or_else(|| {
+        Failure::Other("the factory's status leaves out a fact that it could not read".to_owned())
+    })
+}
+
+/// Says on the error output what the pages of a list of runs were not sure of, so that it
+/// does not pass for a whole one.
+fn say_doubts(is_old: bool, left_out: u64) {
+    if is_old {
+        eprintln!("industry-mcp: history: the factory's list is old; newer runs may be missing");
+    }
+    if left_out > 0 {
+        eprintln!("industry-mcp: history: the factory left {left_out} damaged run(s) out");
     }
 }
 
@@ -801,18 +870,18 @@ impl History {
     }
 }
 
-/// The sweep's lines over `/mcp`.
-async fn status_sweep(client: &Client) -> Result<Vec<String>, Failure> {
-    let status = client.status().await.map_err(failed(FactoryTool::Status))?;
-    let status = status.status().map_err(Failure::Other)?;
+/// The sweep's lines from the factory's status.
+async fn status_sweep(reads: &Reads) -> Result<Vec<String>, Failure> {
+    let status = status(reads).await?.status().map_err(Failure::Other)?;
     verbs::sweep(&status).map_err(Failure::Other)
 }
 
 /// The `refused` lines of `issues`. The word adds to a stop and nothing
 /// else. A read that fails, or an answer that does not list its sessions,
 /// says the issue as not read: a missing line could be read as a refusal
-/// the factory did not make, which no silence in its place can rule out.
-async fn refused_starts(client: &Client, issues: &[u64]) -> Vec<String> {
+/// the factory did not make, which no silence in its place can rule out. So
+/// does a list that is old or left runs out: the newest may be missing.
+async fn refused_starts(reads: &Reads, issues: &[u64]) -> Vec<String> {
     let mut newest = std::collections::BTreeMap::new();
     let mut unread = Vec::new();
     for &n in issues {
@@ -822,8 +891,9 @@ async fn refused_starts(client: &Client, issues: &[u64]) -> Vec<String> {
             limit: Some(1),
             ..SessionsAsk::default()
         };
-        match client.sessions(&ask).await {
-            Ok(page) => match page.sessions {
+        match reads.runs(&ask).await {
+            Ok(page) if page.stale || page.left_out > 0 => unread.push(n),
+            Ok(page) => match page.runs.sessions {
                 // No run at all is the factory's own answer: it started
                 // nothing, so there is no refusal to word.
                 Some(runs) => {
@@ -850,47 +920,51 @@ fn print_lines(lines: &[String]) {
 /// The health page, read after `/mcp` refused with `code`. A page that does
 /// not answer either leaves the refusal as the command's failure, with the
 /// page's own reason said first.
-async fn health_page(client: &Client, code: u16) -> Result<Value, Failure> {
-    client.health_page().await.map_err(|e| {
+async fn health_page(reads: &Reads, code: u16) -> Result<Value, Failure> {
+    let page = reads.health_line().await.map_err(|e| {
         eprintln!("industry-mcp: {e}");
-        Failure::Mcp(FactoryTool::Status.name().into(), McpError::Refused(code))
-    })
+        let refused = ReadError::Mcp(McpError::Refused(code));
+        Failure::Read(FactoryTool::Status.name().into(), Box::new(refused))
+    })?;
+    serde_json::from_str(&page).map_err(|e| Failure::Other(format!("the health page: {e}")))
 }
 
-async fn run(client: &Client, command: Command) -> Result<(), Failure> {
+async fn run(reads: &Reads, command: Command) -> Result<(), Failure> {
     match command {
         Command::Call { tool, args } => {
-            println!("{}", call(client, &tool, &args).await?);
+            let answer = reads.call(&tool, &args).await;
+            println!("{}", answer.map_err(|e| Failure::Read(tool, Box::new(e)))?);
         }
         Command::Status { json } => {
-            match client.status().await.map_err(failed(FactoryTool::Status)) {
-                Err(Failure::Mcp(_, McpError::Refused(code))) => {
-                    let page = health_page(client, code).await?;
-                    println!("source health-page (mcp refused: {code})");
-                    if json {
-                        println!("{page}");
-                    } else {
-                        let status = answers::status_of_health(&page, now())
-                            .and_then(|s| answers::StatusLines::read(&s))
-                            .map_err(Failure::Other)?;
-                        print_lines(&verbs::status_lines(&status).map_err(Failure::Other)?);
-                    }
-                }
-                Ok(status) if !json => {
-                    let status = status.lines().map_err(Failure::Other)?;
+            let status = status(reads).await;
+            if let Some(code) = status.as_ref().err().and_then(Failure::refused_over_mcp) {
+                let page = health_page(reads, code).await?;
+                println!("source health-page (mcp refused: {code})");
+                if json {
+                    println!("{page}");
+                } else {
+                    let status = answers::status_of_health(&page, now())
+                        .and_then(|s| answers::StatusLines::read(&s))
+                        .map_err(Failure::Other)?;
                     print_lines(&verbs::status_lines(&status).map_err(Failure::Other)?);
                 }
-                got => println!("{}", got?),
+            } else if json {
+                println!("{}", status?);
+            } else {
+                let status = status?.lines().map_err(Failure::Other)?;
+                print_lines(&verbs::status_lines(&status).map_err(Failure::Other)?);
             }
         }
-        Command::StatusSweep => match status_sweep(client).await {
-            Err(Failure::Mcp(_, McpError::Refused(code))) => {
-                let page = health_page(client, code).await?;
+        Command::StatusSweep => {
+            let lines = status_sweep(reads).await;
+            if let Some(code) = lines.as_ref().err().and_then(Failure::refused_over_mcp) {
+                let page = health_page(reads, code).await?;
                 print_lines(&verbs::health_sweep(&page, now(), code).map_err(Failure::Other)?);
+            } else {
+                print_lines(&lines?);
             }
-            got => print_lines(&got?),
-        },
-        Command::Refused { issues } => print_lines(&refused_starts(client, &issues).await),
+        }
+        Command::Refused { issues } => print_lines(&refused_starts(reads, &issues).await),
         Command::History { issue } => {
             // `factory_issue` would tell the story in one call, but it is a
             // tool error for an issue that never ran, and that would read as
@@ -898,6 +972,7 @@ async fn run(client: &Client, command: Command) -> Result<(), Failure> {
             let mut runs = History::new(issue);
             let mut before: Option<String> = None;
             let mut pages = 0;
+            let (mut is_old, mut left_out) = (false, 0);
             loop {
                 if pages == PAGES_MAX {
                     eprintln!(
@@ -912,10 +987,13 @@ async fn run(client: &Client, command: Command) -> Result<(), Failure> {
                     before: before.clone(),
                     ..SessionsAsk::default()
                 };
-                let page = client
-                    .session_lines(&ask)
+                let page = reads
+                    .run_lines(&ask)
                     .await
                     .map_err(failed(FactoryTool::Sessions))?;
+                is_old |= page.stale;
+                left_out += page.left_out;
+                let page = page.runs;
                 let added = runs.add(page.sessions);
                 let Some(next) = page.next else { break };
                 // A page that brings no run not seen before is a factory that
@@ -928,6 +1006,7 @@ async fn run(client: &Client, command: Command) -> Result<(), Failure> {
                 }
                 before = Some(next);
             }
+            say_doubts(is_old, left_out);
             let runs = runs.runs;
             // The server gives the newest first; `tehas history` the oldest.
             // A run that does not read as a session fails the command:
@@ -942,12 +1021,12 @@ async fn run(client: &Client, command: Command) -> Result<(), Failure> {
             let tool = FactoryTool::Decisions;
             println!(
                 "{}",
-                client.decisions_text(limit).await.map_err(failed(tool))?
+                reads.decisions_line(limit).await.map_err(failed(tool))?
             );
         }
         Command::ParkEvidence { issue } => {
             let tool = FactoryTool::Park;
-            println!("{}", client.park_text(issue).await.map_err(failed(tool))?);
+            println!("{}", reads.stop_line(issue).await.map_err(failed(tool))?);
         }
         Command::Events { after, mark } => {
             let after = after.or_else(|| {
@@ -956,10 +1035,18 @@ async fn run(client: &Client, command: Command) -> Result<(), Failure> {
                     .map(|s| s.trim().to_owned())
                     .filter(|s| !s.is_empty())
             });
-            let page = client
+            let page = reads
                 .events(after.as_deref())
                 .await
                 .map_err(failed(FactoryTool::Events))?;
+            if !page.gaps.is_empty() {
+                let logs = page.gaps.join(", ");
+                eprintln!("industry-mcp: events: begun anew, so some may be missing: {logs}");
+            }
+            if page.more {
+                eprintln!("industry-mcp: events: there are more; read again for them");
+            }
+            let page = page.events;
             for event in &page.events {
                 println!("{event}");
             }

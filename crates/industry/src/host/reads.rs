@@ -6,7 +6,7 @@ use std::path::Path;
 
 use provision::create::{OnProject, Runner};
 use provision::layout::Layout;
-use provision::{Incus, MachineState, Target};
+use provision::{Incus, MachineState, Machines, Target};
 use service_containers::{
     READ_NO_MARK, ReadAsk, ReadCommands, ReadWaits, first_records, is_https, leave_reads,
     moved_back, read_is_left_over, reads_gone, reads_pass,
@@ -107,32 +107,49 @@ impl Reads {
 
     /// After it has ended, `well` or not.
     pub fn after(self, l: &Layout, well: bool) -> Result<(), String> {
-        let (machine, back) = match self {
-            Reads::Destroy(machine) if well => (machine, false),
-            Reads::Back(machine) => (machine, true),
-            Reads::Nothing | Reads::Destroy(_) => return Ok(()),
+        let Some((machine, back)) = self.left(well) else {
+            return Ok(());
         };
-        let (on, name) = (machine.on(), machine.name.as_str());
-        let project = machine.project.as_deref();
-        let backend = Incus {
-            user: machine.user.clone(),
-            project: machine.project.clone(),
-        };
-        let said =
-            alone(|| async {
-                match back {
-                true => moved_back(l, &on.machines(), project, &backend, name).await,
-                false => reads_gone(l, &on.machines(), project, name).await.map_err(|e| {
-                    format!(
-                        "{name} is destroyed, but the host still has how it was read: {e}. Run \
-                         the same command again"
-                    )
-                }),
-            }
-            })?;
-        said.iter().for_each(|line| say(line));
-        Ok(())
+        after_on(l, &machine.on().machines(), &machine, back)
     }
+
+    /// The machine with something left to do, and whether it is one that moved back. A
+    /// destroy that did not go `well` leaves nothing; a move is looked at however it ended.
+    fn left(self, well: bool) -> Option<(Machine, bool)> {
+        match self {
+            Reads::Destroy(machine) if well => Some((machine, false)),
+            Reads::Back(machine) => Some((machine, true)),
+            Reads::Nothing | Reads::Destroy(_) => None,
+        }
+    }
+}
+
+/// What is left to do once the command on `machine` has ended: `back` is a factory that
+/// moved to a release without the interface, else it is destroyed.
+fn after_on(
+    l: &Layout,
+    machines: &(impl Machines + Sync),
+    machine: &Machine,
+    back: bool,
+) -> Result<(), String> {
+    let (name, project) = (machine.name.as_str(), machine.project.as_deref());
+    let backend = Incus {
+        user: machine.user.clone(),
+        project: machine.project.clone(),
+    };
+    let said = alone(|| async {
+        match back {
+            true => moved_back(l, machines, project, &backend, name).await,
+            false => reads_gone(l, machines, project, name).await.map_err(|e| {
+                format!(
+                    "{name} is destroyed, but the host still has how it was read: {e}. Run \
+                     the same command again"
+                )
+            }),
+        }
+    })?;
+    said.iter().for_each(|line| say(line));
+    Ok(())
 }
 
 fn before_a_create(l: &Layout, machines: &impl MachineState, name: &str) -> Result<(), String> {
@@ -559,7 +576,10 @@ mod tests {
         assert!(matches!(before(&l, "create acme-web"), Reads::Nothing));
         assert_eq!(road(&l), Ok(Road::Mcp));
         std::fs::remove_file(l.read_records().join("acme-web/record.json")).unwrap();
-        assert!(matches!(before(&l, "create acme-web"), Reads::Nothing));
+        // Its machine is made up: the host that runs this test can have an incus.
+        let there = provision::FakeMachines::new();
+        there.machine(&Target::of(NAME).unwrap(), provision::Presence::Stopped);
+        assert_eq!(before_a_create(&l, &there, NAME), Ok(()));
         assert_eq!(road(&l), Err(RecordError::Missing));
         // Another word, and a factory of no settings, get none.
         let (_dir, l) = host();
@@ -637,6 +657,21 @@ mod tests {
         ));
     }
 
+    /// A move back is looked at however the command ended, and a command that has nothing to
+    /// do with the reads never.
+    #[test]
+    fn a_move_back_is_looked_at_however_it_ended() {
+        let (_dir, l) = host();
+        before(&l, "create acme-web");
+        to_https(&l);
+        for well in [true, false] {
+            let moved = before(&l, "upgrade acme-web --tag v2.3.1").left(well);
+            let (machine, back) = moved.expect("the reads are to be led to MCP");
+            assert_eq!((machine.name.as_str(), back), (NAME, true), "{well}");
+            assert!(Reads::Nothing.left(well).is_none(), "{well}");
+        }
+    }
+
     /// A destroy that did not go through forgets nothing.
     #[test]
     fn a_failed_destroy_leaves_the_record() {
@@ -646,9 +681,11 @@ mod tests {
         reads.after(&l, false).unwrap();
         assert_eq!(road(&l), Ok(Road::Mcp));
         // One over MCP has nothing in the container and no line.
-        before(&l, "destroy acme-web --delete-disk")
-            .after(&l, true)
-            .unwrap();
+        let well = before(&l, "destroy acme-web --delete-disk").left(true);
+        let (machine, back) = well.expect("the record is left to clear");
+        assert_eq!((machine.name.as_str(), back), (NAME, false));
+        let none = provision::FakeMachines::new();
+        after_on(&l, &none, &machine, back).unwrap();
         assert_eq!(road(&l), Err(RecordError::Missing));
         before(&l, "create acme-web");
         assert_eq!(road(&l), Ok(Road::Mcp));

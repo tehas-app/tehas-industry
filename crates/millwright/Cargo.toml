@@ -22,6 +22,7 @@ argv-owners = { path = "../argv-owners" }
 bounded = { path = "../bounded" }
 chrono.workspace = true
 factory-api = { path = "../factory-api" }
+factory-read = { path = "../factory-read" }
 model-client = { path = "../model-client" }
 port-site = { path = "../port-site" }
 net = { path = "../net" }
@@ -46,7 +47,7 @@ bytes.workspace = true
 http-body-util.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
-testing = { path = "../testing", features = ["fakes"] }
+testing = { path = "../testing", features = ["read"] }
 
 [lints]
 workspace = true

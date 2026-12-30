@@ -2138,15 +2138,18 @@ fn puts(
 /// workshop, which the millwright skill's scripts read after the factory's
 /// `millwright.env`: `shown` is the folder the agent's unit shows the
 /// factories' settings in, `keys` the folder of the agent's own copies of
-/// their keys. It holds no secret, only where the key is, and names no
-/// gate: an agent's session holds none, and the empty value wins over one
+/// their keys, `read_keys` that of its keys to the factory's read interface.
+/// It holds no secret, only where the keys are and the record that says how
+/// the factory is read, and names no gate: an agent's session holds none, and the empty value wins over one
 /// the shared file might set.
-pub fn agent_factory_env(factory: &str, shown: &str, keys: &str) -> String {
+pub fn agent_factory_env(factory: &str, shown: &str, keys: &str, read_keys: &str) -> String {
     format!(
         "# Written by industry workshop create for the agent's sessions. Read after\n\
          # millwright.env, so a value here wins.\n\
          MW_SETTINGS_DIR={shown}/{factory}\nMW_REACH=mcp\n\
-         MW_MCP_KEY_FILE={keys}/{key}\nMW_GATE=\n",
+         MW_MCP_KEY_FILE={keys}/{key}\nMW_READ_RECORDS={records}\n\
+         MW_READ_KEYS={read_keys}\nMW_GATE=\n",
+        records = crate::read::SHOWN,
         key = settings::mcp_key_env(factory),
     )
 }
