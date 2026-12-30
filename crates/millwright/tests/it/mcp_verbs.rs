@@ -141,7 +141,10 @@ fn status_sweep_says_stale() {
 
 /// A factory whose newest work run of issue 12 is `run`.
 fn with_run(run: Value) -> fake::Fake {
-    fake::start(Script::default().tool("factory_sessions", json!({"api": 1, "sessions": [run]})))
+    fake::start(Script::default().tool(
+        "factory_sessions",
+        json!({"api": 1, "sessions": [run], "stale": false}),
+    ))
 }
 
 #[test]
@@ -318,8 +321,8 @@ fn ended_run(n: u64) -> Value {
 }
 
 fn page(runs: &[u64], next: Option<&str>) -> Value {
-    let mut p =
-        json!({"api": 1, "sessions": runs.iter().map(|n| ended_run(*n)).collect::<Vec<_>>()});
+    let mut p = json!({"api": 1, "stale": false,
+               "sessions": runs.iter().map(|n| ended_run(*n)).collect::<Vec<_>>()});
     if let Some(n) = next {
         p["next"] = json!(n);
     }
@@ -461,7 +464,7 @@ fn history_refuses_a_bad_issue() {
 #[test]
 fn events_exit_69_until_the_factory_has_them() {
     let fake = fake::start(Script::default().tool("factory_status", json!({"status": "pass"})));
-    let out = run(&fake, "noevents", &["events", "--after", "c-1"]);
+    let out = run(&fake, "noevents", &["events", "--after", "c.1"]);
     assert_eq!(out.status.code(), Some(69), "{out:?}");
 }
 
@@ -470,27 +473,27 @@ fn events_print_lines_and_keep_the_cursor() {
     let fake = fake::start(Script::default().tool(
         "factory_events",
         json!({"api": 1, "events": [
-            {"cursor": "c-2", "kind": "start", "issue": 12},
-            {"cursor": "c-3", "kind": "park", "issue": 12},
-        ], "next": "c-3"}),
+            {"cursor": "c.2", "kind": "start", "issue": 12},
+            {"cursor": "c.3", "kind": "park", "issue": 12},
+        ], "next": "c.3"}),
     ));
     let dir = key_dir("events");
     let mark = dir.join("mark");
-    std::fs::write(&mark, "c-1\n").unwrap();
+    std::fs::write(&mark, "c.1\n").unwrap();
     let out = stdout(&run_in(
         &fake,
         &dir,
         &["events", "--mark", mark.to_str().unwrap()],
     ));
     assert_eq!(out.lines().count(), 2, "{out}");
-    assert_eq!(std::fs::read_to_string(&mark).unwrap().trim(), "c-3");
+    assert_eq!(std::fs::read_to_string(&mark).unwrap().trim(), "c.3");
     let asked: Vec<Value> = fake
         .seen()
         .iter()
         .filter(|s| s.body["method"] == "tools/call")
         .map(|s| s.body["params"]["arguments"].clone())
         .collect();
-    assert_eq!(asked, [json!({"after": "c-1"})]);
+    assert_eq!(asked, [json!({"after": "c.1"})]);
 }
 
 #[test]
