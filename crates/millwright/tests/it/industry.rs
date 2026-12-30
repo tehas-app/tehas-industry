@@ -625,7 +625,14 @@ fn a_sweep_through_the_adapter_says_why_it_read_nothing() {
     assert_eq!(read.split(';').next().unwrap(), "w1 ok | free 1, queued 2");
     assert_eq!(swept(&dir, "w1"), "1");
     // Where the factory's record is named, nothing of MCP is asked for here.
-    w1("MW_READ_RECORDS=/made-up/records\n");
+    let no_key = "MW_MCP_URL=http://w1\nMW_MCP_KEY_FILE=/made-up/no-key\n";
+    w1(no_key);
+    let (_, unread) = run(&[]);
+    assert!(
+        unread.contains("MW_MCP_KEY_FILE is not readable"),
+        "{unread}"
+    );
+    w1(&format!("{no_key}MW_READ_RECORDS=/made-up/records\n"));
     let (code, read) = run(&[("MCP_SWEEP", "health pass\nfree 1\nqueued 2")]);
     assert_eq!(code, 0, "the record says what is needed: {read}");
     assert_eq!(swept(&dir, "w1"), "2");

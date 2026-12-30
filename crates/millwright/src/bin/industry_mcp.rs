@@ -96,7 +96,8 @@ const USAGE: &str = "usage: industry-mcp call <tool> [<json args>]
   MW_READ_RECORDS  a folder with the record that says how the factory
                    MW_FACTORY is read, which the workshop sets in pi's
                    environment. Over HTTPS there are no tools to call by name
-                   and no health page. Unset, the factory is read over MCP
+                   and no health page. With neither this nor MW_READ_KEYS
+                   the factory is read over MCP; one alone ends with 78
   MW_READ_KEYS     the folder of the keys for that, set beside it
   MW_SETTINGS_DIR  a directory holding industry.toml, for the two millwright
                    verbs: the index, millwright's login and the factories

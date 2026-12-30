@@ -319,8 +319,16 @@ fn half_of_a_session_s_settings_is_78_and_nobody_is_asked() {
                 assert_eq!(out.status.code(), Some(78), "{name} {value:?}: {said}");
                 assert!(said.contains(name), "{name} {value:?}: {said}");
                 assert!(out.stdout.is_empty(), "{name} {value:?}");
+                let is_said = said.contains(&format!("{name} is not text"));
+                assert_eq!(is_said, value == Some(no_text), "{said}");
             }
         }
+        // Both of them unread are not both missing, which would be MCP.
+        let mut command = s.command(&["status"]);
+        for name in ["MW_READ_RECORDS", "MW_READ_KEYS"] {
+            command.env(name, no_text);
+        }
+        assert_eq!(command.output().unwrap().status.code(), Some(78));
     }
     assert!(s.read.seen().is_empty() && s.mcp.seen().is_empty());
 }

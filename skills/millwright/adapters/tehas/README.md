@@ -223,7 +223,8 @@ industry's secret `INDUSTRY_MCP_KEY_<FACTORY>`, the key `industry init`
 makes for each factory in `[workshop]`, which `industry factory create` gives
 the factory's server. A session of a person's own places
 `<factory>.mcp-key` by hand. A missing URL, a missing or unreadable key file,
-or one named for another factory stops the verb with 78 before any call.
+or one named for another factory stops the verb with 78 before any call. In a session
+that has `MW_READ_RECORDS` they are asked for only where the factory's record says MCP.
 
 ### Who starts a cycle
 
