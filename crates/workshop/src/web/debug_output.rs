@@ -23,7 +23,9 @@
 //!   Every text is masked (`redact::mask`) and cut at 64 KiB; past
 //!   2 MiB the oldest events are left out. `capped` says either happened.
 //!   `unread` names the reads that failed: `states`, `presses`, and the
-//!   factory's sessions and status by their tools' names.
+//!   factory's sessions and status by their tools' names. The sessions are
+//!   named too where a run may be missing from them, or where the word on the
+//!   cycle at work is old.
 //! - `GET .../report`: `{"can", "repo", "private"}`, whether the person may
 //!   file in `report::REPO`.
 //! - `POST .../report` `{"title", "expected", "instead", "body"}`: the output
@@ -106,7 +108,7 @@ impl App {
                     Err("no factory API".to_owned()),
                 );
             };
-            tokio::join!(waited(c.session_lines(n)), waited(c.status()))
+            tokio::join!(waited(c.runs(n)), waited(c.status()))
         };
         let (timeline, (sessions, status)) = tokio::join!(timeline(&site, n), factory);
         let timeline = match timeline {
@@ -129,6 +131,15 @@ impl App {
             eprintln!("industry-workshop: {f} #{n}: the debug output's {what}: {e}");
             unread.push(what);
         };
+        // Runs with a doubt are listed, and the list is named as one that was not read whole.
+        let sessions = sessions.map(|runs| {
+            let (lines, doubts) = runs.list();
+            if !doubts.is_empty() {
+                let said: Vec<String> = doubts.iter().map(ToString::to_string).collect();
+                note(FactoryTool::Sessions.name(), &said.join("; "));
+            }
+            lines
+        });
         let sessions = sessions
             .inspect_err(|e| note(FactoryTool::Sessions.name(), e))
             .ok();

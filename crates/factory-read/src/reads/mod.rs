@@ -27,6 +27,7 @@ use crate::client::Failure;
 use crate::pages::{EventsPage, FactoryStatus, LogPart, RunFound, RunsPage};
 use crate::record::{Reader, Record, RecordError, Road};
 use crate::refusal::Refusal;
+use crate::ticket::{Doubt, NoneNamed, TicketRuns};
 use crate::time;
 
 /// Why a read gave no answer. Its text is one short line in plain signs and
@@ -59,6 +60,8 @@ pub enum ReadError {
     Marker,
     /// It answered of another run or of another log than was asked for.
     NotAsked(&'static str),
+    /// What it said leaves the last run of the ticket in doubt.
+    NotKnown(Doubt),
     /// The read over MCP failed. Its texts are in plain signs, with what looks
     /// like a secret taken out.
     Mcp(McpError),
@@ -93,6 +96,9 @@ impl fmt::Display for ReadError {
                 f.write_str("the marker of the last events is not one the factory takes")
             }
             ReadError::NotAsked(what) => write!(f, "the factory answered of another {what}"),
+            ReadError::NotKnown(doubt) => {
+                write!(f, "the ticket's last run is not known: {doubt}")
+            }
             ReadError::Mcp(e) => write!(f, "{e}"),
         }
     }
@@ -316,6 +322,24 @@ impl Reads {
             Reads::Https(https) => https.run_lines(ask).await,
             Reads::Mcp(tool) => tool.run_lines(ask).await,
         }
+    }
+
+    /// The newest `limit` runs of `issue` and the cycle at work, with what is known of the
+    /// last one. The status is asked first, so a cycle that ends between the two reads is
+    /// not missed.
+    pub async fn ticket_runs(&self, issue: u64, limit: u32) -> Result<TicketRuns, ReadError> {
+        let says = match self {
+            Reads::Https(_) => NoneNamed::NoneRuns,
+            Reads::Mcp(_) => NoneNamed::OrUnread,
+        };
+        let status = self.status().await?;
+        let ask = SessionsAsk {
+            issue: Some(issue),
+            limit: Some(limit),
+            ..SessionsAsk::default()
+        };
+        let page = self.run_lines(&ask).await?;
+        Ok(TicketRuns::of(issue, &status, says, page, Utc::now())?)
     }
 
     /// The run `id` in full. An answer of another run is an error.
