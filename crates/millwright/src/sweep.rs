@@ -761,7 +761,12 @@ mod tests {
             Answer::Unreadable("f unreadable | no status (exit 0: gone)".into()),
             "no health line is no status, whatever the exit"
         );
-        for words in REFUSED {
+        // Written out, not taken from REFUSED: what industry-mcp prints on each road
+        // (tests/it/mcp_verbs.rs and session_road.rs).
+        for words in [
+            "the MCP server refused the request",
+            "the factory refused the read",
+        ] {
             let long = format!("x: {words}: {}", "y".repeat(400));
             let Answer::Unreadable(line) = answer("f", 77, &r, &format!("first\n{long}\n")) else {
                 panic!("not unreadable");
