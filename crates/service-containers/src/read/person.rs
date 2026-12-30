@@ -863,7 +863,10 @@ impl<R: Runner, M: Machines + Sync, B: Backend + Sync> Commands<'_, R, M, B> {
                     waited = true;
                     // What a yes does not mend comes before the question.
                     match host.hinders(name, Opening::Confirm).await {
-                        Ok(()) => self.stood(&host, f, stood, &mut ask, say, shown).await,
+                        Ok(()) => match self.switched_off(name) {
+                            Some(why) => Err(why),
+                            None => self.stood(&host, f, stood, &mut ask, say, shown).await,
+                        },
                         Err(fault) => Err(told(fault)),
                     }
                 }
@@ -873,7 +876,10 @@ impl<R: Runner, M: Machines + Sync, B: Backend + Sync> Commands<'_, R, M, B> {
                     Ok((state, _)) if state != "active" => {
                         waited = true;
                         match host.hinders(name, Opening::Start).await {
-                            Ok(()) => self.off(f, &mut ask, say, shown).await,
+                            Ok(()) => match self.switched_off(name) {
+                                Some(why) => Err(why),
+                                None => self.off(f, &mut ask, say, shown).await,
+                            },
                             Err(fault) => Err(told(fault)),
                         }
                     }
@@ -893,6 +899,19 @@ impl<R: Runner, M: Machines + Sync, B: Backend + Sync> Commands<'_, R, M, B> {
             true => Ok(()),
             false => Err(left.join("\n")),
         }
+    }
+
+    /// Why the read server of `name` is not to be started, where the factory's settings
+    /// have it off. A start would enable its unit, which a person who switched reading off
+    /// has disabled. Settings that cannot be read stop nothing: the start tells of them.
+    fn switched_off(&self, name: &str) -> Option<String> {
+        (self.is_set(name) == Ok(false)).then(|| {
+            let wrong = format!(
+                "{}, so nothing was started. Where reading was switched off on purpose, leave it so",
+                unset()
+            );
+            line(name, &wrong, &format!("{}, then sudo industry read confirm", anew(name)))
+        })
     }
 
     /// One factory that stood.

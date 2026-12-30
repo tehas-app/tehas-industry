@@ -62,6 +62,8 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use chrono::Utc;
+use factory_read::{Record, Road};
 use workshop_sessions::{AGENT_LINE_MAX, AgentStart, PiShell, SYSTEM, read_agent_line};
 
 /// The folders the agent's unit names, each the agent user's own but the
@@ -417,7 +419,11 @@ pub fn command(a: Args) -> u8 {
         told(&why);
         return 78;
     }
+    // Over HTTPS the session reads by the host's forwarder, wherever the MCP server is.
+    let record = Record::read(&a.read_records, &a.factory, Utc::now());
+    let is_https = record.is_ok_and(|record| matches!(record.road(), Road::Https(_)));
     let url = start.env.get("MW_MCP_URL").zip(a.refused);
+    let url = url.filter(|_| !is_https);
     if let Some(why) = url.and_then(|(url, at)| crate::fence::records_shut(url, at)) {
         told(&why);
     }

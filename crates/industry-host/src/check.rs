@@ -638,7 +638,7 @@ fn workshop_fence<R: HostRunner>(r: &R, l: &Layout, s: &Settings) -> Vec<String>
     let mut users: Vec<String> = mills.collect();
     users.extend(hosts.map(service_containers::workshop::adapter_user));
     let mut out = service_containers::fence_problem(r, &users, bridge);
-    out.extend(service_containers::records_shut(r, s, bridge));
+    out.extend(service_containers::records_shut(r, l, s, bridge));
     out
 }
 
