@@ -2811,6 +2811,12 @@ impl App {
             asked,
         });
         let mut v = v;
+        // The words of a ticket that waits, with where a person frees it.
+        if let Some(waits) = v["waits"]["text"].as_str()
+            && let Some(person) = self.board.person_at(f, n, now())
+        {
+            v["waits"]["text"] = json!(format!("{waits} {person}"));
+        }
         v["pending"] = ticket_chat::pending_json(self.store.pending(f, n)?.as_ref(), now());
         Ok((v, now_is, epic))
     }

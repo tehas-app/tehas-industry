@@ -126,7 +126,7 @@ pub use blocked::{
 pub use budget::{
     Asked, FIELDS_EVERY_SECS, SYNC_FLOOR_SECS, WRITES_PER_PASS, first, may_write, sync_wait,
 };
-pub use check::{OLDEST_REPORT, checked, code, report_file};
+pub use check::{OLDEST_REPORT, checked, code, counts, report_file};
 pub use epic::{Read, titled, to_label};
 pub use fields::{
     Changes, FORBIDDEN_HOLD_SECS, Fields, Link as FieldsLink, Options, Part as FieldsPart, Place,
@@ -141,7 +141,9 @@ pub use pick::{
 };
 pub use plan::{Ask, Pair, Plan, Root, Until, Why, plan};
 pub use pull::{Mark, STATE_LABELS, STATE_MARKS, bare, issue_of, mark, mark_of, wanted, wanted_of};
-pub use report::{Circle, Limit, Report, Verdict, held_without_edge, report, started, text};
+pub use report::{
+    Circle, Limit, Report, Verdict, held_without_edge, person_at, report, started, text,
+};
 pub use stall::{Decided, SYNCS, Said, Seen, Stall, Stalls};
 pub use told::Told;
 

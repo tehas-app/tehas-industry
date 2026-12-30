@@ -1231,6 +1231,28 @@ async fn a_waiting_part_cannot_be_started() {
         "Part 3 of epic #405. It waits on #423, and can be assigned to be worked on once it closes."
     );
     assert_eq!(v["waits"]["on"], json!([423]));
+    // Where a person frees it stands behind it, by a report that still counts.
+    let now = seconds();
+    for (read_at, says) in [(now, true), (now - 700, false)] {
+        let held = BTreeMap::from([(423, queue::Why::Question)]);
+        let edge = queue::Hard {
+            from: 425,
+            on: 423,
+            by: queue::By::Marker,
+        };
+        let plan = queue::plan(&[edge], &held, &BTreeSet::new()).unwrap();
+        let report = queue::report(MANAGED, read_at, &BTreeSet::new(), Ok(plan));
+        s.app.board().report_read(MANAGED, report);
+        let v = s.view(&s.jules, MANAGED, 425).await;
+        let person =
+            " It waits on a person at #423, which asks a question that nobody has answered.";
+        let want = if says {
+            format!("{line}{person}")
+        } else {
+            line.to_owned()
+        };
+        assert_eq!(v["waits"]["text"], want);
+    }
     for kind in ["start", "retry", "plan"] {
         assert_eq!(action(&v, kind)["enabled"], false, "{kind}");
     }

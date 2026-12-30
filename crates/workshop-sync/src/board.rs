@@ -253,6 +253,15 @@ impl Board {
         }
     }
 
+    /// Where a person frees `issue` of `factory`, by the last sync's report. None
+    /// where there is none, and with a report that is too old to go by.
+    pub fn person_at(&self, factory: &str, issue: u64, now: i64) -> Option<String> {
+        let tab = self.tabs.get(factory)?;
+        let synced = lock(&tab.synced);
+        let report = synced.report.as_ref()?;
+        queue::person_at(report, issue).filter(|_| queue::counts(report, now))
+    }
+
     /// What `industry status --json` printed last, if it has been read.
     pub fn status(&self) -> Option<Status> {
         lock(&self.status).clone()

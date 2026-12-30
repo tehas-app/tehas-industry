@@ -75,6 +75,9 @@ pub fn started(view: &View) -> BTreeSet<u64> {
 /// How many issues a line names of those it counts.
 const NAMED: usize = 10;
 
+/// How many places a ticket's page names where a person frees it.
+const PLACES: usize = 3;
+
 /// What the report says of the queue as a whole.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -277,7 +280,12 @@ pub(crate) fn limit_line(limit: &Limit) -> Option<String> {
 
 /// The line for a held issue, without what marks it in a list.
 pub(crate) fn root_line(root: &Root) -> String {
-    let why = match root.why {
+    let why = root_says(root.why);
+    format!("#{} {why}. {}", root.issue, waiting(&root.holds))
+}
+
+fn root_says(why: Why) -> &'static str {
+    match why {
         Why::Question => "asks a question that nobody has answered",
         Why::Person => "is held by a person",
         Why::Elsewhere => {
@@ -286,8 +294,33 @@ pub(crate) fn root_line(root: &Root) -> String {
         Why::Unreadable => "is held, and no marker that reads says on what",
         Why::Approval => "needs approval",
         Why::Stopped => "has a stopped pull request that needs a person",
-    };
-    format!("#{} {why}. {}", root.issue, waiting(&root.holds))
+    }
+}
+
+/// Where a person frees `issue`, as its own page says it, one sentence for each
+/// place. None where the report knows of none: then what it waits on moves by
+/// itself, or its own state says what a person does.
+pub fn person_at(report: &Report, issue: u64) -> Option<String> {
+    let roots = report.roots.iter().filter(|r| r.holds.contains(&issue));
+    let roots = roots.map(|r| {
+        let why = root_says(r.why);
+        format!("It waits on a person at #{}, which {why}.", r.issue)
+    });
+    let in_it = |c: &&Circle| c.ask.cycle.contains(&issue) || c.holds.contains(&issue);
+    let circles = report.cycles.iter().filter(in_it).map(|c| {
+        let Pair { from, on } = c.ask.cut;
+        format!(
+            "It waits on a person at #{from}: issues wait on each other in a circle, and the \
+             link to cut says that #{from} waits on #{on}."
+        )
+    });
+    let mut all: Vec<String> = roots.chain(circles).collect();
+    let more = all.len().saturating_sub(PLACES);
+    all.truncate(PLACES);
+    if more > 0 {
+        all.push(format!("And on {more} more."));
+    }
+    (!all.is_empty()).then(|| all.join(" "))
 }
 
 pub(crate) fn cycle_line(cycle: &Circle) -> String {

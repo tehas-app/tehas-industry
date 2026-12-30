@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use queue::{By, MOST, Pair, Report, Verdict, Why, plan, report};
-use queue::{OLDEST_REPORT, checked, code, report_file};
+use queue::{OLDEST_REPORT, checked, code, person_at, report_file};
 
 use crate::plan::by;
 
@@ -110,4 +110,49 @@ fn the_longest_lists_of_who_waits_fit_what_the_host_reads() {
 #[test]
 fn each_factory_has_its_own_file() {
     assert_eq!(report_file("shop"), "queue/shop.json");
+}
+
+/// #4 asks a question and holds #5 and #6, #8 needs approval and holds #5, and #1
+/// and #2 wait on each other with #3 behind them.
+#[test]
+fn a_page_says_where_a_person_frees_its_ticket() {
+    let marks = [(5, 4), (6, 5), (5, 8), (1, 2), (3, 2), (7, 9)];
+    let edges = [by(By::Marker, &marks), by(By::PersonLink, &[(2, 1)])].concat();
+    let held = BTreeMap::from([(4, Why::Question), (8, Why::Approval)]);
+    let r = report(
+        "shop",
+        NOW,
+        &BTreeSet::new(),
+        Ok(plan(&edges, &held, &BTreeSet::new()).unwrap()),
+    );
+    let both = "It waits on a person at #4, which asks a question that nobody has answered. \
+                It waits on a person at #8, which needs approval.";
+    for issue in [5, 6] {
+        assert_eq!(person_at(&r, issue).as_deref(), Some(both), "#{issue}");
+    }
+    let circle = "It waits on a person at #1: issues wait on each other in a circle, and the \
+                  link to cut says that #1 waits on #2.";
+    for issue in [1, 2, 3] {
+        assert_eq!(person_at(&r, issue).as_deref(), Some(circle), "#{issue}");
+    }
+    // Its own state says what a person does at #4 and #8. #7 waits on open work, and
+    // nobody has to free it.
+    for issue in [4, 8, 7, 9, 10] {
+        assert_eq!(person_at(&r, issue), None, "#{issue}");
+    }
+    let many: Vec<_> = (11..=15).map(|on| (10, on)).collect();
+    let many = by(By::Marker, &many);
+    let held: BTreeMap<u64, Why> = (11..=15).map(|n| (n, Why::Person)).collect();
+    let r = report(
+        "shop",
+        NOW,
+        &BTreeSet::new(),
+        Ok(plan(&many, &held, &BTreeSet::new()).unwrap()),
+    );
+    let said = person_at(&r, 10).unwrap();
+    assert_eq!(said.matches("a person at #").count(), 3, "{said}");
+    assert!(
+        said.ends_with("#13, which is held by a person. And on 2 more."),
+        "{said}"
+    );
 }

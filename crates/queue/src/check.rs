@@ -34,8 +34,8 @@ pub fn checked(factory: &str, text: Option<&str>, now: i64) -> Report {
     if read.factory != factory {
         return not_read(now, format!("the report is on {}", read.factory));
     }
-    let apart = now.abs_diff(read.read_at);
-    if apart > OLDEST_REPORT {
+    if !counts(&read, now) {
+        let apart = now.abs_diff(read.read_at);
         let which = if read.read_at < now {
             "old"
         } else {
@@ -45,6 +45,11 @@ pub fn checked(factory: &str, text: Option<&str>, now: i64) -> Report {
         return not_read(read.read_at, why);
     }
     read
+}
+
+/// Whether `report` still counts at `now`, by its age alone.
+pub fn counts(report: &Report, now: i64) -> bool {
+    now.abs_diff(report.read_at) <= OLDEST_REPORT
 }
 
 /// What a command that prints `report` ends with. The one place that says it.
