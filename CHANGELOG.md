@@ -4,6 +4,24 @@ Industry's changes, one section per release, newest first. Industry 1.x kept no 
 
 ## Unreleased
 
+## v2.3.4 (2026-12-30)
+
+A patch of 2.3. Industry carries tehas v2.3.3, so that its factories can go to it. tehas v2.3.3 is a security fix: take every factory to it. Nothing else in industry's programs changes. What is new in tehas v2.3.3 stands in [its own changelog](https://github.com/tehas-app/tehas-factory/blob/v2.3.3/CHANGELOG.md), under v2.3.3.
+
+These versions belong together: industry v2.3.4, tehas v2.3.3, the GitHub plugin v2.1.0, which comes with tehas, and the Interface v2.3.1, which comes with industry. Obeya v2.1.1 fits it.
+
+### Changes
+
+- Industry carries the kit, the adapter host and the front of tehas v2.3.3, which has the GitHub plugin v2.1.0. `sudo industry factory upgrade` and `sudo industry factory create` take a factory to tehas v2.3.3 at the most.
+- The Interface's program and its pages stay those of v2.3.1.
+
+### Adopter action
+
+- Upgrade industry first, then its factories: `sudo industry upgrade --version v2.3.4`, then for each factory `sudo industry factory upgrade <project> --tag v2.3.3`. Then make the same change of `tag` in the settings repository. Industry v2.3.3 refuses to take a factory to tehas v2.3.3, and changes nothing.
+- How to see that it worked: `industry version` prints `v2.3.4`, and `sudo industry status --state /var/lib/industry/state/loop` says `tehas v2.3.3` for each factory that was upgraded.
+- `sudo industry upgrade` moves no factory. One that you do not upgrade itself stays on the tehas it runs, without the security fix of tehas v2.3.3.
+- The numbers of the two differ now: industry v2.3.4 goes with tehas v2.3.3.
+
 ## v2.3.3 (2026-12-29)
 
 A patch of 2.3. v2.3.3 is a security fix: take every host to it. `industry-millwright factory park-evidence <issue>` does not show the run's branch or its uncommitted work any more. Nothing else in industry's programs changes.
