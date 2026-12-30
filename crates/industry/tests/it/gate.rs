@@ -1016,14 +1016,10 @@ fn a_gate_whose_journal_fails_still_answers() {
     let state = d.path().join("state");
     std::fs::create_dir_all(&state).unwrap();
     std::fs::write(state.join("status.json"), r#"{"at":1763000000,"pools":[]}"#).unwrap();
-    let bin = d.path().join("failing");
-    std::fs::create_dir_all(&bin).unwrap();
-    let logger = bin.join("logger");
-    std::fs::write(&logger, "#!/bin/sh\necho 'no journal here' >&2\nexit 1\n").unwrap();
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        std::fs::set_permissions(&logger, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    // The test's logger fails; its incus is the one of every test here.
+    let (bin, _) = fake_bin(&d);
+    let failing = "#!/bin/sh\necho 'no journal here' >&2\nexit 1\n";
+    std::fs::write(bin.join("logger"), failing).unwrap();
     let out = process::Command::new(env!("CARGO_BIN_EXE_industry"))
         .arg("millwright-gate")
         .arg("--repo")

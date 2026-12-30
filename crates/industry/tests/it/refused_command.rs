@@ -36,14 +36,14 @@ fn a_first_turn_with_a_refused_factory_sets_no_limit() {
     let repo = two_factories(&d);
     refuse_acme_api(&repo);
     let state = d.path().join("state");
-    // No incus on the PATH: any machine the turn touched would fail it
-    // another way.
+    // No program on the PATH, so no incus of the host: any machine the turn
+    // touched would fail it another way.
     let out = process::Command::new(env!("CARGO_BIN_EXE_industry"))
         .args(["loop", "--once", "--repo"])
         .arg(&repo)
         .arg("--state")
         .arg(&state)
-        .env("PATH", "/usr/bin:/bin")
+        .env("PATH", "")
         .output()
         .unwrap();
     let err = String::from_utf8_lossy(&out.stderr);
