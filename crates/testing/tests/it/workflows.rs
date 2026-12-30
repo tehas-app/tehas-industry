@@ -189,7 +189,7 @@ const KEPT: [(&str, &str); 50] = [
     ),
     (
         "gate: the gate",
-        "31bc755e135b1da759b07ea89b641ec26a5a17030fd194702722a5f13726e772",
+        "03c0bad40b0d60267067b11ee2850e18029269703147cb707fcde0288c29484a",
     ),
     (
         "gate: minisign at the pinned version",
@@ -790,6 +790,8 @@ fn the_gate_of_a_release_runs_every_check_and_nothing_goes_on_past_a_failure() {
         gate.step("the gate"),
         [
             "      - name: the gate",
+            "        env:",
+            "          INDUSTRY_VERIFY_BASE: HEAD",
             "        run: |",
             "          case $TAG in",
             "            *-alpha.*) INDUSTRY_HOPS_JOB=hops scripts/verify.sh --alpha ;;",

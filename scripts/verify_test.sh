@@ -2,13 +2,18 @@
 # The gate's own cases: scripts/verify.sh run in a scratch copy whose steps
 # and cargo are stubs. It checks the order, the stop of --changed at the
 # first failure, the selection the tests run, what stands in for a
-# missing nextest, and what the red list of the alpha stage tolerates.
+# missing nextest, what the red list of the alpha stage tolerates, and the
+# architecture test against its base, at the end with the real script.
 # Run by scripts/verify.sh; needs bash, git and python3.
 set -uo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 T=$(mktemp -d) || exit 1
 trap 'rm -rf "$T"' EXIT
 export T
+# The base, and the time the architecture test is given, are the caller's
+# words for its own tree; the scratch tree has neither its branches nor its
+# standard, so the cases set them where they mean to and the rest go without.
+unset INDUSTRY_VERIFY_BASE INDUSTRY_VERIFY_ARCH_SECONDS
 failures=0 cases=0
 
 tree=$T/tree
@@ -22,6 +27,14 @@ echo 'pass' >"$tree/scripts/riphub_count_test.py"
 echo 'pass' >"$tree/scripts/lean_roster_test.py"
 echo 'pass' >"$tree/scripts/collect_changelog_test.py"
 chmod +x "$tree/scripts/"*.sh "$tree/skills/millwright/scripts/test.sh"
+# The architecture test's stub says what it was asked. The tree is a git
+# repository with two commits: origin/main at the first, HEAD at the second.
+printf '%s\n' 'import os, sys' 'open(os.environ["T"] + "/calls", "a").write("architecture " + " ".join(sys.argv[1:]) + "\n")' \
+  'if os.path.exists(os.environ["T"] + "/arch-says"): print(open(os.environ["T"] + "/arch-says").read(), end="")' >"$tree/scripts/architecture.py"
+g() { git -C "$tree" -c user.name=t -c user.email=t@example.invalid "$@"; }
+g init -q && g add -A && g commit -q -m one && g update-ref refs/remotes/origin/main HEAD &&
+  g commit -q --allow-empty -m two || exit 1
+first=$(g rev-parse HEAD~1) second=$(g rev-parse HEAD)
 
 cat >"$T/bin/cargo" <<'EOF'
 #!/usr/bin/env bash
@@ -408,6 +421,84 @@ run --all
 check "an unknown word is a usage error" [ "$rc" = 2 ]
 run --alpha --changed
 check "two words are a usage error" [ "$rc" = 2 ]
+
+# The architecture test runs in every mode, against the merge base with the
+# base: INDUSTRY_VERIFY_BASE, else origin/HEAD where it is set, else origin/main.
+fresh
+for m in "" --changed --alpha; do
+  run $m
+  check "the architecture test runs${m:+ in $m}, against the merge base with origin/main" has "$calls" "architecture --base $first"
+done
+check "and before the format" [ "$(grep -n '^architecture' <<<"$calls" | cut -d: -f1)" -lt "$(grep -n '^fmt' <<<"$calls" | cut -d: -f1)" ]
+g update-ref refs/remotes/origin/v2.4 HEAD && g symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/v2.4
+run --changed
+check "origin/HEAD, where it is set, is the base" has "$calls" "architecture --base $second"
+check "of the selection too" has "$calls" "-- changed origin/HEAD"
+INDUSTRY_VERIFY_BASE=origin/main run --changed
+check "INDUSTRY_VERIFY_BASE comes first" has "$calls" "architecture --base $first"
+g symbolic-ref -d refs/remotes/origin/HEAD
+# A standard out of reach, where the cached one stood in: a pass, and the
+# script's warning under it, in every mode.
+printf '%s\n' 'architecture: std5 resolved to 2026-12-30 (0123456789ab)' \
+  'Warning: https://standard.example.invalid/tehas-standard could not be reached; the checks ran at the last resolution of std5, cached at /c.' >"$T/arch-says"
+for m in "" --changed --alpha; do
+  run $m
+  check "a cached standard passes${m:+ in $m}" has "$out" "ok    the architecture test of the standard (scripts/architecture.py)"
+  check "and says so under the step${m:+ in $m}" has "$out" "note  Warning: https://standard.example.invalid/tehas-standard could not be reached; the checks ran at the last resolution"
+done
+check "the whole gate still passes then" [ "$rc" = 0 ]
+rm "$T/arch-says"
+run
+check "a standard that was reached adds no note" lacks "$out" "note  Warning:"
+
+# The real script, over a standard of one check, R1's /api/ at 0: at v2 it
+# fetches nothing.
+tree=$T/arch
+cp -a "$T/tree" "$tree" && cp "$root/scripts/architecture.py" "$tree/scripts/" && mkdir -p "$tree/src" || exit 1
+printf '%s\n' '[standard]' 'url = "https://github.com/tehas-app/tehas-standard"' 'version = "v2"' >"$tree/tehas.toml"
+printf '%s\n' 'version = 1' '[[check]]' 'id = "routes"' 'rule = "R1"' 'what = "no route"' "pattern = '/api/'" 'files = ["src/**"]' 'max = 0' >"$tree/architecture.toml"
+echo 'fn a() {}' >"$tree/src/a.rs"
+g add -A && g commit -q -m standard && g update-ref refs/remotes/origin/main HEAD || exit 1
+arch="the architecture test of the standard (scripts/architecture.py)"
+both() { # rc words...: the whole gate and the light check
+  local want=$1 m
+  shift
+  for m in "" --changed; do
+    fresh
+    run $m
+    check "$what${m:+ ($m)}" [ "$rc" = "$want" ]
+    for w in "$@"; do check "$what${m:+ ($m)}: $w" has "$out" "$w"; done
+  done
+}
+echo note >"$tree/notes.md"
+what="a clean change passes the architecture test" both 0 "ok    $arch"
+echo 'call("/api/x")' >"$tree/src/b.rs"
+what="a planted breach, untracked yet, fails it" both 1 "FAIL  $arch" "routes (R1): 1 places, 0 allowed"
+rm "$tree/src/b.rs"
+export INDUSTRY_VERIFY_BASE=origin/gone
+what="a base that is not here fails it, never passes it" both 1 "FAIL  $arch" "no merge base of HEAD with origin/gone here"
+unset INDUSTRY_VERIFY_BASE
+g update-ref -d refs/remotes/origin/main
+what="so does a clone without origin/HEAD and origin/main" both 1 "FAIL  $arch" "no merge base of HEAD with origin/main here"
+g update-ref refs/remotes/origin/main HEAD
+sed -i 's/"v2"/"std5"/' "$tree/tehas.toml"
+export XDG_CACHE_HOME=$T/cache TEHAS_STANDARD_FROM=$T/no-standard
+what="a standard neither fetched nor cached fails it" both 1 "FAIL  $arch" "cannot read the line's head"
+# A standard whose fetch hangs: the step stops the script at its time and
+# fails, and says why. git runs the ext transport's command as the
+# remote, so `sleep` stands in for a server that never answers.
+export TEHAS_STANDARD_FROM="ext::sleep 60" GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=protocol.ext.allow GIT_CONFIG_VALUE_0=always
+export INDUSTRY_VERIFY_ARCH_SECONDS=2
+started=$SECONDS
+what="a fetch of the standard that hangs fails it" both 1 "FAIL  $arch" "did not end within 2 s and was stopped"
+check "and the hang is cut at its time, not waited out" [ $((SECONDS - started)) -lt 40 ]
+unset XDG_CACHE_HOME TEHAS_STANDARD_FROM GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0 INDUSTRY_VERIFY_ARCH_SECONDS
+sed -i 's/"std5"/"v2"/' "$tree/tehas.toml"
+rm "$tree/scripts/architecture.py"
+what="a tree without the script fails it" both 1 "FAIL  $arch" "can't open file"
+rm "$tree/tehas.toml" && cp "$root/scripts/architecture.py" "$tree/scripts/" && g add -A && g commit -q -m none &&
+  g update-ref refs/remotes/origin/main HEAD
+what="a tree that names no standard passes over it, and says so" both 0 "skip  $arch" "SKIPPED the architecture test: this tree names no standard"
 
 echo "verify_test.sh: $cases cases, $failures failed"
 [ "$failures" = 0 ]

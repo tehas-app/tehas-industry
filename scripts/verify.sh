@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # The gate of this repository: what must pass before a change is proposed.
 #
-#   scripts/verify.sh    the name lint (scripts/check-generic.sh), the format
+#   scripts/verify.sh    the name lint (scripts/check-generic.sh), the
+#                        architecture test of the standard
+#                        (scripts/architecture.py --base, below), the format
 #                        (rustfmt), the lints (clippy, every warning an
 #                        error), the public item checks
 #                        (scripts/architecture_checks_test.py), the RipHub
@@ -23,8 +25,7 @@
 #   scripts/verify.sh --changed
 #                        the light check of a pull request: the steps up
 #                        to the tests, then the tests of the packages the
-#                        change since the merge base with
-#                        INDUSTRY_VERIFY_BASE (origin/main when unset)
+#                        change since the merge base with the base (below)
 #                        touches and of every package that depends on one
 #                        (cargo xtask changed), and always xtask's, whose
 #                        checks scan the whole tree. The millwright scripts'
@@ -40,6 +41,17 @@
 #                        the gate of an alpha's release: the whole gate
 #                        without the hops, which a job of the release runs
 #                        for every tag.
+#
+# The base is INDUSTRY_VERIFY_BASE, else origin/HEAD where it is set (a
+# cycle's clone points it at the branch the work goes into), else
+# origin/main. Every mode runs the architecture test with --base the merge
+# base of HEAD with it, over the files git would commit now, untracked ones
+# included, through a copy of the index. No merge base fails that step, and
+# so does a standard the script can neither fetch nor find in its cache
+# (~/.cache/tehas-standard), or one that does not end within
+# INDUSTRY_VERIFY_ARCH_SECONDS (120 when unset): a check that could not look
+# never passes. A cached standard that stood in for one out of reach passes,
+# with the script's warning as a note under the step.
 #
 # The steps run by cost, the cheapest first. The tests run under cargo
 # nextest, every test of every program in one pool; where nextest is not
@@ -264,8 +276,48 @@ reaches() { # package
   return 1
 }
 
+# The architecture test, by the standard's own script, on the files git
+# would commit now: a copy of the index with every change added, so an
+# untracked file counts and the checkout's index is untouched. It runs in
+# every mode; a run that could not look, without a merge base, a script or
+# the standard, fails. The script fetches the standard with no time limit of
+# its own, so the step gives it INDUSTRY_VERIFY_ARCH_SECONDS (120 when unset)
+# and then stops it: a fetch that hangs ends red, and says so, never green.
+# A standard it could not reach, where a cached one stood in, is still a
+# pass, and its warning is printed under the step as a note. The gate keeps
+# no pass from one run to the next, so a cached standard's pass is never kept.
+architecture_step() { # name
+  local out rc=1 idx=$tmp/architecture-index secs=${INDUSTRY_VERIFY_ARCH_SECONDS:-120}
+  runs "$1" || return 0
+  if [ -z "$merge_base" ]; then
+    out="no merge base of HEAD with $base here: fetch it, or name a base that is here in INDUSTRY_VERIFY_BASE"
+  elif ! cp -p "$(git rev-parse --git-path index)" "$idx" 2>/dev/null || ! GIT_INDEX_FILE=$idx git add -A 2>/dev/null; then
+    out="git could not copy the index and add the changes to it, so there is nothing to check"
+  else
+    rc=0
+    out=$(GIT_INDEX_FILE=$idx timeout -k 5 "$secs" python3 -I scripts/architecture.py --base "$merge_base" 2>&1) || rc=$?
+    if [ "$rc" = 124 ] || [ "$rc" = 137 ]; then
+      out+=$'\n'"the architecture test did not end within $secs s and was stopped: the fetch of the standard may hang; a check that could not look never passes"
+    fi
+    # The script's word for a repository that names no standard: no pass.
+    if [ "$rc" = 0 ] && grep -q '^Skipped: ' <<<"$out"; then
+      out+=$'\nSKIPPED the architecture test: this tree names no standard that is enforced'
+    fi
+  fi
+  report "$1" "$rc" "$out"
+  [ "$rc" != 0 ] || grep '^Warning: ' <<<"$out" | sed 's/^/note  /'
+  return 0
+}
+
 tmp=$(mktemp -d) || exit 1
 trap 'rm -rf "$tmp"' EXIT
+
+base=${INDUSTRY_VERIFY_BASE:-}
+if [ -z "$base" ]; then
+  base=origin/main
+  git rev-parse -q --verify refs/remotes/origin/HEAD >/dev/null 2>&1 && base=origin/HEAD
+fi
+merge_base=$(git merge-base HEAD "$base" 2>/dev/null)
 
 if ! cargo nextest --version >/dev/null 2>&1; then
   if [ -n "${CI:-}" ]; then
@@ -277,6 +329,7 @@ if ! cargo nextest --version >/dev/null 2>&1; then
 fi
 
 step "names and addresses (scripts/check-generic.sh)" scripts/check-generic.sh
+architecture_step "the architecture test of the standard (scripts/architecture.py)"
 step "format (cargo fmt --check)" cargo fmt --all --check
 step "lints (cargo clippy -D warnings)" \
   cargo clippy --workspace --all-targets --locked -- -D warnings
@@ -293,7 +346,6 @@ step "the gate's own cases (scripts/verify_test.sh)" scripts/verify_test.sh
 # checks, and not at all once one of them has failed.
 selection=all
 if [ "$changed" = 1 ] && [ "$failed" = 0 ]; then
-  base=${INDUSTRY_VERIFY_BASE:-origin/main}
   if ! selection=$(cargo run -q -p xtask --locked -- changed "$base" 2>"$tmp/sel"); then
     echo "note  the selection failed, so every test runs: $(tail -n 1 "$tmp/sel")"
     selection=all
