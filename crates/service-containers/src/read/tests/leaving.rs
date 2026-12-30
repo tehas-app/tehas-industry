@@ -1268,6 +1268,42 @@ async fn a_key_that_may_land_after_the_way_back_is_told() {
     assert_eq!(of(&said, "may land").len(), 0, "{said:#?}");
 }
 
+/// The look at the factories takes as long as a key may be late. One that could land as it
+/// began can have landed behind it, so its word stays and it is told, though the word is old
+/// by then. So is one of a step that a person begins meanwhile.
+#[tokio::test]
+async fn a_key_that_lands_behind_a_slow_look_keeps_its_word() {
+    let hour_ago = || std::time::SystemTime::now() - Duration::from_secs(60 * 60);
+    let written = |at: &std::path::Path, then: std::time::SystemTime| {
+        let word = fs::File::create(at).unwrap();
+        word.set_modified(then).unwrap();
+    };
+    for is_young_first in [true, false] {
+        let (_dir, l) = self::host();
+        let host = Host::new(&l);
+        let word = l.read_records().join("acme/first-step");
+        let young = std::time::SystemTime::now();
+        let (first, then) = match is_young_first {
+            true => (young, hour_ago()),
+            false => (hour_ago(), young),
+        };
+        written(&word, first);
+        let mut f = Factories::with(Some(r#","read-interface""#));
+        f.before = Box::new({
+            let word = word.clone();
+            move || written(&word, then)
+        });
+        let (done, said) = left(&host, &l, &f).await;
+        assert_eq!(done, Ok(()));
+        assert!(word.exists(), "young first: {is_young_first}: {said:#?}");
+        let told = of(&said, "may land some minutes after this");
+        assert!(
+            told.len() == 1 && told[0].starts_with("factory acme: "),
+            "young first: {is_young_first}: {said:#?}"
+        );
+    }
+}
+
 /// Nothing on the host tells of a key of gamma's, and the container does not say
 /// whose it has: that is said, with how a key at the factory is ended.
 #[tokio::test]

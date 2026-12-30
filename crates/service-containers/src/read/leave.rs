@@ -269,6 +269,10 @@ pub async fn leave<R: Runner, B: Backend>(
     match mark {
         _ if asked.is_empty() => {}
         Some(mark) => {
+            let is_young = |name: &String| Record::may_land(&records, name, Utc::now());
+            // Before the look, which can take as long as a key may be late: one that lands
+            // behind it would find its word old, and gone.
+            let mut late: Vec<String> = asked.iter().filter(|n| is_young(n)).cloned().collect();
             let failed = remove_keys(backend, &asked, mark).await;
             for (name, why) in &failed {
                 // The word names them to a later release of industry, whose pass goes on. A
@@ -290,23 +294,24 @@ pub async fn leave<R: Runner, B: Backend>(
                     "factory {name}: its keys to the read port may be left there: {why}. {how}"
                 ));
             }
-            // The rest have none any more, but for one that may land.
+            // The rest have none any more, but for one that may land, also of a step that a
+            // person began meanwhile.
             for name in asked
                 .iter()
                 .filter(|n| !failed.iter().any(|(f, _)| f == *n))
             {
-                if !Record::may_land(&records, name, Utc::now())
-                    && let Ok(held) = Writing::take_now(&records, name)
-                {
+                if late.contains(name) {
+                    continue;
+                }
+                if is_young(name) {
+                    late.push(name.clone());
+                } else if let Ok(held) = Writing::take_now(&records, name) {
                     Record::first_step_ended(&held);
                 }
             }
             // A pass that was stopped above may have been making one.
-            let is_late = |name: &&String| {
-                Record::may_land(&records, name, Utc::now())
-                    && !failed.iter().any(|(f, _)| f == *name)
-            };
-            for name in asked.iter().filter(is_late) {
+            late.retain(|name| !failed.iter().any(|(f, _)| f == name));
+            for name in &late {
                 say(&format!(
                     "factory {name}: a step that was making keys there was cut off or got no \
                      answer, and one of them may land some minutes after this. {}",
