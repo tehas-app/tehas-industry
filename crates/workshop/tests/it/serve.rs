@@ -1150,6 +1150,35 @@ async fn missing_or_open_secrets_are_78_before_pi_starts() {
     assert!(!s.d.path().join("log/starts").exists(), "pi was started");
 }
 
+/// An MCP key that no request can carry, as one of two lines, ends the program at its
+/// start, and not each read later on.
+#[tokio::test]
+async fn an_mcp_key_that_no_request_can_carry_is_78_before_pi_starts() {
+    if no_sandbox() {
+        return;
+    }
+    let s = setup("http://127.0.0.1:9/mcp");
+    s.fakes();
+    let secrets = s.secrets();
+    let key = secrets.join("INDUSTRY_MCP_KEY_ACME_WEB");
+    write_mode(&key, "first-line\nsecond-line", 0o600);
+    let mut c = s.handed(&secrets).await;
+    // One that starts after all would run for ever.
+    let out = tokio::time::timeout(Duration::from_secs(20), c.output()).await;
+    let out = out.expect("it runs").unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(78), "{err}");
+    assert!(
+        err.contains("acme-web: the MCP key is not a header value"),
+        "{err}"
+    );
+    assert!(
+        !err.contains("first-line") && !err.contains("second-line"),
+        "{err}"
+    );
+    assert!(!s.d.path().join("log/starts").exists(), "pi was started");
+}
+
 #[tokio::test]
 async fn a_gateway_key_beside_the_chats_secrets_is_78_before_pi_starts() {
     if no_sandbox() {

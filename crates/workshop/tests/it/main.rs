@@ -10,6 +10,7 @@ mod ask_readers;
 mod ask_tool;
 mod chat_callers;
 mod config;
+mod console_road;
 mod doors;
 mod doors_asked;
 mod fragment;

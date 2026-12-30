@@ -1,6 +1,7 @@
 //! A ticket's session console as Obeya shows it: the run the factory is on
 //! for the ticket, or its last one, and a chunk of that run's console,
-//! cleaned for a page. The console is read through the factory's MCP server
+//! cleaned for a page. The console is read by the road that the factory's record
+//! names: over HTTPS by its read interface, else through its MCP server
 //! (`factory_sessions`, `factory_session`, `factory_log`).
 //!
 //! Everything here but the reads is pure: which run, where a chunk is cut,
@@ -8,8 +9,9 @@
 //! secret; [`redact::mask`] is a second layer for what looks like one, and
 //! like any matching it narrows a leak rather than rules one out.
 
-use factory_api::mcp::{LogChunk, SessionDetail, SessionLines, SessionLog, Sessions, StatusAnswer};
-use mcp::{FactoryTool, McpError, SessionsAsk};
+use factory_api::mcp::{LogChunk, SessionDetail, SessionLog, StatusAnswer};
+use factory_read::{Doubt, Factory, Kind, ReadError, TicketRuns};
+use mcp::{FactoryTool, McpError};
 
 use workshop_sync::ticket_chat::Fut;
 
@@ -21,14 +23,11 @@ pub const CHUNK: usize = 64 * 1024;
 /// worked on is the newest, so a few are plenty.
 pub const RUNS: u32 = 10;
 
-/// A factory's runs and their logs, as its MCP server gives them. A trait,
+/// A factory's runs and their logs, as the factory gives them. A trait,
 /// so tests can stand in.
 pub trait Consoles: Send + Sync {
-    /// The newest [`RUNS`] runs of issue `n`.
-    fn sessions(&self, n: u64) -> Fut<'_, Sessions>;
-    /// The same, each run kept as the server gave it, for a reader that
-    /// shows it whole.
-    fn session_lines(&self, n: u64) -> Fut<'_, SessionLines>;
+    /// The newest [`RUNS`] runs of issue `n`, and what is known of the last one.
+    fn runs(&self, n: u64) -> Fut<'_, TicketRuns>;
     /// Run `id` in full.
     fn session<'a>(&'a self, id: &'a str) -> Fut<'a, SessionDetail>;
     /// `bytes` of run `id`'s log `file` from `offset`.
@@ -48,46 +47,28 @@ pub trait Consoles: Send + Sync {
     }
 }
 
-/// The runs of issue `n` the console asks for.
-fn runs_of(n: u64) -> SessionsAsk {
-    SessionsAsk {
-        issue: Some(n),
-        limit: Some(RUNS),
-        ..SessionsAsk::default()
-    }
-}
-
-/// A read's failure in words, after the tool's name. An answer that does not
-/// read names the tool already.
-fn said(tool: FactoryTool) -> impl Fn(McpError) -> String {
+/// A read's failure in words, after the name of what was read, as the tools have it. An
+/// answer over MCP that does not read names the tool already.
+fn said(tool: FactoryTool) -> impl Fn(ReadError) -> String {
     move |e| match e {
-        McpError::Unreadable(why) => why,
+        ReadError::Mcp(McpError::Unreadable(why)) => why,
         e => format!("{}: {e}", tool.name()),
     }
 }
 
-impl Consoles for mcp::Client {
-    fn sessions(&self, n: u64) -> Fut<'_, Sessions> {
+/// By the road of the record as it is at each read.
+impl Consoles for Factory {
+    fn runs(&self, n: u64) -> Fut<'_, TicketRuns> {
         Box::pin(async move {
-            mcp::Client::sessions(self, &runs_of(n))
-                .await
-                .map_err(said(FactoryTool::Sessions))
-        })
-    }
-
-    fn session_lines(&self, n: u64) -> Fut<'_, SessionLines> {
-        Box::pin(async move {
-            mcp::Client::session_lines(self, &runs_of(n))
-                .await
-                .map_err(said(FactoryTool::Sessions))
+            let got = async { self.reads()?.ticket_runs(n, RUNS).await };
+            got.await.map_err(said(FactoryTool::Sessions))
         })
     }
 
     fn session<'a>(&'a self, id: &'a str) -> Fut<'a, SessionDetail> {
         Box::pin(async move {
-            mcp::Client::session(self, id)
-                .await
-                .map_err(said(FactoryTool::Session))
+            let got = async { Ok(self.reads()?.run(id).await?.run) };
+            got.await.map_err(said(FactoryTool::Session))
         })
     }
 
@@ -99,66 +80,48 @@ impl Consoles for mcp::Client {
         bytes: usize,
     ) -> Fut<'a, LogChunk> {
         Box::pin(async move {
-            mcp::Client::log(self, id, file, Some(offset), bytes)
-                .await
-                .map_err(said(FactoryTool::Log))
+            let got = async { Ok(self.reads()?.log(id, file, Some(offset), bytes).await?.part) };
+            match got.await {
+                // Asked from its start, a log that the run has not begun yet is empty.
+                Err(ReadError::Refused(no)) if no.kind == Kind::NoLog && offset == 0 => {
+                    Ok(LogChunk {
+                        text: Some(String::new()),
+                        offset: Some(0),
+                        size: Some(0),
+                        ..LogChunk::default()
+                    })
+                }
+                done => done.map_err(said(FactoryTool::Log)),
+            }
         })
     }
 
     fn log_size<'a>(&'a self, id: &'a str, file: &'a str) -> Fut<'a, u64> {
         Box::pin(async move {
-            mcp::Client::log_size(self, id, file)
-                .await
-                .map_err(said(FactoryTool::Log))
+            let got = async { self.reads()?.log_size(id, file).await };
+            got.await.map_err(said(FactoryTool::Log))
         })
     }
 
     fn status(&self) -> Fut<'_, StatusAnswer> {
         Box::pin(async move {
-            mcp::Client::status(self)
-                .await
-                .map_err(said(FactoryTool::Status))
+            let got = async { self.reads()?.status().await };
+            let status = got.await.map_err(said(FactoryTool::Status))?;
+            let answer = status.answer().cloned();
+            answer.ok_or_else(|| "the factory's status leaves a fact out".to_owned())
         })
     }
 }
 
-/// The run a ticket's console is read from.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Run {
-    /// The factory's session id, as `work-5-2`.
-    pub id: String,
-    /// Whether it is running.
-    pub live: bool,
-    /// Its logs, when the list of runs carried them.
-    pub logs: Option<Vec<SessionLog>>,
-}
-
-/// The run of issue `n` in a page of its runs: the newest one still
-/// running, else the newest that ended. None when the page lists runs and
-/// none of them is this issue's. A page that lists no runs at all is an
-/// error: it says nothing about the runs, and "no run" would be a claim
-/// the answer never made.
-pub fn current_run(page: &Sessions, n: u64) -> Result<Option<Run>, String> {
-    let Some(runs) = page.sessions.as_ref() else {
-        return Err("the page of runs does not list its runs".to_owned());
-    };
-    let runs: Vec<_> = runs
-        .iter()
-        .filter(|s| s.id.as_deref().is_some_and(|id| !id.is_empty()))
-        .filter(|s| s.issue.is_none_or(|i| i == n))
-        .collect();
-    let ended = |s: &&factory_api::mcp::Session| s.ended.as_deref().is_some_and(|e| !e.is_empty());
-    let Some(chosen) = runs.iter().find(|s| !ended(s)).or_else(|| runs.first()) else {
-        return Ok(None);
-    };
-    let Some(id) = chosen.id.clone() else {
-        return Err("the chosen run has no id".to_owned());
-    };
-    Ok(Some(Run {
-        id,
-        live: !ended(chosen),
-        logs: chosen.logs.clone(),
-    }))
+/// What is said before a run's console of what is in doubt of its being the last one, or
+/// nothing.
+pub fn before(doubts: &[Doubt]) -> String {
+    let line = |doubt: &Doubt| format!("[industry: {doubt}]\n");
+    let said: String = doubts.iter().map(line).collect();
+    match said.is_empty() {
+        true => said,
+        false => said + "\n",
+    }
 }
 
 /// Whether a run's logs have the log `file`.
@@ -166,9 +129,9 @@ pub fn has_log(logs: &[SessionLog], file: &str) -> bool {
     logs.iter().any(|l| l.file.as_deref() == Some(file))
 }
 
-/// Where a first read starts: the last [`CHUNK`] of a log of `size` bytes.
-pub fn tail_start(size: u64) -> u64 {
-    size.saturating_sub(CHUNK as u64)
+/// Where a first read starts: the last `most` bytes of a log of `size` bytes.
+pub fn tail_start(size: u64, most: usize) -> u64 {
+    size.saturating_sub(most as u64)
 }
 
 /// A chunk of a log as the factory gave it.
@@ -215,29 +178,36 @@ impl Read {
 /// once more, for the new last chunk; of it a read that had an offset gives
 /// only the last line, if that has no end yet, as the lines before it were
 /// shown. When the log is no shorter, the refusal stands.
-pub async fn chunk(c: &dyn Consoles, id: &str, offset: Option<u64>) -> Result<Read, String> {
+///
+/// `most` is how much is read, [`CHUNK`] or what the words before it leave of that.
+pub async fn chunk(
+    c: &dyn Consoles,
+    id: &str,
+    offset: Option<u64>,
+    most: usize,
+) -> Result<Read, String> {
     let (start, size) = match offset {
         Some(o) => (o, None),
         None => {
-            let head = c.log(id, LOG, 0, CHUNK).await?;
+            let head = c.log(id, LOG, 0, most).await?;
             let size = match (head.next, head.size) {
                 (None, _) => return Read::of(head, 0, None),
                 (_, Some(s)) => s,
                 _ => c.log_size(id, LOG).await?,
             };
-            (tail_start(size), Some(size))
+            (tail_start(size, most), Some(size))
         }
     };
-    let refused = match c.log(id, LOG, start, CHUNK).await {
+    let refused = match c.log(id, LOG, start, most).await {
         Ok(got) => return Read::of(got, start, size),
         Err(e) => e,
     };
     let now = c.log_size(id, LOG).await?;
-    let tail = tail_start(now);
+    let tail = tail_start(now, most);
     if offset.map_or(tail, |_| now) >= start {
         return Err(refused);
     }
-    let mut got = Read::of(c.log(id, LOG, tail, CHUNK).await?, tail, Some(now))?;
+    let mut got = Read::of(c.log(id, LOG, tail, most).await?, tail, Some(now))?;
     if offset.is_some() {
         let shown = got.text.rfind('\n').map_or(got.text.len(), |i| i + 1);
         got.text.drain(..shown);
@@ -264,7 +234,10 @@ pub struct Shown {
 /// show. A first read that starts inside the
 /// log drops the line it starts in the middle of. A line longer than a
 /// chunk is shown as it comes.
-pub fn shown(raw: &str, start: u64, more: bool, first: bool) -> Shown {
+///
+/// The text has at most `most` bytes, as `raw` was read with: a page takes no more than
+/// [`CHUNK`] with the words before it. Whole lines left out are read next time.
+pub fn shown(most: usize, raw: &str, start: u64, more: bool, first: bool) -> Shown {
     let mut from = 0;
     if first
         && start > 0
@@ -277,15 +250,15 @@ pub fn shown(raw: &str, start: u64, more: bool, first: bool) -> Shown {
     if more {
         match rest.rfind('\n') {
             Some(i) => to = i + 1,
-            None if raw.len() < CHUNK => to = 0,
+            None if raw.len() < most => to = 0,
             None => {}
         }
     }
     // Masking can make a line longer; keep the chunk within bounds by whole
     // lines, so what is left out is read next time.
     let mut text = clean(&rest[..to]);
-    while text.len() > CHUNK {
-        let mut target = to * CHUNK / text.len();
+    while text.len() > most {
+        let mut target = to * most / text.len();
         // A byte place, which may fall inside a wide character.
         while !rest.is_char_boundary(target) {
             target -= 1;
@@ -293,7 +266,7 @@ pub fn shown(raw: &str, start: u64, more: bool, first: bool) -> Shown {
         match rest[..target].rfind('\n') {
             Some(i) => to = i + 1,
             None => {
-                let mut cut = CHUNK;
+                let mut cut = most;
                 while !text.is_char_boundary(cut) {
                     cut -= 1;
                 }
@@ -415,7 +388,10 @@ fn string(chars: &mut std::iter::Peekable<std::str::Chars>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+
+    fn shown(raw: &str, start: u64, more: bool, first: bool) -> Shown {
+        super::shown(CHUNK, raw, start, more, first)
+    }
 
     fn strip_controls(text: &str) -> String {
         stripped(text, |_| false).0
@@ -666,31 +642,12 @@ mod tests {
     }
 
     #[test]
-    fn the_run_is_the_one_running_else_the_newest() {
-        let page = |v: serde_json::Value| -> Sessions { serde_json::from_value(v).unwrap() };
-        let answer = page(json!({"sessions": [
-            {"id": "work-5-3", "issue": 5, "ended": "2026-11-21T10:00:00Z"},
-            {"id": "work-5-2", "issue": 5, "ended": ""},
-            {"id": "work-5-1", "issue": 5, "ended": "2026-11-20T10:00:00Z"},
-        ]}));
-        let run = current_run(&answer, 5).unwrap().unwrap();
-        assert_eq!((run.id.as_str(), run.live), ("work-5-2", true));
-        let answer = page(json!({"sessions": [
-            {"id": "work-5-3", "issue": 5, "ended": "2026-11-21T10:00:00Z",
-             "logs": [{"file": "console"}]},
-            {"id": "work-9-1", "issue": 9},
-        ]}));
-        let run = current_run(&answer, 5).unwrap().unwrap();
-        assert_eq!((run.id.as_str(), run.live), ("work-5-3", false));
-        assert!(has_log(run.logs.as_ref().unwrap(), LOG));
-        assert_eq!(current_run(&page(json!({"sessions": []})), 5), Ok(None));
-        // A page that does not list its runs says nothing about them: "no
-        // run" would be a claim the answer never made.
-        assert!(current_run(&page(json!({})), 5).is_err());
-        let agent = SessionLog {
-            file: Some("agent".into()),
-        };
-        assert!(!has_log(&[agent], LOG));
+    fn a_log_is_there_by_its_name() {
+        let logs = ["agent", LOG].map(|file| SessionLog {
+            file: Some(file.into()),
+        });
+        assert!(has_log(&logs, LOG));
+        assert!(!has_log(&logs[..1], LOG));
     }
 
     #[test]
@@ -754,7 +711,7 @@ mod tests {
         assert!(s.text.len() <= CHUNK);
         assert!(s.text.ends_with('\n'));
         assert!(s.next < line.len() as u64);
-        assert_eq!(tail_start(10), 0);
-        assert_eq!(tail_start(CHUNK as u64 + 5), 5);
+        assert_eq!(tail_start(10, CHUNK), 0);
+        assert_eq!(tail_start(CHUNK as u64 + 5, CHUNK), 5);
     }
 }

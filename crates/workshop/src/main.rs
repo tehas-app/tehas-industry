@@ -763,6 +763,11 @@ fn ready(s: &Serve, sign_in: SignIn) -> Result<Ready, Vec<String>> {
         let Some(mcp_key) = secret(&mcp_key_name, &mut problems) else {
             continue;
         };
+        // Whatever road the record names: it can say MCP again while this runs.
+        if let Err(e) = mcp::Client::new(&c.mcp_url, mcp_key.clone()) {
+            problems.push(format!("{name}: {e}"));
+            continue;
+        }
         let reach = Reach {
             mcp_url: c.mcp_url.clone(),
             mcp_key_file: s.secrets.join(&mcp_key_name),
@@ -1100,15 +1105,14 @@ async fn serve(s: Serve, handed: Option<SignIn>, sockets: workshop::HandedSocket
         ));
         sessions.push(Arc::clone(&started));
         let session: Arc<dyn Sink> = started;
-        // The tickets' consoles are read over MCP, whatever the record says.
-        let console: Arc<dyn workshop::Consoles> =
-            match mcp::Client::new(&c.mcp_url, mcp_key.expose().to_owned()) {
-                Ok(m) => Arc::new(m),
-                Err(e) => {
-                    eprintln!("industry-workshop: {}: {e}", c.name);
-                    return ExitCode::from(78);
-                }
-            };
+        // A key of its own: the watch's may open no log.
+        let console: Arc<dyn workshop::Consoles> = Arc::new(factory_read::Factory::new(
+            s.read_records.clone(),
+            &c.name,
+            factory_read::Reader::Console,
+            s.read_keys.clone(),
+            Some((c.mcp_url.clone(), redact::Secret::new(mcp_key.expose()))),
+        ));
         consoles.insert(c.name.clone(), console);
         let factory = factory_read::Factory::new(
             s.read_records.clone(),

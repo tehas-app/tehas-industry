@@ -24,6 +24,7 @@ mod record;
 mod refusal;
 mod road;
 mod shape;
+mod ticket;
 mod time;
 mod writing;
 
@@ -45,6 +46,7 @@ pub use reads::{Factory, ReadError, Reads};
 pub use record::{Before, HttpsRoad, Keys, Reader, Record, RecordError, Road};
 pub use refusal::{Kind, Refusal};
 pub use road::{Choice, Features, LastRead, NoRoad, Recorded, choose};
+pub use ticket::{Doubt, LastRun, TicketRuns};
 pub use time::running_id;
 pub use writing::{Writing, are_folders_sound};
 
