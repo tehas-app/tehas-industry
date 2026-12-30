@@ -265,3 +265,28 @@ fn a_list_that_is_not_whole_says_so() {
         assert_eq!(String::from_utf8(out.stdout).unwrap(), "not read 12\n");
     }
 }
+
+/// Events that may be missing, and those still to be read, are said beside what is printed.
+/// Of a page that is whole nothing is said.
+#[test]
+fn events_that_are_not_all_there_are_said() {
+    let s = Session::new(ReadScript::default());
+    s.over_https(0);
+    for (gaps, more, says) in [
+        (json!([]), false, ""),
+        (json!(["refresh"]), false, "some may be missing: refresh\n"),
+        (json!([]), true, "there are more; read again for them\n"),
+    ] {
+        let mut page = sample("read-events");
+        (page["gaps"], page["more"]) = (gaps, json!(more));
+        s.read
+            .set(ReadScript::default().answer("/v1/events", 200, &page));
+        let out = s.run(&["events"]);
+        assert!(out.status.success() && !out.stdout.is_empty(), "{out:?}");
+        let said = String::from_utf8(out.stderr).unwrap();
+        assert!(
+            said.ends_with(says) && said.lines().count() == says.lines().count(),
+            "{said}"
+        );
+    }
+}
