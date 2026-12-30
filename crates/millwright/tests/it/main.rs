@@ -33,6 +33,7 @@ mod reserved;
 mod rules;
 mod run;
 mod seam;
+mod session_road;
 mod skill_core;
 mod stale;
 mod tickets;

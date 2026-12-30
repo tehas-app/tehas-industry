@@ -1997,7 +1997,10 @@ fn pi_runs_as_its_own_user() {
         "KillMode=control-group",
         "ExecStart=/usr/local/bin/industry-workshop agent --factory acme-web --pi /usr/local/bin/pi \
          --home /var/lib/industry-mills/96de3724/home --scratch /var/lib/industry-mills/96de3724/tmp \
-         --keys /var/lib/industry-mills/96de3724/keys --shared /home/millwright/.pi/agent \
+         --keys /var/lib/industry-mills/96de3724/keys \
+         --read-records /var/lib/industry-read/records \
+         --read-keys /var/lib/industry-mills/96de3724/read-keys \
+         --shared /home/millwright/.pi/agent \
          --memory /var/lib/industry-mills/96de3724/memory/memory.db --refused 192.0.2.1",
     ] {
         assert!(unit.iter().any(|l| l == line), "{line}: {unit:#?}");
@@ -2097,7 +2100,8 @@ fn the_agents_settings_are_its_own_and_hold_no_gate() {
         workshop::agent_factory_env(
             "acme-web",
             "/var/lib/industry-mills/96de3724/settings",
-            "/var/lib/industry-mills/96de3724/keys"
+            "/var/lib/industry-mills/96de3724/keys",
+            "/var/lib/industry-mills/96de3724/read-keys"
         )
     );
     let lines: Vec<&str> = text.lines().filter(|l| !l.starts_with('#')).collect();
@@ -2107,6 +2111,8 @@ fn the_agents_settings_are_its_own_and_hold_no_gate() {
             "MW_SETTINGS_DIR=/var/lib/industry-mills/96de3724/settings/acme-web",
             "MW_REACH=mcp",
             "MW_MCP_KEY_FILE=/var/lib/industry-mills/96de3724/keys/INDUSTRY_MCP_KEY_ACME_WEB",
+            "MW_READ_RECORDS=/var/lib/industry-read/records",
+            "MW_READ_KEYS=/var/lib/industry-mills/96de3724/read-keys",
             "MW_GATE=",
         ]
     );

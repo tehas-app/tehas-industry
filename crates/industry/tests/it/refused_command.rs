@@ -36,14 +36,16 @@ fn a_first_turn_with_a_refused_factory_sets_no_limit() {
     let repo = two_factories(&d);
     refuse_acme_api(&repo);
     let state = d.path().join("state");
-    // No incus on the PATH: any machine the turn touched would fail it
-    // another way.
+    // An incus of the test's alone, which writes down what it is asked.
+    let asked = d.path().join("asked");
+    let machine = format!("#!/bin/sh\necho \"$*\" >> '{}'\nexit 1\n", asked.display());
+    let (bin, _) = crate::gate::fake_bin_with(&d, &machine);
     let out = process::Command::new(env!("CARGO_BIN_EXE_industry"))
         .args(["loop", "--once", "--repo"])
         .arg(&repo)
         .arg("--state")
         .arg(&state)
-        .env("PATH", "/usr/bin:/bin")
+        .env("PATH", &bin)
         .output()
         .unwrap();
     let err = String::from_utf8_lossy(&out.stderr);
@@ -56,4 +58,6 @@ fn a_first_turn_with_a_refused_factory_sets_no_limit() {
         err.contains("no limits set this turn: this loop has not loaded acme-api before"),
         "{err}"
     );
+    let asked = std::fs::read_to_string(&asked).unwrap_or_default();
+    assert_eq!(asked, "", "a machine was asked");
 }

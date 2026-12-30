@@ -96,6 +96,12 @@ fn started_at(g: &Ground, mut program: Command, stderr: Stdio, front: &str) -> (
         .arg(&g.scratch)
         .arg("--keys")
         .arg(&g.keys)
+        .args([
+            "--read-records",
+            "/made-up/records",
+            "--read-keys",
+            "/made-up/read-keys",
+        ])
         .arg("--shared")
         .arg(&g.shared)
         .arg("--memory")
@@ -186,6 +192,8 @@ fn the_agent_starts_pi_on_its_stream_in_its_own_folders() {
             "env MW_MCP_KEY_FILE={}",
             at(&g.keys.join("INDUSTRY_MCP_KEY_ACME_WEB"))
         ),
+        "env MW_READ_RECORDS=/made-up/records".to_owned(),
+        "env MW_READ_KEYS=/made-up/read-keys".to_owned(),
         format!("env MW_MEMORY={}", at(&g.memory)),
         "env MW_FACTORY=acme-web".to_owned(),
         "env MW_REPO=acme/web".to_owned(),
@@ -378,6 +386,8 @@ fn the_look_is_asked_of_the_agent_on_its_socket() {
                 ("--home", &g.home),
                 ("--scratch", &g.scratch),
                 ("--keys", &g.keys),
+                ("--read-records", &g.keys),
+                ("--read-keys", &g.keys),
                 ("--shared", &g.shared),
                 ("--memory", &g.memory),
             ] {
@@ -709,6 +719,7 @@ fn the_skill_scripts_run_as_the_agent_in_its_layout() {
         service_containers::workshop::agent_factory_env(
             "acme-web",
             &settings.display().to_string(),
+            &g.keys.display().to_string(),
             &g.keys.display().to_string(),
         ),
     )

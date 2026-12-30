@@ -1173,7 +1173,17 @@ fn only_the_host_reads_why_a_commit_is_refused() {
         problems: vec![format!("factories/acme-hidden/factory.toml: {secret}")],
     })
     .unwrap();
-    let industry = |args: &[&str]| h.run(env!("CARGO_BIN_EXE_industry"), &h.root, args);
+    // The loop asks each factory's machine: an incus of the test's refuses.
+    let machine = "#!/bin/sh\necho 'Error: not allowed in this test' >&2\nexit 1\n";
+    let (bin, _) = crate::gate::fake_bin_with(&h.root, machine);
+    let industry = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_industry"))
+            .args(args)
+            .current_dir(&h.root)
+            .env("PATH", crate::gate::on_path(&bin))
+            .output()
+            .unwrap()
+    };
     let text = |bytes: &[u8]| String::from_utf8(bytes.to_vec()).unwrap();
     // The second one does not read, and is no less quiet.
     for kept in [
