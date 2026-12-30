@@ -4,7 +4,7 @@ Industry's changes, one section per release, newest first. Industry 1.x kept no 
 
 ## Unreleased
 
-## v2.3.4 (@DAY@)
+## v2.3.4 (2026-12-30)
 
 A patch of 2.3. Industry carries tehas v2.3.3, so that its factories can go to it. tehas v2.3.3 is a security fix: take every factory to it. Nothing else in industry's programs changes. What is new in tehas v2.3.3 stands in [its own changelog](https://github.com/tehas-app/tehas-factory/blob/v2.3.3/CHANGELOG.md), under v2.3.3.
 

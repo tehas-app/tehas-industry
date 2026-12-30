@@ -2,9 +2,9 @@
 # `cargo xtask tehas pull <tag>`. Never edit this folder by hand:
 # run the step with the new tag. `cargo xtask tehas check` pulls
 # the tag again and compares.
-tag v2.3.2
-commit 8ff3a593a33fc74230647c877df1ba9301ca73ad
-release tehas-v2.3.2-linux-x86_64.tar.gz 88999032059c0e9cdd7c7a1af08dc4320d988d9f85dabb9d4d3019502f1a4f74
+tag v2.3.3
+commit 855084841569460ce35363d15b60a491ac89f2c5
+release tehas-v2.3.3-linux-x86_64.tar.gz 8821e3f6b714702b9565c2952ede6da8019902fedd5c4f33b3101208ff7e8da5
 file c0e69c21a78b60c7163402ee00848dab851eaad9eb21d67e04f56e1feae08f72 LICENSE
 file 3b3e4fbb91a6f6d370cfa5997962790851f2fe1c68931aacbba1ed6a9bc1231e NOTICE
 file a2010f343487d3f7618affe54f789f5487602331c0a8d03f49e9a7c547cf0499 api/LICENSE
@@ -607,4 +607,4 @@ file e0d140686a77a75a98e555ffa7ef081c19089f97682bd1bc249b2af05b2d4cfb host/marke
 file 66c699b624b1e2f5e0727e16ac7a556a21a2b6ac3bb4e1a30e232bea8c0a8b58 host/release/install
 file 7276c02d9a7cd77f4bcaa573c7e9509a31b571f25d584ee91ec8c5c0f7890188 host/release/minisign.pub
 file 83e4f67a600277d319cb044c57cd56694f69e7309ea2d73935c209d58e18fe64 host/sandbox/tehas-git-credential
-file 7e36c2490ff0e4bf529e90a28268c0f6955a4f45a4bfb91b584a953c0e950f9c host/versions.env
+file 7a44e9055fb5f375f7a538a7a1b607467699cd339374b31c7a6996cbbe2e79f0 host/versions.env
