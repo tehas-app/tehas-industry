@@ -41,6 +41,7 @@ const USAGE: &str =
                               [--relay URL] [--github-api URL] [--github-web URL]
                               [--keys DIR --user NAME] [--agent SOCKET] [--memory FILE]
        industry-workshop agent --factory NAME --pi PROGRAM --home DIR --scratch DIR --keys DIR
+                               --read-records DIR --read-keys DIR
                                --shared DIR --memory FILE --refused ADDRESS
                                [--unreached OWNER/REPO]...
        industry-workshop fence --refused ADDRESS
