@@ -408,3 +408,28 @@ count = 1
 port = "runs.jobs, in phase 4"
 phase = 4
 refused = 64
+
+# The two reads of what a branch requires, by lean from pi-rukas v2.2.1 on;
+# their places are those of v3.0.0. Lean asks them of a pull request that the
+# code host blocks though every check passed.
+[[line]]
+id = "api-branch"
+line = "api repos/{owner}/{repo}/branches/B"
+group = "driver"
+builders = []
+driver = ["extension/src/lean/ci-deps.ts:123"]
+prompts = []
+count = 1
+port = "code-host, no method yet: the checks a branch requires"
+phase = 1
+
+[[line]]
+id = "api-branch-rules"
+line = "api repos/{owner}/{repo}/rules/branches/B?per_page=100"
+group = "driver"
+builders = []
+driver = ["extension/src/lean/ci-deps.ts:124"]
+prompts = []
+count = 1
+port = "code-host, no method yet: the rules of a branch"
+phase = 1
