@@ -150,7 +150,8 @@ when the server refuses a request.
 In a session of industry's workshop the same verbs go by the factory's record: where
 that says HTTPS, `industry-mcp` reads the factory's read interface with a key of the
 session's own, and never falls back to MCP. The workshop sets `MW_READ_RECORDS` and
-`MW_READ_KEYS` for it; set neither by hand. Each verb of the table is there on both
+`MW_READ_KEYS` for it; set neither by hand. One without the other is 78, and what MCP
+needs is asked for only where the record says MCP. Each verb of the table is there on both
 roads, with these differences:
 
 - `industry-mcp call <tool>` has no such read over HTTPS and exits 69. That does not

@@ -794,15 +794,18 @@ impl<'a> Tehas<'a> {
             }
             // Checked here as well as in industry-mcp, so follow, which reads
             // every other failure as the stream ending, stops on a setting
-            // before it starts.
+            // before it starts. Where the factory's record is named, the record
+            // says whether they are needed: industry-mcp reads it, and ends
+            // with 78 where one is missing then.
+            let by_record = !env.get("MW_READ_RECORDS").is_empty();
             for key in ["MW_MCP_URL", "MW_MCP_KEY_FILE"] {
-                if env.get(key).is_empty() {
+                if !by_record && env.get(key).is_empty() {
                     say(format!("MW_REACH=mcp needs {key}"));
                     return Err(exit(78));
                 }
             }
             let key = env.get("MW_MCP_KEY_FILE");
-            if std::fs::File::open(key).is_err() {
+            if !by_record && std::fs::File::open(key).is_err() {
                 say(format!("MW_MCP_KEY_FILE is not readable: {key}"));
                 return Err(exit(78));
             }

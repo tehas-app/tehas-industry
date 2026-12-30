@@ -99,15 +99,20 @@ impl Session {
     }
 
     fn run(&self, args: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_industry-mcp"))
+        self.command(args).output().unwrap()
+    }
+
+    /// `industry-mcp` with all that a session is given.
+    fn command(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_industry-mcp"));
+        command
             .args(args)
             .env("MW_FACTORY", NAME)
             .env("MW_MCP_URL", &self.mcp.url)
             .env("MW_MCP_KEY_FILE", self.dir.join("mcp-key"))
             .env("MW_READ_RECORDS", self.dir.join("records"))
-            .env("MW_READ_KEYS", self.dir.join("read-keys"))
-            .output()
-            .unwrap()
+            .env("MW_READ_KEYS", self.dir.join("read-keys"));
+        command
     }
 
     /// What it ended with, and its error output, which has no key in it.
@@ -289,4 +294,54 @@ fn events_that_are_not_all_there_are_said() {
             "{said}"
         );
     }
+}
+
+/// Half of what a session is given to read by the record is 78 on either road, and nobody is
+/// asked: the other half is no reason to go over MCP.
+#[test]
+fn half_of_a_session_s_settings_is_78_and_nobody_is_asked() {
+    use std::os::unix::ffi::OsStrExt;
+    let s = Session::new(samples());
+    let no_text = std::ffi::OsStr::from_bytes(b"/made-up/\xff");
+    for https in [false, true] {
+        if https {
+            s.over_https(0);
+        }
+        for name in ["MW_READ_RECORDS", "MW_READ_KEYS", "MW_FACTORY"] {
+            for value in [None, Some("".as_ref()), Some(no_text)] {
+                let mut command = s.command(&["status"]);
+                match value {
+                    None => command.env_remove(name),
+                    Some(value) => command.env(name, value),
+                };
+                let out = command.output().unwrap();
+                let said = String::from_utf8(out.stderr).unwrap();
+                assert_eq!(out.status.code(), Some(78), "{name} {value:?}: {said}");
+                assert!(said.contains(name), "{name} {value:?}: {said}");
+                assert!(out.stdout.is_empty(), "{name} {value:?}");
+            }
+        }
+    }
+    assert!(s.read.seen().is_empty() && s.mcp.seen().is_empty());
+}
+
+/// Over HTTPS nothing of MCP is needed. Where the record says MCP, what is missing is named.
+#[test]
+fn what_mcp_needs_is_asked_for_by_a_record_that_says_mcp() {
+    let s = Session::new(samples());
+    let without = |name: &str| s.command(&["status"]).env_remove(name).output().unwrap();
+    for name in ["MW_MCP_URL", "MW_MCP_KEY_FILE"] {
+        let out = without(name);
+        let said = String::from_utf8(out.stderr).unwrap();
+        assert_eq!(out.status.code(), Some(78), "{said}");
+        assert!(said.contains(&format!("{name} is not set")), "{said}");
+    }
+    assert!(s.mcp.seen().is_empty());
+    s.over_https(0);
+    for name in ["MW_MCP_URL", "MW_MCP_KEY_FILE"] {
+        let out = without(name);
+        assert!(out.status.success(), "{name}: {out:?}");
+        assert!(!out.stdout.is_empty(), "{name}");
+    }
+    assert!(s.mcp.seen().is_empty() && !s.read.seen().is_empty());
 }
