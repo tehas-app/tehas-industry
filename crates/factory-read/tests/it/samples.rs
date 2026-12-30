@@ -134,7 +134,7 @@ fn every_sample_reads_into_our_type() {
             "runs" | "read-runs" => body.runs().and(body.run_lines()).map(drop),
             "run" | "read-run" => body.run().map(drop),
             "stop" | "read-stop" => body.line().map(drop),
-            "log" => body.log().map(drop),
+            "log" | "read-log" => body.log().map(drop),
             "read-cert-show" => body.cert_show().map(drop),
             "read-cert-make" => body.cert_made().map(drop),
             "read-cert-switch" => body.cert_switched().map(drop),
