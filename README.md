@@ -61,6 +61,15 @@ A host moves to 2.0 from 1.0.x only, as `docs/upgrade-2.0.md` says.
 
 The design as a whole is `docs/specs/2026-10-17-industry.md`.
 
+## Checking a change
+
+`scripts/verify.sh` is the gate; its head comment says what it runs. Its
+architecture test fails unless its time limit, `INDUSTRY_VERIFY_ARCH_SECONDS`,
+is a whole number of seconds from 1 to 99999, written in ASCII digits, and the
+standard's script prints its own heading as a whole line, so an emptied
+script, or a limit such as `--help`, `0`, `infinity` or an empty one, never
+reads ok.
+
 ## License
 
 Apache-2.0. Copyright 2026 Jani Tarvainen, Trail Openers Oy.
