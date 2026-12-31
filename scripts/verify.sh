@@ -19,7 +19,7 @@
 #                        signed v2.0.0 release on the settings of
 #                        deploy/README.md, "Obeya from 2.0", and
 #                        this tree after the signed v2.1.0 release and
-#                        after the signed v2.2.3 and v2.3.1 ones, with a
+#                        after the signed v2.2.3 and v2.3.6 ones, with a
 #                        way back to each, on their settings, secrets and state
 #                        (cargo xtask hop)
 #   scripts/verify.sh --changed
@@ -70,7 +70,7 @@
 # gate, are left to that job where one is named, and are passed over in the light
 # check, which says how many. Cargo fetches the crates the first time it builds,
 # and the hop steps
-# download the v2.0.0, v2.1.0, v2.2.3 and v2.3.1 releases the first time they run,
+# download the v2.0.0, v2.1.0, v2.2.3 and v2.3.6 releases the first time they run,
 # keeping them in ~/.cache/tehas-industry-hop by tag: without the network and with
 # nothing kept, a step fails and says why. Prints one line per step, "ok" for one
 # that ran whole, "skip" for one that did not, and under it what it left out.

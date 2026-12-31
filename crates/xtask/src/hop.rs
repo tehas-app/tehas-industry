@@ -114,18 +114,18 @@ const HEX_2_2: [(&str, &str); 2] = [
     ),
 ];
 
-/// The release a host on 2.3 runs: v2.3.1, signed, with the sums that its two
-/// `tehas-industry-v2.3.1-linux-<arch>.tar.gz.sha256` files hold, as
+/// The release a host on 2.3 runs: v2.3.6, signed, with the sums that its two
+/// `tehas-industry-v2.3.6-linux-<arch>.tar.gz.sha256` files hold, as
 /// [`HEX_2_1`] has them of v2.1.0. The Interface's program is in the same tarball.
 /// After changing them, run `cargo xtask hop 2.3`.
 const HEX_2_3: [(&str, &str); 2] = [
     (
         "x86_64",
-        "4737bc7ad51f1ff4129a176da60ce03422c551055fa276d8c1374732a0912f89",
+        "84386f6b4bd35d6d9d9bd07631effc348067982b0f8c1e07bf045f5a90015a82",
     ),
     (
         "aarch64",
-        "aeb75c94da122a606ec53c5b6571560b1c949a20331b46c1f9202e6c18daaeca",
+        "24f7993a95bb594d1506bf628dc23f1efffcfacff7782f02fb5e7913dbd148dd",
     ),
 ];
 
@@ -152,7 +152,7 @@ fn release_2_2() -> Release {
 
 fn release_2_3() -> Release {
     Release {
-        tag: "v2.3.1",
+        tag: "v2.3.6",
         sums: HEX_2_3.map(|(a, s)| (a, s.to_owned())),
     }
 }
