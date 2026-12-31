@@ -134,7 +134,9 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
           HEAD_REF: ${{ github.head_ref }}
-          INDUSTRY_VERIFY_BASE: origin/${{ github.base_ref }}
+          # A pull request's base is the branch it goes into; a push's is its
+          # own branch, whose merge base is the commit itself.
+          INDUSTRY_VERIFY_BASE: origin/${{ github.base_ref || github.ref_name }}
         run: |
           # The whole gate leaves the hops, and the tests that need a sandbox, to
           # the job `hops`, which runs for the same events
