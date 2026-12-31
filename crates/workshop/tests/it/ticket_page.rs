@@ -2915,7 +2915,9 @@ impl Server {
         let behind = async {
             self.fake.read_times(398, 1).await;
             let end = async {
-                tokio::time::sleep(Duration::from_millis(200)).await;
+                while self.app.presses_on(MANAGED, 398) < 2 {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
                 meanwhile.await;
                 if well {
                     go.send(()).unwrap();
@@ -3062,7 +3064,6 @@ async fn a_press_whose_sign_in_ends_while_it_waits_is_told_to_sign_in() {
                 _ => s.session_of("jules", "id-jules"),
             };
             let meanwhile = async {
-                tokio::time::sleep(IT_WAITS).await;
                 match runs_out {
                     None => {}
                     Some(false) => assert_eq!(s.doors.sign_out(&own).await.status, 204),
@@ -4217,7 +4218,7 @@ async fn standing_server(private: bool) -> Server {
 /// The status line and the body `s` answers a POST at the socket's `path`, for
 /// the handle `who`, whose head names a body of which nothing is sent; None when
 /// it waits for that body.
-async fn head_alone(s: &Server, path: &str, who: &str) -> Option<String> {
+async fn head_alone(s: &Server, path: &str, who: &str, within: Duration) -> Option<String> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let mut c = s.doors.socket_line().await;
     let head = format!(
@@ -4226,7 +4227,7 @@ async fn head_alone(s: &Server, path: &str, who: &str) -> Option<String> {
     );
     c.write_all(head.as_bytes()).await.unwrap();
     let mut buf = vec![0; 4096];
-    let n = tokio::time::timeout(Duration::from_secs(2), c.read(&mut buf))
+    let n = tokio::time::timeout(within, c.read(&mut buf))
         .await
         .ok()?
         .unwrap();
@@ -4374,8 +4375,11 @@ async fn a_press_is_refused_as_its_page_is() {
                 };
                 assert!(says.contains(&format!(":{kind}\"")), "{at}: {says}");
                 let before = (s.fake.reads(n), ours(s));
-                match head_alone(s, &inside, who).await {
-                    None if want == 503 && press.ends_with("/act") => {}
+                // Where no answer is due, there is none within two seconds.
+                let is_silent = want == 503 && press.ends_with("/act");
+                let within = Duration::from_secs(if is_silent { 2 } else { 30 });
+                match head_alone(s, &inside, who, within).await {
+                    None if is_silent => {}
                     Some(a) if a.starts_with(&format!("HTTP/1.1 {want} ")) => {}
                     a => wrong.push(format!("{at}: the head alone is answered {a:?}")),
                 }
