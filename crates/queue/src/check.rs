@@ -34,8 +34,8 @@ pub fn checked(factory: &str, text: Option<&str>, now: i64) -> Report {
     if read.factory != factory {
         return not_read(now, format!("the report is on {}", read.factory));
     }
-    let apart = now.abs_diff(read.read_at);
-    if apart > OLDEST_REPORT {
+    if !counts(&read, now) {
+        let apart = now.abs_diff(read.read_at);
         let which = if read.read_at < now {
             "old"
         } else {
@@ -47,10 +47,17 @@ pub fn checked(factory: &str, text: Option<&str>, now: i64) -> Report {
     read
 }
 
+/// Whether `report` still counts at `now`, by its age alone.
+pub fn counts(report: &Report, now: i64) -> bool {
+    now.abs_diff(report.read_at) <= OLDEST_REPORT
+}
+
 /// What a command that prints `report` ends with. The one place that says it.
 pub fn code(report: &Report) -> u8 {
     match report.verdict {
-        Verdict::Moving => 0,
+        // A report that says both is not one that was made here.
+        Verdict::NoDeadEnds if report.not_read.is_some() => 2,
+        Verdict::NoDeadEnds => 0,
         Verdict::DeadEnds => 1,
         Verdict::NotRead => 2,
     }

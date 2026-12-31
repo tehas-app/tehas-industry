@@ -231,11 +231,16 @@ async fn the_socket_reads_and_moves_the_queue_as_millwright() {
             "paused": null,
         })
     };
+    // Read, it has the report of the last sync too, and none has ended here.
+    let read = |mut queue: Value| {
+        queue["report"] = Value::Null;
+        queue
+    };
     let moved = queue(json!([{"issue": 10}]));
     for (method, body, said) in [
-        ("GET", "", &queue(json!([]))),
+        ("GET", "", &read(queue(json!([])))),
         ("POST", pin(10).as_str(), &moved),
-        ("GET", "", &moved),
+        ("GET", "", &read(moved.clone())),
     ] {
         let got = w.agent(FACTORY, method, body).await;
         assert_eq!((got.0, &got.1), (200, said), "{method}");
@@ -256,6 +261,17 @@ async fn the_socket_reads_and_moves_the_queue_as_millwright() {
         ["Millwright moved #10 to Priority: it goes next"]
     );
     assert!(w.session.got().is_empty());
+}
+
+/// The millwright's `factory blockers` reads it there.
+#[tokio::test]
+async fn the_queue_that_millwright_reads_has_the_last_sync_s_report() {
+    let w = Workshop::with(None, Some(own_uid())).await;
+    let report = queue::report(FACTORY, 7, &Default::default(), Err("a test".into()));
+    w.app.board().report_read(FACTORY, report.clone());
+    let (status, mut queue) = w.agent(FACTORY, "GET", "").await;
+    let got = serde_json::from_value::<queue::Report>(queue["report"].take()).unwrap();
+    assert_eq!((status, got), (200, report));
 }
 
 /// The agent's socket has the queue and nothing else. The program's
@@ -308,7 +324,11 @@ async fn the_agent_s_socket_has_the_queue_alone_and_the_program_s_is_for_people(
     assert_eq!(status, 403, "{body}");
     let read = w.on("ui.sock", "GET", &queue, &headers, "").await;
     assert_eq!(read.0, 200, "{read:?}");
-    assert_eq!(read, w.agent(FACTORY, "GET", "").await);
+    // The agent's has the last sync's report beside it, and that alone.
+    let mut agent = w.agent(FACTORY, "GET", "").await;
+    let report = agent.1.as_object_mut().unwrap().remove("report");
+    assert_eq!(report, Some(Value::Null));
+    assert_eq!(read, agent);
     assert!(w.priority().is_empty());
     assert!(w.notes().is_empty());
 }

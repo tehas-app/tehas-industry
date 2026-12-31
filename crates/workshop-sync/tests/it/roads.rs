@@ -10,6 +10,8 @@ use factory_read::Reader;
 use mcp::FactoryTool;
 use queue::{Order, Stalls};
 use serde_json::{Value, json};
+use tehas_ports::fake::{FakeSite, Fault, Faulty, Op, TicketsOp};
+use tehas_ports::{TicketKey, Write};
 use testing::{FakeRead, Port, ReadScript, ReadSeen, fake_mcp};
 use tokio::sync::broadcast;
 use tokio::task::JoinHandle;
@@ -70,7 +72,7 @@ fn issues() -> Vec<Value> {
 /// A workshop of `names`, each read as its host has it, with an MCP server of
 /// its own.
 struct Workshop {
-    _dir: testing::TestDir,
+    dir: testing::TestDir,
     store: Arc<Store>,
     app: Arc<Hubbed>,
     session: Arc<Double>,
@@ -90,7 +92,7 @@ impl Workshop {
             store.set_cursor(name, MARKER).unwrap();
         }
         Workshop {
-            _dir: dir,
+            dir,
             store,
             app,
             session,
@@ -122,8 +124,13 @@ impl Workshop {
         let sink: Arc<dyn Sink> = self.session.clone();
         let (app, store) = (self.app.clone(), self.store.clone());
         let watch = workshop_sync::watch(app.clone(), store.clone(), f.clone(), sink);
-        let queue = workshop_sync::keep_queue(app, store, f.clone());
+        let queue = workshop_sync::keep_queue(app, store, f.clone(), self.state());
         Running([tokio::spawn(watch), tokio::spawn(queue)])
+    }
+
+    /// Where the workshop keeps its state.
+    fn state(&self) -> std::path::PathBuf {
+        self.dir.path().to_path_buf()
     }
 
     fn cursor(&self, name: &str) -> String {
@@ -136,6 +143,130 @@ impl Workshop {
         let tab = &workshop_sync::Hub::board(&*self.app).tabs[name];
         let synced = tab.synced.lock().unwrap();
         (synced.paused.clone(), synced.view.is_some())
+    }
+}
+
+impl Workshop {
+    /// The report on the queue of `name` that lies in the workshop's state, as
+    /// another program reads it, and the one on the page.
+    fn reports(&self, name: &str) -> Option<(queue::Report, queue::Report)> {
+        let at = self.state().join(queue::report_file(name));
+        let text = std::fs::read_to_string(at).ok()?;
+        let now = queue::checked(name, Some(&text), net::now());
+        let tab = &workshop_sync::Hub::board(&*self.app).tabs[name];
+        Some((now, tab.synced.lock().unwrap().report.clone()?))
+    }
+}
+
+/// Each sync leaves its report for another program, for its owner alone.
+#[tokio::test]
+async fn a_sync_leaves_its_report_on_the_queue() {
+    use std::os::unix::fs::PermissionsExt;
+    let w = Workshop::new(&[FACTORY]);
+    let host = Host::over_mcp(FACTORY);
+    let running = w.start(&w.watched(FACTORY, &host));
+    until("a report", || w.reports(FACTORY).is_some()).await;
+    drop(running);
+    let (kept, shown) = w.reports(FACTORY).unwrap();
+    assert_eq!(kept, shown);
+    assert_eq!((&*kept.factory, &kept.not_read), (FACTORY, &None));
+    let at = w.state().join(queue::report_file(FACTORY));
+    let mode = std::fs::metadata(at).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+}
+
+/// The harm: a paused factory starts nothing, and the report of its queue calls it one
+/// that moves.
+#[tokio::test]
+async fn the_report_says_that_the_factory_is_paused() {
+    let mut plain = issues().into_iter().find(|i| i["number"] == 5).unwrap();
+    plain["labels"] = json!({"nodes": []});
+    for paused in [false, true] {
+        let w = Workshop::new(&[FACTORY]);
+        let host = Host::over_mcp(FACTORY);
+        let mut status = status().0;
+        status["paused"] = json!(paused);
+        let script = ReadScript::default()
+            .answer(STATUS, 200, status)
+            .answer(EVENTS, 200, sampled("events.full").0)
+            .answer(DECISIONS, 200, sampled("decisions.full").0);
+        let read = FakeRead::start(script);
+        host.goes_over_https(&read);
+        let (queue, _world) = support::queue_of(&[plain.clone()]);
+        let mut f = w.watched(FACTORY, &host);
+        Arc::get_mut(&mut f).unwrap().queue = queue;
+        let running = w.start(&f);
+        until("a report", || w.reports(FACTORY).is_some()).await;
+        drop(running);
+        let (kept, _) = w.reports(FACTORY).unwrap();
+        assert_eq!(kept.verdict, queue::Verdict::NoDeadEnds, "{kept:?}");
+        assert_eq!(kept.paused, Some(paused));
+        assert_eq!(queue::text(&kept).contains("is paused"), paused);
+    }
+}
+
+/// More tickets than one pass writes to, each with a link that the App alone
+/// wrote. The report comes after the pass: it says of no link that the next
+/// sync takes it back when this one has, and of none after a pass that failed.
+#[tokio::test]
+async fn the_report_names_the_links_that_the_next_sync_takes_back_and_no_other() {
+    let mut issues = issues();
+    let two = issues.iter().position(|i| i["number"] == 2).unwrap();
+    let mut linked = issues.remove(two);
+    let repo = json!({"nameWithOwner": REPO});
+    linked["blockedBy"] = json!({"totalCount": 1,
+        "nodes": [{"number": 5, "state": "OPEN", "repository": repo}]});
+    linked["linkEvents"] = json!({"nodes": [{"__typename": "BlockedByAddedEvent",
+        "actor": {"__typename": "Bot", "login": "acme-app", "ours": true},
+        "createdAt": "2026-11-19T07:00:00Z",
+        "blockingIssue": {"number": 5, "repository": repo}}]});
+    let all: BTreeSet<u64> = (100..105 + queue::WRITES_PER_PASS as u64).collect();
+    for n in &all {
+        linked["number"] = json!(n);
+        issues.push(linked.clone());
+    }
+    let managed = settings::Tickets::Managed;
+    for (tickets, fault) in [
+        (managed, None),
+        (managed, Some((Fault::Unreachable, 1))),
+        (settings::Tickets::Labels, None),
+    ] {
+        let w = Workshop::new(&[FACTORY]);
+        let host = Host::over_mcp(FACTORY);
+        let (mut queue, world) = support::queue_of(&issues);
+        let failed = fault.is_some();
+        if let Some((fault, times)) = fault {
+            let site = Faulty::new(FakeSite::new(&world));
+            let site = site.on(Op::Tickets(TicketsOp::StopWaiting), fault);
+            queue.site = Arc::new(site.times(times));
+        }
+        let mut f = w.watched(FACTORY, &host);
+        let of = Arc::get_mut(&mut f).unwrap();
+        (of.tickets, of.queue) = (tickets, queue);
+        let running = w.start(&f);
+        until("a report", || w.reports(FACTORY).is_some()).await;
+        drop(running);
+        let (report, _) = w.reports(FACTORY).unwrap();
+        assert_eq!(report.not_read, None);
+        let gone: BTreeSet<u64> = world
+            .wrote()
+            .iter()
+            .filter_map(|wrote| match &wrote.what {
+                Write::StopWaiting {
+                    ticket: TicketKey::Number(n),
+                    ..
+                } => Some(n.get()),
+                _ => None,
+            })
+            .collect();
+        let next: BTreeSet<u64> = report.take_back.iter().map(|p| p.from).collect();
+        if tickets == managed && !failed {
+            assert!(!gone.is_empty() && !next.is_empty(), "{gone:?} {next:?}");
+            assert!(gone.is_disjoint(&next), "{gone:?} {next:?}");
+            assert_eq!(&gone | &next, all);
+        } else {
+            assert!(gone.is_empty() && next.is_empty(), "{gone:?} {next:?}");
+        }
     }
 }
 
@@ -368,6 +499,11 @@ async fn a_factory_whose_read_fails_is_read_by_no_other_door() {
         drop(running);
         let (said, has_view) = w.page(FACTORY);
         let said = said.unwrap();
+        // Its report never says that the queue moves.
+        let (kept, shown) = w.reports(FACTORY).expect("a report");
+        assert_eq!((&kept, queue::code(&kept)), (&shown, 2), "{wrong:?}");
+        let not_read = kept.not_read.unwrap();
+        assert!(not_read.contains(why), "{wrong:?}: {not_read}");
         let start = "the factory's status could not be read: ";
         assert!(
             said.starts_with(start) && said.contains(why),

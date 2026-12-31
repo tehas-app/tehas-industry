@@ -125,8 +125,19 @@ fn an_approval_is_a_dead_end_only_with_an_issue_behind_it() {
     let held = held_without_edge(&view, &BTreeSet::new());
 
     let alone = of(&[], &held);
-    assert_eq!((alone.verdict, alone.roots.len()), (Verdict::Moving, 0));
+    assert_eq!((alone.verdict, alone.roots.len()), (Verdict::NoDeadEnds, 0));
     assert_eq!(text(&alone), "shop, read at 12:00 UTC: no dead ends\n");
+
+    // A pause is said beside the verdict, and changes none.
+    let line = "- The factory is paused: it starts nothing until a person resumes it\n";
+    let mut paused = alone.clone();
+    paused.paused = Some(true);
+    assert_eq!(queue::code(&paused), 0);
+    assert_eq!(text(&paused), text(&alone) + line);
+    for not in [None, Some(false)] {
+        paused.paused = not;
+        assert_eq!(text(&paused), text(&alone));
+    }
 
     let behind = of(&by(By::Marker, &[(6, 5)]), &held);
     assert_eq!(behind.verdict, Verdict::DeadEnds);
@@ -142,12 +153,12 @@ fn a_cycle_that_the_next_sync_opens_is_no_dead_end() {
     let mut edges = by(By::Marker, &[(2, 1), (3, 2)]);
     edges.extend(by(By::AppLink, &[(1, 3)]));
     let r = of(&edges, &BTreeMap::new());
-    assert_eq!(r.verdict, Verdict::Moving);
+    assert_eq!(r.verdict, Verdict::NoDeadEnds);
     assert_eq!(r.take_back, [Pair { from: 1, on: 3 }]);
     assert_eq!(
         text(&r),
         "shop, read at 12:00 UTC: no dead ends\n\
-         - The next sync takes back the link that says #1 waits on #3\n"
+         - A later sync takes back the link that says #1 waits on #3\n"
     );
 }
 
@@ -204,7 +215,7 @@ fn a_queue_with_an_unread_issue_is_never_moving() {
          - 1 open issue did not read: #5\n"
     );
     let all = with_unread(&edges, &BTreeMap::new(), &[]);
-    assert_eq!(all.verdict, Verdict::Moving);
+    assert_eq!(all.verdict, Verdict::NoDeadEnds);
 }
 
 #[test]
@@ -306,7 +317,7 @@ fn an_approval_under_an_epic_holds_what_waits_on_the_epic() {
     assert_eq!(roots, [(11, &[5][..])]);
 
     let alone = of_view(&queue, &by(By::Part, &[(10, 11), (10, 12)]));
-    assert_eq!(alone.verdict, Verdict::Moving);
+    assert_eq!(alone.verdict, Verdict::NoDeadEnds);
 }
 
 #[test]
@@ -336,7 +347,12 @@ fn an_issue_at_work_waits_on_no_approval() {
     for state in at_work() {
         let queue = view(vec![], vec![(5, state), (6, State::NeedsApproval)]);
         let r = of_view(&queue, &link);
-        assert_eq!(r.verdict, Verdict::Moving, "{:?}", queue.loose[&5].state);
+        assert_eq!(
+            r.verdict,
+            Verdict::NoDeadEnds,
+            "{:?}",
+            queue.loose[&5].state
+        );
     }
     // The same of an issue in two epics, whichever says it.
     for two in [
@@ -345,7 +361,7 @@ fn an_issue_at_work_waits_on_no_approval() {
     ] {
         let [a, b] = two.map(|s| vec![(5, s)]);
         let queue = view(vec![(1, a), (2, b)], vec![(6, State::NeedsApproval)]);
-        assert_eq!(of_view(&queue, &link).verdict, Verdict::Moving);
+        assert_eq!(of_view(&queue, &link).verdict, Verdict::NoDeadEnds);
     }
 }
 
@@ -371,7 +387,7 @@ fn a_circle_through_an_issue_at_work_is_no_question() {
     let waits = (6, State::Waits(vec![5]));
     let queue = view(vec![], vec![(5, State::InReview), waits.clone()]);
     let r = of_view(&queue, &edges);
-    assert_eq!((r.verdict, r.cycles), (Verdict::Moving, vec![]));
+    assert_eq!((r.verdict, r.cycles), (Verdict::NoDeadEnds, vec![]));
     // Neither has started: it is one.
     let queue = view(vec![], vec![(5, State::Waits(vec![6])), waits]);
     assert_eq!(of_view(&queue, &edges).cycles.len(), 1);
@@ -382,7 +398,7 @@ fn an_old_link_of_an_issue_at_work_is_taken_back() {
     let queue = view(vec![], vec![(5, State::InReview), (6, State::CanStart)]);
     let r = of_view(&queue, &by(By::AppLink, &[(5, 6)]));
     assert_eq!(r.take_back, [Pair { from: 5, on: 6 }]);
-    assert_eq!(r.verdict, Verdict::Moving);
+    assert_eq!(r.verdict, Verdict::NoDeadEnds);
 }
 
 /// A refused link and an order without inheritance are said whatever the
@@ -418,6 +434,7 @@ fn a_report_is_the_same_in_json() {
     edges.extend(by(By::AppLink, &[(4, 2)]));
     let mut r = with_unread(&edges, &[(1, Why::Approval)].into(), &[9]);
     r.stays = vec![Pair { from: 3, on: 2 }];
+    r.paused = Some(true);
     r.limit.plan = Some(TooMany {
         found: 300,
         most: MOST,
@@ -435,17 +452,20 @@ fn a_report_is_the_same_in_json() {
         "unread": [9],
         "not_read": null,
         "stays": [{"from": 3, "on": 2}],
+        "paused": true,
         "limit": {"plan": {"found": 300, "most": 256}, "places": null},
     });
     assert_eq!(serde_json::to_value(&r).unwrap(), want);
     assert_eq!(serde_json::from_value::<Report>(want.clone()).unwrap(), r);
-    // One written before the caller's two fields were there.
+    // One written before the caller's fields were there.
     let mut older = want;
     let fields = older.as_object_mut().unwrap();
     fields.remove("stays");
+    fields.remove("paused");
     fields.remove("limit");
     let r = Report {
         stays: vec![],
+        paused: None,
         limit: Limit::default(),
         ..r
     };
@@ -475,6 +495,6 @@ proptest! {
         }
         let stands = !all.asks.is_empty() || all.roots.iter().any(|r| !r.holds.is_empty());
         prop_assert_eq!(r.verdict == Verdict::DeadEnds, stands);
-        prop_assert_eq!(r.verdict == Verdict::Moving, !stands);
+        prop_assert_eq!(r.verdict == Verdict::NoDeadEnds, !stands);
     }
 }

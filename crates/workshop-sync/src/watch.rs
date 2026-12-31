@@ -26,6 +26,7 @@ use crate::fields;
 use crate::news::News;
 use crate::open_work;
 use crate::ports::{AnswerFault, Answering, Floor, Orders};
+use crate::standing::{self, Seen};
 use crate::store::Store;
 use crate::ticket_chat::Fut;
 use crate::tickets;
@@ -281,7 +282,10 @@ pub async fn watch(app: Arc<impl Hub>, store: Arc<Store>, f: Arc<Watched>, sink:
 /// order is what tehas reads. While GitHub's rate limit holds the App's
 /// requests, or GitHub cannot be reached, the log says so when it starts
 /// and when it ends, not on every sync; the loop keeps syncing.
-pub async fn keep_queue(app: Arc<impl Hub>, store: Arc<Store>, f: Arc<Watched>) {
+///
+/// Each sync leaves its report on the queue ([`crate::standing::report`]) on the
+/// board and in `state`, one that failed too: it was not read, and why.
+pub async fn keep_queue(app: Arc<impl Hub>, store: Arc<Store>, f: Arc<Watched>, state: PathBuf) {
     let (Some(wanted), Some(events)) = (
         app.board().sync_wanted(&f.name),
         app.board().events_seen(&f.name),
@@ -295,15 +299,22 @@ pub async fn keep_queue(app: Arc<impl Hub>, store: Arc<Store>, f: Arc<Watched>) 
     let mut decisions_said: Option<String> = None;
     let mut fields_at: Option<i64> = None;
     let mut refused = queue::Refused::default();
+    let managed = f.tickets == settings::Tickets::Managed;
+    // Whether the next fields pass takes links back: the last one did not fail.
+    let mut takes_back = managed;
+    let mut unkept_said: Option<String> = None;
     loop {
         let began = net::now();
-        match queue_pass(&*app, &store, &f).await {
+        let report = match queue_pass(&*app, &store, &f).await {
             Ok(Pass {
                 view,
                 held,
                 decisions_unread,
                 unsure,
                 work,
+                counted,
+                paused,
+                read_at,
             }) => {
                 if let Some(said) = queue.worked() {
                     eprintln!("industry-workshop: {}: queue: {said}", f.name);
@@ -330,19 +341,22 @@ pub async fn keep_queue(app: Arc<impl Hub>, store: Arc<Store>, f: Arc<Watched>) 
                 // limit is spent at the pace `queue::budget` sets. A try that
                 // failed counts too, so a refusal is not retried at once.
                 let now = net::now();
-                if f.tickets == settings::Tickets::Managed && queue::may_write(fields_at, now) {
+                let mut taken = BTreeSet::new();
+                if managed && queue::may_write(fields_at, now) {
                     fields_at = Some(now);
                     let did =
                         fields::keep(&f.queue, &work, &f.repo, &view, &mut refused, now).await;
-                    let (lines, ended) = match did {
-                        Ok(report) => (report.refused, None),
-                        Err(stopped) => (stopped.refused, Some(stopped.why)),
+                    let (lines, ended);
+                    (lines, taken, ended) = match did {
+                        Ok(report) => (report.refused, report.taken, None),
+                        Err(stopped) => (stopped.refused, stopped.taken, Some(stopped.why)),
                     };
                     // A write GitHub refused for good, or a link that would
                     // close a cycle, is said once, not on every pass.
                     for said in &lines {
                         eprintln!("industry-workshop: {}: issue fields: {said}", f.name);
                     }
+                    takes_back = ended.is_none();
                     let said = match ended {
                         None => issue_fields.worked().map(str::to_owned),
                         Some(why) => issue_fields.failed(&why),
@@ -351,14 +365,36 @@ pub async fn keep_queue(app: Arc<impl Hub>, store: Arc<Store>, f: Arc<Watched>) 
                         eprintln!("industry-workshop: {}: issue fields: {said}", f.name);
                     }
                 }
+                let (items, _) = open_work::split_work(&work);
+                let seen = Seen {
+                    work: &items,
+                    repo: &f.repo,
+                    view: &view,
+                    takes_back,
+                    taken: &taken,
+                    counted: &counted,
+                    stays: &refused.stays(now),
+                    paused,
+                };
+                standing::report(&f.name, read_at, &seen)
             }
             Err(why) => {
                 if let Some(said) = queue.failed(&why) {
                     eprintln!("industry-workshop: {}: queue paused: {said}", f.name);
                 }
+                let why_not = format!("the last sync failed: {why}");
                 app.board().paused(&f.name, why);
+                queue::report(&f.name, net::now(), &BTreeSet::new(), Err(why_not))
             }
+        };
+        let unkept = standing::keep(&state, &report).err().map(|e| e.to_string());
+        if unkept != unkept_said {
+            if let Some(why) = &unkept {
+                eprintln!("industry-workshop: {}: queue report: {why}", f.name);
+            }
+            unkept_said = unkept;
         }
+        app.board().report_read(&f.name, report);
         next_sync(&wanted, &events, began).await;
     }
 }
@@ -504,6 +540,7 @@ pub async fn queue_pass(app: &dyn Hub, store: &Store, f: &Watched) -> Result<Pas
         holds: &store.holds(&f.name)?,
     };
     let r = open_work::sync(&f.queue, &f.factory, &f.repo, &order, &rules).await?;
+    let (counted, read_at) = (standing::counted(&r.open, &markers), r.read_at);
     app.board().stalls_read(&f.name, r.stalls.clone());
     for why in r.unlabelled.iter().chain(&r.files_unread) {
         eprintln!("industry-workshop: {}: {why}", f.name);
@@ -542,6 +579,9 @@ pub async fn queue_pass(app: &dyn Hub, store: &Store, f: &Watched) -> Result<Pas
         decisions_unread: r.decisions_unread,
         unsure,
         work: r.work,
+        counted,
+        paused: r.paused,
+        read_at,
     })
 }
 
@@ -558,6 +598,12 @@ pub struct Pass {
     pub unsure: BTreeMap<u64, String>,
     /// The sync's answer, which the fields pass reads too.
     pub work: Arc<tehas_ports::OpenWork>,
+    /// What each ticket's marker names ([`standing::counted`]).
+    pub counted: BTreeMap<u64, Vec<u64>>,
+    /// Whether the factory is paused, by its status; none where that does not say.
+    pub paused: Option<bool>,
+    /// When it was read, in seconds since the epoch.
+    pub read_at: i64,
 }
 
 /// Why each issue a sync left out of the start order is out, in a clause

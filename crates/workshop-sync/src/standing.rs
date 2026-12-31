@@ -4,9 +4,11 @@
 //!
 //! It reads the same tickets as the fields pass and by the same rules
 //! ([`crate::plan`]), so what the report says is taken back is what that
-//! pass takes back. It asks the code host nothing and writes nothing.
+//! pass takes back. It asks the code host nothing, and [`keep`] alone writes.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::io;
+use std::path::Path;
 
 use queue::{By, Hard, Held, Limit, Pair, State, View};
 use tehas_ports::{AccountKind, Act, Mark, State as MarkState, WorkItem};
@@ -25,11 +27,16 @@ pub struct Seen<'a> {
     /// Whether the next fields pass takes links back: industry manages the
     /// factory's tickets, and the last pass did not fail.
     pub takes_back: bool,
+    /// The links that the pass after this read has taken back already, by issue
+    /// and blocker: `work` has them, and they hold nothing any more.
+    pub taken: &'a BTreeSet<(u64, u64)>,
     /// What [`counted`] gave.
     pub counted: &'a BTreeMap<u64, Vec<u64>>,
     /// The links that the code host refused to take back, by issue and
     /// blocker.
     pub stays: &'a BTreeSet<(u64, u64)>,
+    /// Whether the factory is paused, by its status; none where that does not say.
+    pub paused: Option<bool>,
 }
 
 /// What the marker that holds each of the `open` tickets names, for those
@@ -72,7 +79,11 @@ pub fn edges(s: &Seen<'_>) -> Vec<Hard> {
     let mut edges = Vec::new();
     for t in s.read() {
         if t.place.is_epic {
-            let gone = t.retracted.iter().filter(|on| goes(t.n, **on));
+            let left = t
+                .retracted
+                .iter()
+                .filter(|on| !s.taken.contains(&(t.n, **on)));
+            let gone = left.filter(|on| goes(t.n, **on));
             edges.extend(gone.map(|&on| Hard {
                 from: t.n,
                 on,
@@ -82,7 +93,8 @@ pub fn edges(s: &Seen<'_>) -> Vec<Hard> {
         }
         let counted = s.counted.get(&t.n).map_or(&[][..], Vec::as_slice);
         let hard = queue::hard(t.n, &t.place, &t.now, counted);
-        edges.extend(hard.into_iter().map(|e| Hard {
+        let taken = |e: &Hard| e.by == By::AppLink && s.taken.contains(&(e.from, e.on));
+        edges.extend(hard.into_iter().filter(|e| !taken(e)).map(|e| Hard {
             by: match e.by {
                 By::AppLink if !goes(e.from, e.on) => By::AppLinkStays,
                 By::UnknownLink if by_a_person(t.item, e.on) => By::PersonLink,
@@ -109,11 +121,23 @@ pub fn report(factory: &str, read_at: i64, s: &Seen<'_>) -> queue::Report {
         .flat_map(|t| t.retracted.iter().map(|&on| Pair { from: t.n, on }))
         .filter(|p| s.stays.contains(&(p.from, p.on)))
         .collect();
+    report.paused = s.paused;
     report.limit = Limit {
         plan: over,
         places: queue::over(s.view),
     };
     report
+}
+
+/// Keeps `report` for another program, as its factory's last one, in
+/// [`queue::report_file`] under the workshop's `state`.
+pub fn keep(state: &Path, report: &queue::Report) -> io::Result<()> {
+    let path = state.join(queue::report_file(&report.factory));
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let text = serde_json::to_string(report).map_err(io::Error::other)?;
+    settings::write_atomic(&path, format!("{text}\n").as_bytes(), 0o600)
 }
 
 /// One open ticket that the view knows, as the fields pass reads it.

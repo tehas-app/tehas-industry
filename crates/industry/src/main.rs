@@ -23,6 +23,7 @@ use tokio::signal::unix::{SignalKind, signal};
 // are filled where it is printed.
 const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR] [--once]
        industry status --state DIR [--records FILE] [--repo DIR] [--json | --line]
+       industry queue check <factory> --repo DIR [--json]
        industry factory create <project> --repo DIR --secrets DIR [--project NAME]
        industry factory upgrade <project> --repo DIR --secrets DIR [--tag vX.Y.Z] [--no-drain]
        industry factory adopt <project> --repo DIR --from USER@HOST [--rehearse]
@@ -66,6 +67,18 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
                   wrote come beside the snapshot, read from the workshop's
                   own state on the machine port: --repo names the settings
                   to read them against, none named the host's own
+  queue check     what holds the factory's queue, from the report of the
+                  workshop's last sync: that the factory is paused; each issue
+                  that only a person can free and that holds others, with
+                  those; for issues that wait on each other, a circle and
+                  the one link that a person has to cut; the links that the
+                  workshop takes back by itself, and those that the code
+                  host refused to take back. It only reads. Exit 0: no dead
+                  ends, which is not that an issue can start: the factory can
+                  be paused, and an issue that waits for a person and holds
+                  no other is no dead end. 1: dead ends. 2: not read, also when
+                  there is no report or it is over 10 minutes old. --json
+                  prints it for a program (api/queue-check.schema.json)
   factory create  make the factory's machine, or bring it up to date: the
                   container, tehas from its signed release at the factory's
                   tag (or from a checkout, with [backend] platform), its
@@ -359,6 +372,8 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
 // `ExitCode::`, and api/surface-2.1.txt lists what it finds.
 /// It failed: something could not be read, run or written.
 pub const EX_FAILED: u8 = 1;
+/// `queue check` alone: the queue was not read ([`queue::code`]).
+pub const EX_NOT_READ: u8 = 2;
 /// The command line is not one the usage text names, as in tehas.
 pub const EX_USAGE: u8 = 64;
 /// Busy: another run holds the lock. Try again later.
@@ -389,6 +404,11 @@ enum Edit {
 }
 
 enum Args {
+    QueueCheck {
+        factory: String,
+        repo: PathBuf,
+        json: bool,
+    },
     Edit {
         edit: Edit,
         repo: PathBuf,
@@ -501,6 +521,25 @@ fn args() -> Option<Args> {
                 repo,
                 json,
                 line,
+            });
+        }
+        "queue" => {
+            if it.next()? != "check" {
+                return None;
+            }
+            let factory = it.next().filter(|f| settings::is_name(f))?;
+            let (mut repo, mut json) = (None, false);
+            while let Some(a) = it.next() {
+                match a.as_str() {
+                    "--repo" => repo = Some(PathBuf::from(it.next()?)),
+                    "--json" => json = true,
+                    _ => return None,
+                }
+            }
+            return Some(Args::QueueCheck {
+                factory,
+                repo: repo?,
+                json,
             });
         }
         "millwright" => {
@@ -944,6 +983,11 @@ async fn main() -> ExitCode {
             secrets,
             once,
         } => run_loop(&repo, &state, secrets.as_deref(), once).await,
+        Args::QueueCheck {
+            factory,
+            repo,
+            json,
+        } => queue_check(&factory, &repo, json).await,
         Args::Status {
             state, line: true, ..
         } => status_line(&state),
@@ -2830,6 +2874,42 @@ fn status(state: &Path, records: Option<&Path>, repo: Option<&Path>, json: bool)
 /// and `@STATE@/loop` in the units).
 fn pull_state(state: &Path) -> PathBuf {
     state.with_file_name("pull")
+}
+
+/// `industry queue check`: the workshop's last report on the queue of
+/// `factory`, printed, and what it ends with ([`queue::code`]).
+async fn queue_check(factory: &str, repo: &Path, json: bool) -> ExitCode {
+    let loaded = match settings_of(repo) {
+        Ok(l) => l,
+        Err(code) => return code,
+    };
+    let settings = &loaded.settings;
+    let workshop = settings.workshop.as_ref();
+    if !workshop.is_some_and(|w| w.factories.iter().any(|f| f == factory)) {
+        log(&format!(
+            "{factory} is no factory of [workshop]: the workshop keeps no queue of it"
+        ));
+        return ExitCode::from(EX_CONFIG);
+    }
+    let (user, project) = match &settings.backend {
+        settings::Backend::Incus { user, project, .. } => (user.clone(), project.clone()),
+    };
+    let backend = Incus { user, project };
+    let probe = industry::WorkshopProbe(&backend);
+    let report = industry::queue_check(&probe, factory, now()).await;
+    let text = if json {
+        match industry::queue_check_json(&report) {
+            Ok(line) => format!("{line}\n"),
+            Err(e) => {
+                log(&format!("the report could not be written: {e}"));
+                return ExitCode::from(EX_NOT_READ);
+            }
+        }
+    } else {
+        provision::plain(&queue::text(&report))
+    };
+    print!("{text}");
+    ExitCode::from(queue::code(&report))
 }
 
 /// `industry status --line`: the line's record of each factory of

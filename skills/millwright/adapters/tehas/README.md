@@ -142,6 +142,7 @@ when the server refuses a request.
 | `chain` | unchanged: it reads only the adapter |
 | `disk`, `clean` | through industry's gate, `ssh $MW_GATE factory disk\|clean <project>`, with no tool on the server; exit 69 without `MW_GATE` |
 | `overlap` | unchanged: `industry-millwright` reads only the adapter |
+| `blockers` | unchanged: it asks the workshop on its machine, and no factory |
 | `stuck` | unchanged: `industry-millwright` reads only the adapter |
 | `stale` | unchanged: `industry-millwright` reads only the adapter |
 | `merges` | unchanged: `industry-millwright` reads only the adapter, so it answers in the chat where a factory file read would exit 69 |

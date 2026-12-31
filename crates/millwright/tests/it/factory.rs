@@ -12,6 +12,7 @@ use std::process::Command;
 use std::sync::Arc;
 
 use port_site::testing::Hosts;
+use serde_json::json;
 use tehas_ports::Site;
 use tehas_ports::fake::{BoardOp, Fault, Op, World};
 use testing::{TestDir, write_exe};
@@ -89,6 +90,12 @@ case "$1" in
     exit "${MCP_REFUSED_RC:-0}" ;;
   *) echo "mcp $*" ;;
 esac
+"#;
+
+const WORKSHOP: &str = r#"#!/usr/bin/env bash
+echo "$*" >>"$STUB/queue.log"
+cat "$STUB/queue.json"
+exit "$(cat "$STUB/queue.rc" 2>/dev/null || echo 0)"
 "#;
 
 const DOCKER: &str = r#"#!/usr/bin/env bash
@@ -1174,6 +1181,62 @@ fn chain_says_which_read_github_refused() {
     // Over MCP it reads the code host the same way.
     f.mcp(&[]);
     assert_eq!(f.run(&["chain", "10"]).code, 2);
+}
+
+/// The workshop's answer, or its refusal, is told with an exit of its own, and
+/// one that leaves the queue unknown never reads as a queue that moves. The
+/// factory is not asked: its host is not set here.
+#[test]
+fn blockers_asks_the_workshop_what_stands_in_the_queue() {
+    let f = F::new();
+    f.settings(&[]);
+    let o = f.run(&["blockers"]);
+    assert_eq!((o.code, o.out.as_str()), (2, ""), "no workshop: {}", o.err);
+    let said = "millwright: t1: blockers: the queue was not read";
+    assert!(o.err.contains(said), "{}", o.err);
+    assert!(o.err.contains("is not on PATH"), "{}", o.err);
+    write_exe(&f.dir.join("bin/industry-workshop"), WORKSHOP);
+    let now = net::now();
+    let edge = queue::Hard {
+        from: 6,
+        on: 5,
+        by: queue::By::Marker,
+    };
+    let of = |factory: &str, read_at: i64, held: &[(u64, queue::Why)]| {
+        let held = held.iter().copied().collect();
+        let plan = queue::plan(&[edge], &held, &Default::default()).unwrap();
+        let report = queue::report(factory, read_at, &Default::default(), Ok(plan));
+        json!({"paused": null, "report": report}).to_string()
+    };
+    let approval = [(5, queue::Why::Approval)];
+    let old = now - i64::try_from(queue::OLDEST_REPORT).unwrap() - 60;
+    for (answer, code, says) in [
+        (of("t1", now, &[]), 0, ": no dead ends\n"),
+        (
+            of("t1", now, &approval),
+            1,
+            ": dead ends\n- #5 needs approval. 1 issue waits on it: #6\n",
+        ),
+        (of("t1", old, &[]), 2, ": not read: "),
+        (of("t2", now, &[]), 2, ": not read: "),
+        (json!({"paused": null}).to_string(), 2, ": not read: "),
+    ] {
+        f.put("queue.json", &answer);
+        let o = f.run(&["blockers"]);
+        assert_eq!(o.code, code, "{answer}: {} {}", o.out, o.err);
+        assert!(o.out.contains(says), "{answer}: {}", o.out);
+        assert_eq!(o.err.contains(said), code == 2, "{answer}: {}", o.err);
+    }
+    // A workshop that refuses is no answer, whatever it printed.
+    f.put("queue.json", &of("t1", now, &[]));
+    f.put("queue.rc", "1");
+    let o = f.run(&["blockers"]);
+    assert_eq!((o.code, o.out.as_str()), (2, ""), "{}", o.err);
+    assert_eq!(f.run(&["blockers", "5"]).code, 64);
+    let asked = f.read("queue.log");
+    assert!(asked.lines().all(|l| l == "queue t1"), "{asked}");
+    assert_eq!(asked.lines().count(), 6, "{asked}");
+    assert_eq!(f.read("ssh.log"), "");
 }
 
 #[test]

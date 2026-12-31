@@ -137,7 +137,7 @@ const KEPT: [(&str, &str); 50] = [
     ),
     (
         "proofs: before its steps",
-        "1d2cb1ebc7dee38a045444ad441c9ad034c269e5692ee761d1e7197ccd706445",
+        "7786472dd7d3a4c3e511d782ddbd88bc11aebe2486971a1747e468e0c247d618",
     ),
     (
         "proofs: uses: actions/checkout",

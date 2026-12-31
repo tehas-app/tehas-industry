@@ -69,6 +69,7 @@ struct Sync {
     takes_back: bool,
     counted: BTreeMap<u64, Vec<u64>>,
     stays: BTreeSet<(u64, u64)>,
+    taken: BTreeSet<(u64, u64)>,
 }
 
 impl Sync {
@@ -79,6 +80,7 @@ impl Sync {
             takes_back: true,
             counted: BTreeMap::new(),
             stays: BTreeSet::new(),
+            taken: BTreeSet::new(),
         }
     }
 
@@ -88,8 +90,10 @@ impl Sync {
             repo: REPO,
             view: &self.view,
             takes_back: self.takes_back,
+            taken: &self.taken,
             counted: &self.counted,
             stays: &self.stays,
+            paused: None,
         }
     }
 
@@ -160,7 +164,11 @@ fn an_issue_at_work_waits_on_nothing() {
         Sync::new(&issues, view).report()
     };
     let r = report(State::InReview);
-    assert_eq!((r.verdict, r.roots.len()), (Verdict::Moving, 0), "{r:?}");
+    assert_eq!(
+        (r.verdict, r.roots.len()),
+        (Verdict::NoDeadEnds, 0),
+        "{r:?}"
+    );
     let r = report(State::Held);
     assert_eq!(r.verdict, Verdict::DeadEnds, "{r:?}");
     assert!(r.roots.iter().any(|r| r.issue == 6 && r.why == Why::Person));
@@ -197,6 +205,33 @@ fn what_the_report_takes_back_is_what_the_fields_pass_takes_back() {
     assert_eq!(pairs(&s.report().take_back), pass);
 }
 
+/// What the pass after the read has taken back holds nothing, whether the pass
+/// went on or stopped. The epic #1, #3 by the App and #4 by a person wait on #2.
+#[test]
+fn a_link_that_is_gone_already_is_not_said() {
+    let mut view = loose(vec![
+        at(2, State::NeedsApproval),
+        waits(3, &[2]),
+        waits(4, &[2]),
+    ]);
+    view.epics = [epic(1, vec![])].into();
+    let issues = [
+        issue(1, &[(2, APP)]),
+        issue(2, &[]),
+        issue(3, &[(2, APP)]),
+        issue(4, &[(2, PERSON)]),
+    ];
+    let mut s = Sync::new(&issues, view);
+    s.taken = [(1, 2), (3, 2), (4, 2)].into();
+    for goes_on in [true, false] {
+        s.takes_back = goes_on;
+        assert_eq!(s.edges(), [(4, 2, By::PersonLink)], "{goes_on}");
+        let r = s.report();
+        assert_eq!((r.take_back.len(), r.stays.len()), (0, 0), "{r:?}");
+        assert_eq!(r.roots[0].holds, [4]);
+    }
+}
+
 /// #3 has the App's link to #2, which needs approval, and so has the epic #1.
 #[test]
 fn the_app_s_link_stays_when_the_next_pass_leaves_it() {
@@ -211,7 +246,7 @@ fn the_app_s_link_stays_when_the_next_pass_leaves_it() {
     assert_eq!(goes.edges(), [(1, 2, By::AppLink), (3, 2, By::AppLink)]);
     let r = goes.report();
     assert_eq!(pairs(&r.take_back), [(1, 2), (3, 2)]);
-    assert_eq!((r.verdict, r.stays.len()), (Verdict::Moving, 0));
+    assert_eq!((r.verdict, r.stays.len()), (Verdict::NoDeadEnds, 0));
 
     // Tickets that industry does not manage, or a pass that failed.
     let not_ours = |mut s: Sync| {

@@ -105,6 +105,18 @@ pub const USAGE: &str = queue::fill!(
                          pull #<n> <shared paths>
                        exit 0 none, 1 an overlap, 2 the adapter was not
                        read, 3 the issue names no paths
+  blockers             the dead ends of the factory's queue, by the last sync
+                       of industry's workshop: that the factory is paused;
+                       each issue that only a person
+                       can free and that holds others, with those; for issues
+                       that wait on each other, one circle and the one link
+                       in it that a person has to cut, and the next circle
+                       once that is cut; the links the workshop takes back
+                       by itself and those that stay.
+                       exit 0 no dead ends, which is not that an issue can
+                       start: the factory can be paused, and one that waits
+                       for a person and holds no other is none; 1 dead ends; 2 the queue was not read, or not
+                       all of it, or its report is missing or too old
   stuck                the factory's open pull requests that are stopped:
                          stuck #<pr> issue=<n> cap=<cap> draft=<yes|no>
                            since=<ISO time> for=<age> <title>
@@ -153,7 +165,7 @@ pub const USAGE: &str = queue::fill!(
                        would take
 exit: the adapter's; 78 settings missing; 64 an unknown verb; 69 a verb
 the adapter cannot reach this factory for (MW_REACH=mcp, no tool yet).
-For chain, overlap, park-evidence, stuck, titles and stale, 2 is a read
+For blockers, chain, overlap, park-evidence, stuck, titles and stale, 2 is a read
 that failed, with one line on stderr naming the factory or its repository, the
 read and why: never take it for \"nothing found\", which exits 0.
 The tehas adapter's own exits: 0 done, 1 the host did not answer, 77 the
@@ -175,6 +187,7 @@ const VERBS: &[&str] = &[
     "eras",
     "chain",
     "overlap",
+    "blockers",
     "stuck",
     "titles",
     "stale",
@@ -502,6 +515,16 @@ pub fn run(args: &[String], env: &Env) -> Next {
             );
         }
     }
+    // Industry's own queue: no adapter and no factory is asked.
+    if verb == "blockers" {
+        return match args {
+            [_] => exit(standing(env.get("MW_FACTORY"))),
+            _ => {
+                say("blockers: it takes no argument");
+                exit(64)
+            }
+        };
+    }
     if env.get("MW_ADAPTER") != "tehas" {
         let mut adapter = Command::new(env.get("MW_ADAPTER_SH"));
         return exit(inherit(adapter.args(args)));
@@ -517,6 +540,30 @@ pub fn run(args: &[String], env: &Env) -> Next {
         return next;
     }
     t.verb(verb, args)
+}
+
+/// Prints what stands in the queue of `factory`, which the workshop on this
+/// machine is asked for: [`crate::blockers`]'s exit code, and 2 where the
+/// workshop gave no answer.
+fn standing(factory: &str) -> u8 {
+    let mut workshop = Command::new("industry-workshop");
+    let r = capture(workshop.args(["queue", factory]), None, false);
+    if !r.ok() {
+        let why = match r.code {
+            127 => "industry-workshop is not on PATH, or did not start".to_owned(),
+            code => format!("industry-workshop queue ended with {code}"),
+        };
+        say(format!(
+            "{factory}: blockers: the queue was not read: {why}"
+        ));
+        return 2;
+    }
+    let (text, code) = crate::blockers(factory, &r.out, net::now());
+    print_raw(&text);
+    if code == 2 {
+        say(format!("{factory}: blockers: the queue was not read whole"));
+    }
+    code
 }
 
 /// What `status --sweep` reads, each asked when the sweep comes to it:

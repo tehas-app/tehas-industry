@@ -1201,6 +1201,8 @@ pub struct SyncReport {
     pub running: u32,
     /// `running` is all that run: the status was not stale.
     pub runs_whole: bool,
+    /// Whether the factory is paused, by its status; none where that does not say.
+    pub paused: Option<bool>,
     /// Each open issue's creation, in seconds since the epoch.
     pub created: BTreeMap<u64, i64>,
     /// Each open ticket as read, by number: a ticket page paints first from
@@ -1813,6 +1815,7 @@ pub async fn sync(
         tickets,
         running: runs.count,
         runs_whole: runs.is_whole,
+        paused: status.lines().ok().and_then(|l| l.paused),
         created,
         open,
         unread,

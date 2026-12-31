@@ -15,6 +15,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
+#[cfg(kani)]
+mod proofs;
+
 /// Hard edges by the issue that waits: `from` waits on each of its set.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Graph {
@@ -137,9 +140,13 @@ impl<const N: usize> Core<N> {
         let mut reach = edges;
         for via in 0..N {
             let onward = reach[via];
-            for row in reach.iter_mut().filter(|row| row[via]) {
-                for (there, further) in row.iter_mut().zip(onward) {
-                    *there |= further;
+            for row in &mut reach {
+                // An `if` and no filter: a proof has to follow where each loop
+                // stands, and here that hangs on no edge.
+                if row[via] {
+                    for (there, further) in row.iter_mut().zip(&onward) {
+                        *there |= further;
+                    }
                 }
             }
         }
@@ -160,6 +167,11 @@ impl<const N: usize> Core<N> {
     /// one with itself.
     pub fn same_cycle(&self, a: usize, b: usize) -> bool {
         self.reaches(a, b) && self.reaches(b, a)
+    }
+
+    /// How many places `from` waits on, directly or through others.
+    pub fn count(&self, from: usize) -> u32 {
+        self.reach[from].iter().map(|&on| u32::from(on)).sum()
     }
 
     /// The best rank among each place and all that wait on it, directly or
@@ -261,10 +273,7 @@ impl Holds {
 
     /// How many issues `issue` waits on, directly or through others.
     pub(crate) fn count(&self, issue: u64) -> u32 {
-        self.issues
-            .iter()
-            .map(|&on| u32::from(self.reaches(issue, on)))
-            .sum()
+        self.place(issue).map_or(0, |at| self.core.count(at))
     }
 
     /// The issues with an edge, sorted.

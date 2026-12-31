@@ -311,6 +311,9 @@ pub fn held_back(
 pub struct Report {
     /// The tickets something was written to.
     pub written: Vec<u64>,
+    /// The links that were taken back, by ticket and blocker. What was read
+    /// before the pass has them still.
+    pub taken: BTreeSet<(u64, u64)>,
     /// A line for each write GitHub refused that was not held as refused
     /// already, and for each link not written because it would close a
     /// cycle that was not said already, to be logged once.
@@ -321,6 +324,8 @@ pub struct Report {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Stopped {
     pub why: String,
+    /// [`Report::taken`] of the pass until then, as far as it is known.
+    pub taken: BTreeSet<(u64, u64)>,
     /// [`Report::refused`] of the pass until then: what is held now is said
     /// now, since the next pass says it no more.
     pub refused: Vec<String>,
@@ -372,6 +377,7 @@ pub async fn keep(
     .await
     .map_err(|o| Stopped {
         why: open_work::outcome_says("the ticket kinds' read", &o),
+        taken: BTreeSet::new(),
         refused: Vec::new(),
     })?;
     let org = org(&kinds);
@@ -421,6 +427,7 @@ pub async fn keep(
         Err(o) => {
             return Err(Stopped {
                 why: open_work::outcome_says("the ticket fields' writes", &o),
+                taken: report.taken,
                 refused: report.refused,
             });
         }
@@ -437,9 +444,11 @@ pub async fn keep(
         if wrote.any {
             report.written.push(n);
         }
+        report.taken.extend(wrote.taken.iter().map(|on| (n, *on)));
         if let Some(o) = wrote.failed {
             return Err(Stopped {
                 why: open_work::outcome_says(&format!("the fields of #{n}"), &o),
+                taken: report.taken,
                 refused: report.refused,
             });
         }
@@ -468,6 +477,8 @@ fn refused_line(n: u64, part: Part) -> String {
 #[derive(Default)]
 struct Wrote {
     any: bool,
+    /// The blockers whose link was taken back.
+    taken: Vec<u64>,
     /// The writes GitHub refused for good, each with how long it is held.
     refused: Vec<(Part, i64)>,
     /// What stopped the write, which stops the pass.
@@ -526,7 +537,12 @@ fn apply(
             }
         };
         match did {
-            Ok(()) => out.any = true,
+            Ok(()) => {
+                out.any = true;
+                if let Part::Remove(b) = part {
+                    out.taken.push(b);
+                }
+            }
             Err(o) => match for_good(&o) {
                 Some(hold) => out.refused.push((part, hold)),
                 None => {

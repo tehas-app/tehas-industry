@@ -21,7 +21,13 @@ is in `references/tools.md`.
 2. Where the factory stands: `scripts/industry status`, then
    `scripts/factory status`. A factory `held`, `unreadable`, `stale` or
    short of `disk` answers the question already (`references/down.md`).
-3. Why nothing starts: `scripts/factory decisions 50`. Each `wait`, `skip`
+3. Why nothing starts: `scripts/factory blockers` first. It names each issue
+   that only a person can free and that holds others, with those. Exit 0 does
+   not mean that the factory can start: a line where every issue waits for
+   approval, and none holds another, has no dead end. Exit 2 is a queue that
+   was not read, never one that moves. So go on, whatever it said:
+   `scripts/factory decisions 50`, and the approvals that are open
+   (`references/approvals.md`). Each `wait`, `skip`
    and `hold` line names its issue and reason. Then
    `scripts/mw-mem hold list` for holds on the line (`references/holds.md`)
    and `scripts/mw-mem ask open` for what waits on a person. One read each:
@@ -47,7 +53,13 @@ factory from starting. Every issue in line waits on something.
 
 On a stuck report, in that factory's pass:
 
-1. Read what each issue in line waits on. The landing page lists the blockers
+1. Read what each issue in line waits on. `factory blockers` says when the
+   factory is paused, which a person ends. It names each issue that only a person can free and that holds others, and for issues that wait
+   on each other a circle and the one link to cut. A person cuts that link, and
+   a person removes a link that stays: ask, do not cut. The links it says a
+   later sync takes back need nothing. An issue it names for its stopped pull
+   request goes by your own steps first (`references/stuck-pull-requests.md`).
+   What it does not name may still wait for a person. The landing page lists the blockers
    when the factory's tehas says them; when it does not, `factory decisions`
    (the dispatcher's `wait`, `skip` and `hold` lines) does.
 2. Clear what you may: a blocker that has closed, a stale block,

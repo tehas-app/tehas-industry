@@ -2811,6 +2811,12 @@ impl App {
             asked,
         });
         let mut v = v;
+        // The words of a ticket that waits, with where a person frees it.
+        if let Some(waits) = v["waits"]["text"].as_str()
+            && let Some(person) = self.board.person_at(f, n, now())
+        {
+            v["waits"]["text"] = json!(format!("{waits} {person}"));
+        }
         v["pending"] = ticket_chat::pending_json(self.store.pending(f, n)?.as_ref(), now());
         Ok((v, now_is, epic))
     }
@@ -4325,6 +4331,8 @@ impl App {
 
     /// The queue of `f` for millwright, whom the caller knows by its socket:
     /// read, or moved when `req` is a POST. No header says who asks here.
+    /// Read here alone, it has the last sync's report on what a person can free
+    /// too (`report`, null before the first sync ends).
     pub(crate) async fn queue_as_millwright(&self, f: &str, req: AxumRequest) -> Response<Out> {
         let Some(tab) = self.board.tabs.get(f) else {
             return nothing_here();
@@ -4332,7 +4340,13 @@ impl App {
         if req.method() == Method::POST {
             return self.move_queue(f, tab, req).await;
         }
-        self.queue_answer(f)
+        match self.queue_json(f) {
+            Ok(mut queue) => {
+                queue["report"] = json!(lock(&tab.synced).report);
+                json_answer(StatusCode::OK, &queue)
+            }
+            Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, &e),
+        }
     }
 
     /// The tokens of each issue `f`'s queue shows as work going on, as the
