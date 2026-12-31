@@ -531,7 +531,8 @@ async fn a_press_whose_turn_does_not_come_is_told_so() {
 /// behind it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_press_of_which_nobody_knows_is_told_so() {
-    let two = behind_an_equal_one(|r| r.w.app.presses_wait(300)).await;
+    // Longer than the questions before it take, or it never comes to the code host.
+    let two = behind_an_equal_one(|r| r.w.app.presses_wait(4000)).await;
     let why = "It is not known whether this was done. Look before you press again.";
     let want = (504, "internal".to_owned(), why.to_owned());
     assert_eq!(two.each_ref().map(refusal), [want.clone(), want]);
