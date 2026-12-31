@@ -368,6 +368,9 @@ impl fmt::Display for Did {
 pub struct Passed {
     pub did: Vec<Did>,
     pub faults: Vec<Fault>,
+    /// Whether the factory's list of keys was read and held against the record. Without
+    /// it nobody knows whether the factory has a key of this host's that no record names.
+    pub is_list_read: bool,
 }
 
 /// The host's clock.
