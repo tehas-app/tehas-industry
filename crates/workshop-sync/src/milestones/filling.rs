@@ -378,9 +378,15 @@ impl Pass<'_> {
         }
         let (mut moved, mut tried, mut at) = (0, 0, 0);
         let mut of_app: Vec<(u64, Why)> = Vec::new();
-        while moved < WRITES_PER_PASS
-            && let Some(w) = f.waiting.get(at).cloned()
-        {
+        // Each turn takes one off the line or goes one on, so there are no more turns than
+        // the line is long. A mistake in that is then a word in the log and no hang.
+        for _ in 0..f.waiting.len() {
+            if moved == WRITES_PER_PASS {
+                break;
+            }
+            let Some(w) = f.waiting.get(at).cloned() else {
+                break;
+            };
             let epic_waits = !w.is_epic() && f.waiting.iter().any(|o| Some(o.issue) == w.epic);
             if epic_waits {
                 at += 1;
@@ -439,6 +445,9 @@ impl Pass<'_> {
                 }
             }
             self.keep(&f, stays)?;
+        }
+        if moved < WRITES_PER_PASS && at < f.waiting.len() {
+            self.log("the filling of the next release did not come to the end of its line");
         }
         // Not allowed to move any of them is industry's fault and no ticket's.
         if !f.worked && of_app.len() == tried {
