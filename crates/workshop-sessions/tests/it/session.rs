@@ -4,14 +4,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use redact::{Known, REMOVED};
-use testing::{TestDir, write_exe};
+use testing::write_exe;
 use tokio::sync::{broadcast, mpsc};
 use workshop_sessions::{
     HELD_LABEL, Input, Keep, KeptEnv, Kind, Line, NO_HANDOVER, NOTHING_TO_HAND_OVER, Passed,
     Schedule, Session, Shift, Spec, UNANSWERED_PROMPT, pi_args,
 };
 
-use super::support::{FACTORY, Kept, REPLY, dir, fake_pi, line, long_shift};
+use super::support::{Dir, FACTORY, Kept, REPLY, dir, fake_pi, line, long_shift};
 
 /// Stands in for a secret: long enough to be a key.
 const KEY: &str = "gw-key-0123456789abcdef0123456789abcdef";
@@ -22,9 +22,10 @@ const SKILLS_COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 const REPO_COMMIT: &str = "3f2a9c1d0b8e7f6a5c4d3e2f1a0b9c8d7e6f5a4b";
 
 struct Running {
-    dir: TestDir,
-    store: Arc<Kept>,
     session: Session,
+    store: Arc<Kept>,
+    /// The last to go: it waits for the session's end.
+    dir: Dir,
 }
 
 impl Running {
@@ -138,12 +139,12 @@ fn start_over(beat: &serde_json::Value) -> Running {
     start_in(dir, fake_pi(), &[], Known::default(), long_shift())
 }
 
-fn start_in(dir: TestDir, program: PathBuf, seed: &[Line], scrub: Known, shift: Shift) -> Running {
+fn start_in(dir: Dir, program: PathBuf, seed: &[Line], scrub: Known, shift: Shift) -> Running {
     start_telling(dir, program, seed, scrub, shift, None)
 }
 
 fn start_telling(
-    dir: TestDir,
+    dir: Dir,
     program: PathBuf,
     seed: &[Line],
     scrub: Known,
@@ -155,7 +156,7 @@ fn start_telling(
 }
 
 fn start_given(
-    dir: TestDir,
+    dir: Dir,
     program: PathBuf,
     seed: &[Line],
     scrub: Known,
@@ -198,6 +199,7 @@ fn start_given(
         logins: Default::default(),
     };
     let (notify, _) = broadcast::channel(64);
+    dir.waits_for(&notify);
     let session = Session::start(
         spec,
         kept_env,
@@ -266,6 +268,7 @@ async fn new_lines_are_announced() {
         logins: Default::default(),
     };
     let (notify, mut heard) = broadcast::channel(64);
+    dir.waits_for(&notify);
     let session = Session::start(
         spec,
         KeptEnv::read(|k| std::env::var(k).ok()),
@@ -500,10 +503,10 @@ async fn secrets_not_in_argv() {
 }
 
 /// A pi that reads one prompt and prints `records`, which name the key $KEY.
-fn pi_printing(d: &TestDir, records: &str) -> PathBuf {
+fn pi_printing(d: &Dir, records: &str) -> PathBuf {
     let program = d.path().join("printing-pi");
     let text = format!(
-        "#!/usr/bin/env bash\nread -r _\ncat <<'RECORDS'\n{}\nRECORDS\nsleep 30\n",
+        "#!/usr/bin/env bash\nread -r _\ncat <<'RECORDS'\n{}\nRECORDS\nexec sleep 30\n",
         records.replace("$KEY", KEY)
     );
     // Run at once by the session, so it is staged by `write_exe`: no fork of
@@ -814,6 +817,7 @@ async fn sessions_sharing_a_state_directory_each_read_the_whole_prompt() {
     let store = Arc::new(Kept::default());
     let state = d.path().join("state");
     let (notify, _) = broadcast::channel(64);
+    d.waits_for(&notify);
     let mut sessions = Vec::new();
     for i in 0..12 {
         let log = d.path().join(format!("log-{i}"));
@@ -2241,6 +2245,7 @@ async fn a_session_reaches_pi_through_the_agents_socket_alone() {
         logins: Default::default(),
     };
     let (notify, _) = broadcast::channel(64);
+    dir.waits_for(&notify);
     let session = Session::start(
         spec,
         KeptEnv::read(|k| std::env::var(k).ok()),
@@ -2307,6 +2312,7 @@ async fn an_agent_that_starts_no_pi_is_heard_in_the_chat() {
         logins: Default::default(),
     };
     let (notify, _) = broadcast::channel(64);
+    dir.waits_for(&notify);
     let session = Session::start(
         spec,
         KeptEnv::read(|k| std::env::var(k).ok()),
