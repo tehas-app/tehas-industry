@@ -52,6 +52,7 @@ fn report() -> Report {
     let plan = queue::plan(&edges, &held, &Default::default()).map_err(|e| e.to_string());
     let mut report = queue::report("shop", NOW - 60, &[9].into(), plan);
     report.stays = vec![queue::Pair { from: 8, on: 7 }];
+    report.paused = Some(false);
     report
 }
 
@@ -68,7 +69,7 @@ async fn the_report_of_the_last_sync_is_printed_as_it_was_kept() {
     for line in [
         "dead ends",
         "#4",
-        "The next sync takes back the link that says #6 waits on #5",
+        "A later sync takes back the link that says #6 waits on #5",
         "1 open issue did not read: #9",
     ] {
         assert!(said.contains(line), "{line}: {said}");
@@ -179,7 +180,8 @@ fn the_command_takes_a_factory_of_the_workshop_and_nothing_else() {
             .arg("--repo")
             .arg(&repo)
             .args(more)
-            .env("PATH", "/usr/bin:/bin")
+            // No program is found: a machine that is asked would be the host's.
+            .env("PATH", "")
             .output()
             .unwrap();
         let said = String::from_utf8_lossy(&out.stderr).into_owned();

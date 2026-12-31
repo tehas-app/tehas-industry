@@ -93,6 +93,7 @@ impl Sync {
             taken: &self.taken,
             counted: &self.counted,
             stays: &self.stays,
+            paused: None,
         }
     }
 
@@ -163,7 +164,11 @@ fn an_issue_at_work_waits_on_nothing() {
         Sync::new(&issues, view).report()
     };
     let r = report(State::InReview);
-    assert_eq!((r.verdict, r.roots.len()), (Verdict::Moving, 0), "{r:?}");
+    assert_eq!(
+        (r.verdict, r.roots.len()),
+        (Verdict::NoDeadEnds, 0),
+        "{r:?}"
+    );
     let r = report(State::Held);
     assert_eq!(r.verdict, Verdict::DeadEnds, "{r:?}");
     assert!(r.roots.iter().any(|r| r.issue == 6 && r.why == Why::Person));
@@ -241,7 +246,7 @@ fn the_app_s_link_stays_when_the_next_pass_leaves_it() {
     assert_eq!(goes.edges(), [(1, 2, By::AppLink), (3, 2, By::AppLink)]);
     let r = goes.report();
     assert_eq!(pairs(&r.take_back), [(1, 2), (3, 2)]);
-    assert_eq!((r.verdict, r.stays.len()), (Verdict::Moving, 0));
+    assert_eq!((r.verdict, r.stays.len()), (Verdict::NoDeadEnds, 0));
 
     // Tickets that industry does not manage, or a pass that failed.
     let not_ours = |mut s: Sync| {

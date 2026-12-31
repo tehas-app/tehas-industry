@@ -29,7 +29,7 @@ fn a_report_that_moves_and_was_not_read_was_not_read() {
     let mut r: Report = serde_json::from_str(&moving(NOW)).unwrap();
     assert_eq!(code(&r), 0);
     r.not_read = Some("a test".into());
-    assert_eq!((r.verdict, code(&r)), (Verdict::Moving, 2));
+    assert_eq!((r.verdict, code(&r)), (Verdict::NoDeadEnds, 2));
 }
 
 #[test]
@@ -37,7 +37,10 @@ fn a_report_counts_for_ten_minutes_either_way() {
     let oldest = OLDEST_REPORT as i64;
     for at in [NOW, NOW - oldest, NOW + oldest] {
         let r = checked("shop", Some(&moving(at)), NOW);
-        assert_eq!((r.verdict, code(&r), r.read_at), (Verdict::Moving, 0, at));
+        assert_eq!(
+            (r.verdict, code(&r), r.read_at),
+            (Verdict::NoDeadEnds, 0, at)
+        );
     }
     let old = refused(Some(&moving(NOW - oldest - 1)));
     assert_eq!(old, "the report is 601 seconds old, and 600 is the most");
@@ -54,7 +57,7 @@ fn a_report_that_is_cut_or_of_another_factory_is_not_read() {
     assert!(none.starts_with("there is no report"), "{none}");
     let other = good.replace("\"shop\"", "\"mill\"");
     assert_eq!(refused(Some(&other)), "the report is on mill");
-    let newer = good.replace("\"moving\"", "\"resting\"");
+    let newer = good.replace("\"no_dead_ends\"", "\"resting\"");
     assert_ne!(newer, good);
     for text in ["", "{}", &good[..good.len() / 2], &newer] {
         let why = refused(Some(text));
@@ -67,10 +70,10 @@ fn a_report_that_is_cut_or_of_another_factory_is_not_read() {
 fn each_verdict_has_one_exit_code() {
     let mut r = report("shop", NOW, &BTreeSet::new(), Ok(Default::default()));
     let mut codes = BTreeSet::new();
-    for verdict in [Verdict::Moving, Verdict::DeadEnds, Verdict::NotRead] {
+    for verdict in [Verdict::NoDeadEnds, Verdict::DeadEnds, Verdict::NotRead] {
         r.verdict = verdict;
         let want = match verdict {
-            Verdict::Moving => 0,
+            Verdict::NoDeadEnds => 0,
             Verdict::DeadEnds => 1,
             Verdict::NotRead => 2,
         };

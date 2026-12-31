@@ -1,5 +1,5 @@
 //! Why a factory's queue stands still (#1410): the issues that only a person
-//! can free, each cycle, and the links that the next sync takes back. It says
+//! can free, each cycle, and the links that a later sync takes back. It says
 //! what it was told and changes nothing.
 //!
 //! Pure (AGENTS.md rule 4).
@@ -82,8 +82,9 @@ const PLACES: usize = 3;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Verdict {
-    /// Nothing waits on a cycle, or on an issue that only a person can free.
-    Moving,
+    /// Nothing waits on a cycle, or on an issue that only a person can free. That says
+    /// nothing of whether an issue can start.
+    NoDeadEnds,
     /// Issues wait on what only a person can end.
     DeadEnds,
     /// The queue was not read, or not taken, or no dead end was found but
@@ -111,7 +112,7 @@ pub struct Limit {
     pub places: Option<TooMany>,
 }
 
-/// Why one factory's queue stands still, or that it does not.
+/// Why one factory's queue stands still, or that no issue and no link holds it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Report {
     pub factory: String,
@@ -122,7 +123,7 @@ pub struct Report {
     /// only need approval, and those hold nobody up.
     pub roots: Vec<Root>,
     pub cycles: Vec<Circle>,
-    /// The links that the next sync removes.
+    /// The links that a later sync removes.
     pub take_back: Vec<Pair>,
     /// The open issues whose read failed, sorted. They are no roots: a person
     /// may have nothing to free there.
@@ -133,6 +134,10 @@ pub struct Report {
     /// They change no verdict: such an issue is free once its blocker closes.
     #[serde(default)]
     pub stays: Vec<Pair>,
+    /// Whether the factory was paused when the queue was read, from the caller: then it
+    /// starts nothing, whatever the verdict. None where that is not known.
+    #[serde(default)]
+    pub paused: Option<bool>,
     /// Which graphs are over their limit, from the caller.
     #[serde(default)]
     pub limit: Limit,
@@ -140,7 +145,7 @@ pub struct Report {
 
 /// The report on `factory`, whose queue was read at `read_at`. `plan` is what
 /// [`crate::plan`] gave, or why there is none, and `unread` the open issues
-/// whose read failed ([`View::unread`]). The caller sets `stays` and `limit`.
+/// whose read failed ([`View::unread`]). The caller sets `stays`, `paused` and `limit`.
 pub fn report(
     factory: &str,
     read_at: i64,
@@ -172,7 +177,7 @@ pub fn report(
     } else if not_read.is_some() || !unread.is_empty() {
         Verdict::NotRead
     } else {
-        Verdict::Moving
+        Verdict::NoDeadEnds
     };
     Report {
         factory: factory.to_owned(),
@@ -184,6 +189,7 @@ pub fn report(
         unread: unread.iter().copied().collect(),
         not_read,
         stays: Vec::new(),
+        paused: None,
         limit: Limit::default(),
     }
 }
@@ -196,15 +202,20 @@ pub fn text(report: &Report) -> String {
     let head = match (&report.not_read, report.verdict) {
         (Some(why), _) => format!("{factory}, at {at}: not read: {}", one_line(why)),
         (None, Verdict::DeadEnds) => format!("{factory}, read at {at}: dead ends"),
-        (None, Verdict::Moving) => format!("{factory}, read at {at}: no dead ends"),
+        (None, Verdict::NoDeadEnds) => format!("{factory}, read at {at}: no dead ends"),
         (None, Verdict::NotRead) => format!("{factory}, read at {at}: not read in full"),
     };
     let mut lines = vec![head];
+    if report.paused == Some(true) {
+        lines.push(
+            "- The factory is paused: it starts nothing until a person resumes it".to_owned(),
+        );
+    }
     lines.extend(report.roots.iter().map(|r| bullet(&root_line(r))));
     lines.extend(report.cycles.iter().map(|c| bullet(&cycle_line(c))));
     lines.extend(report.take_back.iter().map(|p| {
         format!(
-            "- The next sync takes back the link that says #{} waits on #{}",
+            "- A later sync takes back the link that says #{} waits on #{}",
             p.from, p.on
         )
     }));

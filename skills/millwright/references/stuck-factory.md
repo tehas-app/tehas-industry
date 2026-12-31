@@ -53,13 +53,13 @@ factory from starting. Every issue in line waits on something.
 
 On a stuck report, in that factory's pass:
 
-1. Read what each issue in line waits on. `factory blockers` names each issue
-   that only a person can free and that holds others, and for issues that wait
+1. Read what each issue in line waits on. `factory blockers` says when the
+   factory is paused, which a person ends. It names each issue that only a person can free and that holds others, and for issues that wait
    on each other a circle and the one link to cut. A person cuts that link, and
-   a person removes a link that stays: ask, do not cut. The links it says the
-   next sync takes back need nothing. An issue it names for its stopped pull
+   a person removes a link that stays: ask, do not cut. The links it says a
+   later sync takes back need nothing. An issue it names for its stopped pull
    request goes by your own steps first (`references/stuck-pull-requests.md`).
-   What it does not name may still wait for approval. The landing page lists the blockers
+   What it does not name may still wait for a person. The landing page lists the blockers
    when the factory's tehas says them; when it does not, `factory decisions`
    (the dispatcher's `wait`, `skip` and `hold` lines) does.
 2. Clear what you may: a blocker that has closed, a stale block,

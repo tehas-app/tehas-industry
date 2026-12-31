@@ -35,6 +35,8 @@ pub struct Seen<'a> {
     /// The links that the code host refused to take back, by issue and
     /// blocker.
     pub stays: &'a BTreeSet<(u64, u64)>,
+    /// Whether the factory is paused, by its status; none where that does not say.
+    pub paused: Option<bool>,
 }
 
 /// What the marker that holds each of the `open` tickets names, for those
@@ -119,6 +121,7 @@ pub fn report(factory: &str, read_at: i64, s: &Seen<'_>) -> queue::Report {
         .flat_map(|t| t.retracted.iter().map(|&on| Pair { from: t.n, on }))
         .filter(|p| s.stays.contains(&(p.from, p.on)))
         .collect();
+    report.paused = s.paused;
     report.limit = Limit {
         plan: over,
         places: queue::over(s.view),

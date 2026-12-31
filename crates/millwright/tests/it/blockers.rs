@@ -60,7 +60,7 @@ fn an_answer_without_a_report_that_counts_is_not_read() {
         not_read(text, READ, "the queue's answer does not read");
     }
     not_read(
-        &answer(json!({"verdict": "moving"})),
+        &answer(json!({"verdict": "no_dead_ends"})),
         READ,
         "the report does not read",
     );

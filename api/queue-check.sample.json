@@ -47,6 +47,7 @@
       "on": 7
     }
   ],
+  "paused": false,
   "limit": {
     "plan": null,
     "places": null

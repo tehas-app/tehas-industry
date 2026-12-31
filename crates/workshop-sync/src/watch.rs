@@ -313,6 +313,7 @@ pub async fn keep_queue(app: Arc<impl Hub>, store: Arc<Store>, f: Arc<Watched>, 
                 unsure,
                 work,
                 counted,
+                paused,
                 read_at,
             }) => {
                 if let Some(said) = queue.worked() {
@@ -373,6 +374,7 @@ pub async fn keep_queue(app: Arc<impl Hub>, store: Arc<Store>, f: Arc<Watched>, 
                     taken: &taken,
                     counted: &counted,
                     stays: &refused.stays(now),
+                    paused,
                 };
                 standing::report(&f.name, read_at, &seen)
             }
@@ -578,6 +580,7 @@ pub async fn queue_pass(app: &dyn Hub, store: &Store, f: &Watched) -> Result<Pas
         unsure,
         work: r.work,
         counted,
+        paused: r.paused,
         read_at,
     })
 }
@@ -597,6 +600,8 @@ pub struct Pass {
     pub work: Arc<tehas_ports::OpenWork>,
     /// What each ticket's marker names ([`standing::counted`]).
     pub counted: BTreeMap<u64, Vec<u64>>,
+    /// Whether the factory is paused, by its status; none where that does not say.
+    pub paused: Option<bool>,
     /// When it was read, in seconds since the epoch.
     pub read_at: i64,
 }

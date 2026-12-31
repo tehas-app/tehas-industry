@@ -56,8 +56,8 @@ pub fn counts(report: &Report, now: i64) -> bool {
 pub fn code(report: &Report) -> u8 {
     match report.verdict {
         // A report that says both is not one that was made here.
-        Verdict::Moving if report.not_read.is_some() => 2,
-        Verdict::Moving => 0,
+        Verdict::NoDeadEnds if report.not_read.is_some() => 2,
+        Verdict::NoDeadEnds => 0,
         Verdict::DeadEnds => 1,
         Verdict::NotRead => 2,
     }

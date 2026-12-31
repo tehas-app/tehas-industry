@@ -106,15 +106,16 @@ pub const USAGE: &str = queue::fill!(
                        exit 0 none, 1 an overlap, 2 the adapter was not
                        read, 3 the issue names no paths
   blockers             the dead ends of the factory's queue, by the last sync
-                       of industry's workshop: each issue that only a person
+                       of industry's workshop: that the factory is paused;
+                       each issue that only a person
                        can free and that holds others, with those; for issues
                        that wait on each other, one circle and the one link
                        in it that a person has to cut, and the next circle
-                       once that is cut; the links the next sync takes back
+                       once that is cut; the links the workshop takes back
                        by itself and those that stay.
                        exit 0 no dead ends, which is not that an issue can
-                       start: one that waits for approval and holds no other
-                       is none; 1 dead ends; 2 the queue was not read, or not
+                       start: the factory can be paused, and one that waits
+                       for a person and holds no other is none; 1 dead ends; 2 the queue was not read, or not
                        all of it, or its report is missing or too old
   stuck                the factory's open pull requests that are stopped:
                          stuck #<pr> issue=<n> cap=<cap> draft=<yes|no>

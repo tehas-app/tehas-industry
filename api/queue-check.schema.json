@@ -16,6 +16,7 @@
     "unread",
     "not_read",
     "stays",
+    "paused",
     "limit"
   ],
   "properties": {
@@ -31,11 +32,11 @@
     },
     "verdict": {
       "enum": [
-        "moving",
+        "no_dead_ends",
         "dead_ends",
         "not_read"
       ],
-      "description": "The command ends with 0, 1 and 2 for them."
+      "description": "Whether an issue or a link that only a person can free holds others. The command ends with 0, 1 and 2 for them. no_dead_ends does not say that an issue can start: one can still wait for approval, for an answer or for a person who holds it, and `paused` is beside it."
     },
     "roots": {
       "type": "array",
@@ -55,7 +56,7 @@
       "items": {
         "$ref": "#/$defs/pair"
       },
-      "description": "The links that the next sync takes back by itself: only industry's app wrote them."
+      "description": "The links that a later sync takes back by itself: only industry's app wrote them."
     },
     "stays": {
       "type": "array",
@@ -63,6 +64,13 @@
         "$ref": "#/$defs/pair"
       },
       "description": "The links that the code host refused to take back."
+    },
+    "paused": {
+      "type": [
+        "boolean",
+        "null"
+      ],
+      "description": "Whether the factory was paused when the queue was read. A paused factory starts nothing, whatever the verdict. null where the queue was not read, or the factory did not say."
     },
     "unread": {
       "type": "array",

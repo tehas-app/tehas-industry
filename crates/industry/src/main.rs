@@ -67,18 +67,18 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
                   wrote come beside the snapshot, read from the workshop's
                   own state on the machine port: --repo names the settings
                   to read them against, none named the host's own
-  queue check     why the factory's queue stands still, or that it does not,
-                  from the report of the workshop's last sync: each issue
+  queue check     what holds the factory's queue, from the report of the
+                  workshop's last sync: that the factory is paused; each issue
                   that only a person can free and that holds others, with
                   those; for issues that wait on each other, a circle and
                   the one link that a person has to cut; the links that the
-                  next sync takes back by itself, and those that the code
+                  workshop takes back by itself, and those that the code
                   host refused to take back. It only reads. Exit 0: no dead
-                  ends, which is not that an issue can start: one that waits
-                  for approval and holds no other is no dead end. 1: dead
-                  ends. 2: not read, also when there is no
-                  report or it is over 10 minutes old. --json prints it for
-                  a program (api/queue-check.schema.json)
+                  ends, which is not that an issue can start: the factory can
+                  be paused, and an issue that waits for a person and holds
+                  no other is no dead end. 1: dead ends. 2: not read, also when
+                  there is no report or it is over 10 minutes old. --json
+                  prints it for a program (api/queue-check.schema.json)
   factory create  make the factory's machine, or bring it up to date: the
                   container, tehas from its signed release at the factory's
                   tag (or from a checkout, with [backend] platform), its
