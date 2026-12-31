@@ -60,3 +60,35 @@ fn a_kept_dir_goes_with_its_thread() {
         assert!(!a.exists() && !b.exists(), "{} is left", a.display());
     }
 }
+
+/// Somebody writes on in the directory while it goes, as a program does that hears of the
+/// test's end a moment later.
+#[test]
+fn it_goes_though_somebody_still_writes_in_it() {
+    let dir = TestDir::new("test-dir-written");
+    let path = dir.path().to_owned();
+    let (begun, begins) = std::sync::mpsc::channel();
+    let writes = std::thread::spawn({
+        let path = path.clone();
+        move || {
+            let mut n = 0;
+            let mut write = || {
+                // Fails once the directory is gone, which nobody makes anew.
+                let _ = std::fs::write(path.join(n.to_string()), "");
+                n += 1;
+            };
+            (0..500).for_each(|_| write());
+            begun.send(()).unwrap();
+            // Counted from here, so a slow disk cannot use it up before. It ends before the
+            // removal gives up, for one that never ends can keep the directory for good.
+            let until = std::time::Instant::now() + std::time::Duration::from_millis(200);
+            while std::time::Instant::now() < until {
+                write();
+            }
+        }
+    });
+    begins.recv().unwrap();
+    drop(dir);
+    writes.join().unwrap();
+    assert!(!path.exists(), "{}", path.display());
+}

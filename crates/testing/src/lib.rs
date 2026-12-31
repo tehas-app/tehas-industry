@@ -189,9 +189,17 @@ impl AsRef<std::ffi::OsStr> for TestDir {
     }
 }
 
+/// A process that the test started can write once more while the directory goes. The
+/// removal ends at a file that came behind it then, so it is begun again for a while.
 impl Drop for TestDir {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while let Err(e) = std::fs::remove_dir_all(&self.0)
+            && e.kind() == std::io::ErrorKind::DirectoryNotEmpty
+            && std::time::Instant::now() < until
+        {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
     }
 }
 
