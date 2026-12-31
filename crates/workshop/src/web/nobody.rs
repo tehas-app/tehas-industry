@@ -381,6 +381,7 @@ fn short(v: &View) -> Short<'_> {
         buttons: _,
         bump: _,
         dropped: _,
+        left_out: _,
     } = public(v);
     Short {
         repo,

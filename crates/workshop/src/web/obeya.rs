@@ -24,6 +24,7 @@ use tehas_ports::{Outcome, Ref, TargetName, TicketDigest, TicketKey};
 use workshop_auth::Served as _;
 use workshop_sync::CommentKey;
 use workshop_sync::milestones::{Kind, Offer, Offers, Press, Pressed, Refused, Sites, Stage};
+use workshop_sync::milestones::{Left, Planned, Why};
 use workshop_sync::obeya as rules;
 use workshop_sync::obeya::{KEY_REFUSED, NO_RELEASES};
 use workshop_sync::open_work::Speaker;
@@ -695,25 +696,19 @@ impl App {
     /// The milestones pass filled `f`'s next release from the backlog: the
     /// millwright's chat hears it as a note, and every Obeya stream of the
     /// factory as a `refill`, which Obeya tells in the chats about the
-    /// tickets that moved. The sync reads the releases again.
+    /// tickets that moved, and not where none did. The sync reads the releases again.
     pub fn refilled(&self, f: &str, r: workshop_sync::milestones::Refilled) {
-        let named: Vec<String> = r.tickets.iter().map(|n| format!("#{n}")).collect();
-        self.note(
-            f,
-            &format!(
-                "The next release, {}, was filled from the backlog with {}",
-                r.release,
-                named.join(", ")
-            ),
-        );
+        self.note(f, &filled(&r));
         if let Some(tab) = self.board.tabs.get(f) {
             tab.sync.notify_one();
         }
         let _ = self.board.changes.send(Change::Queue(f.to_owned()));
-        let _ = self
-            .board
-            .changes
-            .send(Change::Refill(f.to_owned(), r.release, r.tickets));
+        if !r.tickets.is_empty() {
+            let _ = self
+                .board
+                .changes
+                .send(Change::Refill(f.to_owned(), r.release, r.tickets));
+        }
     }
 
     /// The releases, the queue and the board of `f` as last read.
@@ -1105,6 +1100,7 @@ impl App {
         p: &Plans,
         writes: &[Write],
         person: &auth::Person,
+        by: Moves,
     ) -> Result<(), Box<Response<Out>>> {
         let sites = self
             .milestone_sites(f)
@@ -1114,6 +1110,7 @@ impl App {
         }
         let key = self.hold_person(person);
         let mut done: Vec<(u64, Version, u64)> = Vec::new();
+        let mut planned: BTreeMap<u64, Planned> = BTreeMap::new();
         let mut failed = None;
         let mut signed_out = false;
         for w in writes {
@@ -1122,8 +1119,24 @@ impl App {
                 break;
             };
             let person = &person.looked_up();
-            let placed =
-                workshop_sync::milestones::place(sites, key.clone(), w.issue, m.number).await;
+            let key = key.clone();
+            // Out of a release by a plan is no person's word on the ticket.
+            let out_of = p
+                .view
+                .releases
+                .get(&w.issue)
+                .and_then(|v| p.r.milestone(*v));
+            let placed = match out_of.filter(|_| by == Moves::Plan && w.to == p.r.slots.backlog) {
+                Some(from) => {
+                    workshop_sync::milestones::place_planned(sites, key, w.issue, m.number)
+                        .await
+                        .map(|event| {
+                            let out_of = from.number;
+                            planned.extend(event.map(|event| (w.issue, Planned { out_of, event })));
+                        })
+                }
+                None => workshop_sync::milestones::place(sites, key, w.issue, m.number).await,
+            };
             if let Err(r) = placed {
                 let why = match r {
                     Refused::SignedOut(why) => {
@@ -1153,7 +1166,10 @@ impl App {
         let kept = self.store.update_releases(f, |r| {
             for (issue, _, number) in &done {
                 r.chosen.insert(*issue, *number);
+                r.planned.remove(issue);
+                r.stays.remove(issue);
             }
+            r.planned.extend(planned);
             Ok(())
         });
         if let Err(e) = kept {
@@ -1239,7 +1255,10 @@ impl App {
             (p, plan)
         };
         let writes = release::writes(&plan, &p.r.slots);
-        if let Err(r) = self.write_releases(f, &p, &writes, person).await {
+        if let Err(r) = self
+            .write_releases(f, &p, &writes, person, Moves::Plan)
+            .await
+        {
             return *r;
         }
         if let Err(r) = self
@@ -1350,7 +1369,10 @@ impl App {
             (p, plan, unit)
         };
         let writes = release::writes(&plan, &p.r.slots);
-        if let Err(r) = self.write_releases(f, &p, &writes, person).await {
+        if let Err(r) = self
+            .write_releases(f, &p, &writes, person, Moves::Person)
+            .await
+        {
             return *r;
         }
         let (Pin::Issue(top) | Pin::Epic(top)) = unit;
@@ -2624,6 +2646,40 @@ impl App {
 mod tests {
     use super::*;
 
+    /// The note names what was placed and what was not with our own reason, ten at the
+    /// most, and says of a filling that is stuck that nobody has to do it over.
+    #[test]
+    fn the_note_of_a_filling_says_what_was_left_out() {
+        let r = |tickets: &[u64], left, stuck| workshop_sync::milestones::Refilled {
+            release: "0.11 Kirkas Kettu".into(),
+            tickets: tickets.to_vec(),
+            left,
+            stuck,
+        };
+        let left = |issue| Left {
+            issue,
+            why: Why::TakenBack("jules".into()),
+        };
+        let placed =
+            "The next release, 0.11 Kirkas Kettu, was filled from the backlog with #9, #12";
+        assert_eq!(filled(&r(&[9, 12], vec![], None)), placed);
+        let one = "#7: jules took it out of a milestone";
+        let want = format!("{placed}. Not placed: {one}");
+        assert_eq!(filled(&r(&[9, 12], vec![left(7)], None)), want);
+        let want =
+            format!("The next release, 0.11 Kirkas Kettu, was not filled. Not placed: {one}");
+        assert_eq!(filled(&r(&[], vec![left(7)], None)), want);
+        let many = filled(&r(&[9], (20..33).map(left).collect(), None));
+        assert!(
+            many.ends_with("#29: jules took it out of a milestone; and 3 more"),
+            "{many}"
+        );
+        let stuck = filled(&r(&[], vec![], Some(Why::NotAllowed)));
+        let want = "The next release, 0.11 Kirkas Kettu, is not filled yet: industry is not \
+                    allowed to move tickets. Industry tries again by itself";
+        assert_eq!(stuck, want);
+    }
+
     /// Who may write is asked anew when the clock was set by an hour.
     #[test]
     fn a_clock_set_by_an_hour_ends_what_is_kept_of_a_writer() {
@@ -2700,4 +2756,49 @@ mod tests {
         let got = hints(&Change::Ticket("acme-web".into(), 431), "acme-web");
         assert_eq!(got, vec![("ticket", json!({ "issue": 431 }))]);
     }
+}
+
+/// Who chose the moves of a press: the plan of Auto release, or the person one by one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Moves {
+    Plan,
+    Person,
+}
+
+/// The most tickets left out that the note of a filling names one by one: the Milestones
+/// view has them all.
+const LEFT_NAMED: usize = 10;
+
+/// The note of a filling: what it placed, what it did not and why, or that it is stuck.
+fn filled(r: &workshop_sync::milestones::Refilled) -> String {
+    let named: Vec<String> = r.tickets.iter().map(|n| format!("#{n}")).collect();
+    let mut said = if let Some(why) = &r.stuck {
+        format!(
+            "The next release, {}, is not filled yet: {}. Industry tries again by itself",
+            r.release,
+            match why {
+                Why::NotAllowed => "industry is not allowed to move tickets",
+                _ => "the code host takes no move of a ticket",
+            }
+        )
+    } else if named.is_empty() {
+        format!("The next release, {}, was not filled", r.release)
+    } else {
+        let named = named.join(", ");
+        format!(
+            "The next release, {}, was filled from the backlog with {named}",
+            r.release
+        )
+    };
+    let one = |l: &Left| format!("#{}: {}", l.issue, l.why.said());
+    let left: Vec<String> = r.left.iter().take(LEFT_NAMED).map(one).collect();
+    if !left.is_empty() {
+        said.push_str(". Not placed: ");
+        said.push_str(&left.join("; "));
+    }
+    let more = r.left.len().saturating_sub(LEFT_NAMED);
+    if more > 0 {
+        said.push_str(&format!("; and {more} more"));
+    }
+    said
 }
