@@ -14,9 +14,9 @@ use provision::{Call, Fault, Op, Presence, Ran, Said, Times};
 
 use crate::common::Host;
 use crate::host_upgrade::{
-    Release, Standing, containers, host, in_place, program_taken_down, programs_folder,
-    release_package_bytes, signed, upgraded_by_2_1_3, with_an_unknown_table,
-    with_workshop_settings, workshop, workshop_create_line,
+    Release, Standing, containers, host, in_place, program_taken_down, release_package_bytes,
+    signed, upgraded_by_2_1_3, with_an_unknown_table, with_workshop_settings, workshop,
+    workshop_create_line,
 };
 
 const OLD: &str = "v2.2.3";
@@ -649,10 +649,12 @@ fn a_way_back_that_fails_its_check_starts_the_workshop_again() {
 fn a_swap_that_fails_on_the_way_back_starts_the_workshop_again() {
     let mut way = Way::new();
     let second = format!(
-        "install -m 0755 {}/industry-gateway",
-        programs_folder(&way.l, OLD)
+        "mv -f {0}/industry-gateway.new {0}/industry-gateway",
+        way.l.bin().display()
     );
-    way.h.answer(&second, 1, "");
+    // Up to the way back alone: there the old programs take their places by the same words.
+    let back = format!("install -m 0755 {}/industry.prev", way.l.bin().display());
+    way.h.until(&back, &second, 1, "");
     let e = way.upgrade(OLD, true, None).unwrap_err();
     assert!(e.ends_with("v2.3.1 is back in place"), "{e}");
     assert!(way.at(FIRST_PROGRAM) < way.at(CREATE), "{:#?}", way.said);
