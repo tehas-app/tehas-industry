@@ -109,6 +109,8 @@ pub(super) struct Factory {
     status: i32,
     /// How often systemd has started it again, as it does after each end but 0 and 78.
     restarts: u32,
+    /// Its next start is counted, and not begun.
+    is_queued: bool,
     pub(super) ran: Vec<String>,
 }
 
@@ -233,6 +235,7 @@ impl Factory {
             None => self.starts(),
         };
         self.is_waiting = starts == ReadStart::Waits;
+        self.is_queued = false;
         match starts {
             ReadStart::Ends(status) => self.status = status,
             ReadStart::Waits => {}
@@ -587,6 +590,7 @@ impl Town {
                 is_waiting: false,
                 status: 0,
                 restarts: 0,
+                is_queued: false,
                 ran: Vec::new(),
             };
             factories.insert(name.to_owned(), f);
@@ -675,15 +679,19 @@ impl Town {
                         (Some(_), _) => ("active", "running"),
                         (None, 0) => ("inactive", "dead"),
                         (None, 78) => ("failed", "failed"),
+                        (None, _) if f.is_queued => ("activating", "auto-restart-queued"),
                         (None, _) => ("activating", "auto-restart"),
                     };
                     let shown = format!(
                         "ActiveState={state}\nSubState={sub}\nNRestarts={}\nExecMainStatus={}\n",
                         f.restarts, f.status
                     );
-                    // The next look finds what came of the next start.
+                    // Each look finds what came after the last: the next start is counted,
+                    // and then it is begun.
                     if sub == "auto-restart" {
                         f.restarts += 1;
+                        f.is_queued = true;
+                    } else if f.is_queued {
                         f.begins(on.name(), &factories);
                     }
                     Some(ended(0, shown))

@@ -5339,7 +5339,8 @@ async fn the_read_server_is_off_before_a_move_to_a_release_without_it() {
     r.unwrap();
     assert!(
         said.iter()
-            .any(|line| line.contains("does not know that unit")),
+            .any(|line| line
+                .contains("offers no read interface, so its health may warn of that unit")),
         "{said:#?}"
     );
     for (from, to) in [
