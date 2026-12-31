@@ -12227,7 +12227,7 @@ const BOOTSTRAP_PINS: &[(&str, &str)] = &[
     ),
     (
         "host/versions.env",
-        "7a44e9055fb5f375f7a538a7a1b607467699cd339374b31c7a6996cbbe2e79f0",
+        "d5e3c7bc4f9bf8426576a281a6eaa94eccab7e918b4bd2db43d64726113b848f",
     ),
 ];
 

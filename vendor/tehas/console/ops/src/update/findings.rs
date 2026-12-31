@@ -181,7 +181,19 @@ fn model_findings(dir: &Folder, vars: &Vars) -> Vec<String> {
         .into_iter()
         .filter(|(provider, model)| !lists(&json, provider, model))
         .map(|(provider, model)| {
-            format!("tehas: models.json does not list model {model} under provider {provider}")
+            let said = |word: &str, kind, value: &str| {
+                let said = models::said(kind, value, |name| vars.text(name));
+                if said == value {
+                    format!("{word} {value}")
+                } else {
+                    said
+                }
+            };
+            format!(
+                "tehas: models.json does not list {} under {}",
+                said("model", models::Kind::Model, &model),
+                said("provider", models::Kind::Provider, &provider)
+            )
         })
         .collect();
     // A token is named, never written: models.json is in a repository.
@@ -559,6 +571,12 @@ mod tests {
                 "tehas: models.json does not list model other under provider p",
                 "tehas: models.json does not list model m under provider q",
             ]
+        );
+        let (_d, vars) = instance(&[("models.json", MODELS)]);
+        let long = &[("PI_ENSEMBLE_SUBAGENT_MODEL", "hunter2hunter")];
+        assert_eq!(
+            findings(vars, &me(), "bash", loads(long)),
+            ["tehas: models.json does not list the model of PI_ENSEMBLE_SUBAGENT_MODEL under provider p"]
         );
     }
 
