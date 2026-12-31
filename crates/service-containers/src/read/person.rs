@@ -480,6 +480,7 @@ impl<R: Runner, M: Machines + Sync, B: Backend + Sync> Commands<'_, R, M, B> {
                 return Ok(());
             }
             let unit = self.unit(name)?;
+            let runs = unit.state == "active";
             match unit.state.as_str() {
                 "failed" | "inactive" => break Some(unit.status),
                 // systemd starts it again after five seconds, for ever, and no start that
@@ -492,7 +493,10 @@ impl<R: Runner, M: Machines + Sync, B: Backend + Sync> Commands<'_, R, M, B> {
                 _ => {}
             }
             if began.elapsed() > self.waits.serves {
-                break fell.map(|(_, status)| status);
+                // One that runs by now did end once, and that is not why nobody answers. The
+                // end is kept until here all the same: a server that lives for some seconds
+                // before each end is seen running in between, and its second end counts.
+                break fell.filter(|_| !runs).map(|(_, status)| status);
             }
             sleep(self.waits.step).await;
         };
