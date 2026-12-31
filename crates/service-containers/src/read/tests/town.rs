@@ -99,6 +99,8 @@ pub(super) struct Factory {
     pub(super) ends_with: Option<i32>,
     /// So many of its next starts end with 1, and then no more.
     pub(super) fails: u32,
+    /// Once a start of its read server does not end, it runs and opens no port.
+    pub(super) starts_deaf: bool,
     pub(super) reasons: Vec<String>,
     /// Its unit is active, whatever its port does.
     pub(super) runs: Option<tokio::task::JoinHandle<()>>,
@@ -239,6 +241,9 @@ impl Factory {
         match starts {
             ReadStart::Ends(status) => self.status = status,
             ReadStart::Waits => {}
+            ReadStart::Opens if self.starts_deaf => {
+                self.runs = Some(tokio::spawn(std::future::pending()));
+            }
             ReadStart::Opens => {
                 let listener = self.door.opens().unwrap();
                 self.runs = Some(serve(name.to_owned(), listener, all.clone()));
@@ -254,6 +259,9 @@ impl Factory {
         self.is_waiting = false;
     }
 }
+
+/// How long these tests wait for what does not come.
+const SHORT: Duration = Duration::from_millis(400);
 
 pub(super) type Factories = Arc<Mutex<BTreeMap<String, Factory>>>;
 
@@ -296,6 +304,9 @@ pub(super) struct Town {
     pub(super) before: Mutex<Option<Hook>>,
     /// Between two looks at a port, and how long a connection stands that counts as kept.
     pub(super) step: Duration,
+    /// Until a port answers. A test in which it is to answer gives it the time of a slow
+    /// machine.
+    pub(super) serves: Duration,
 }
 
 /// Its servers go with it: each holds the factories, and they its port.
@@ -584,6 +595,7 @@ impl Town {
                 hides_settings: false,
                 ends_with: None,
                 fails: 0,
+                starts_deaf: false,
                 reasons: Vec::new(),
                 runs: None,
                 door,
@@ -614,6 +626,7 @@ impl Town {
             is_reached: Arc::new(Mutex::new(true)),
             before: Mutex::default(),
             step: Duration::from_millis(50),
+            serves: SHORT,
         };
         town.guests();
         town.has_the_way();
@@ -751,7 +764,6 @@ impl Town {
                     Some(_) => Some(&mut ask),
                     None => None,
                 };
-                let short = Duration::from_millis(400);
                 let commands = Commands {
                     r: self,
                     machines: &self.machines,
@@ -761,8 +773,8 @@ impl Town {
                     mark: Some(&own),
                     waits: Waits {
                         step: self.step,
-                        serves: short,
-                        says: short,
+                        serves: self.serves,
+                        says: SHORT,
                     },
                 };
                 let done = runtime.block_on(what(&commands, ask, &mut said));

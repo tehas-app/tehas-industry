@@ -551,11 +551,27 @@ async fn a_server_that_ends_with_1_is_told_and_one_that_comes_up_after_it_is_not
     assert!(why.ends_with(next), "{why}");
     assert_eq!(road(&town.l, ACME), Ok(Road::Mcp));
 
-    let town = Town::new();
+    let mut town = Town::new();
+    town.serves = Duration::from_secs(60);
     town.of(ACME, |f| f.fails = 1);
     town.turned_on(ACME).0.unwrap();
     assert_eq!(town.of(ACME, |f| f.fails), 0);
     town.is_settled(ACME, "one end");
+}
+
+/// It ended once, runs since and does not answer: what is told is that, and not an end that
+/// has passed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_that_came_up_and_does_not_answer_is_not_told_as_ended() {
+    let mut town = Town::new();
+    town.serves = Duration::from_secs(4);
+    town.of(ACME, |f| (f.fails, f.starts_deaf) = (1, true));
+    let why = town.turned_on(ACME).0.unwrap_err();
+    assert!(why.contains("runs, and its port does not answer"), "{why}");
+    assert!(
+        why.contains("systemctl --user restart tehas-read.service") && !why.contains("df -h"),
+        "{why}"
+    );
 }
 
 /// A factory that writes a whole read key into its own words has it shown nowhere.
