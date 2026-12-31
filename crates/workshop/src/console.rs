@@ -17,6 +17,10 @@ use workshop_sync::ticket_chat::Fut;
 
 /// The log read: the console as written during the run.
 pub const LOG: &str = "console";
+/// Why no console is shown of a run that has none in its list, where the factory left a
+/// log out of that list: it does not say which.
+pub const LEFT_OUT: &str = "the factory left out a log of this run that it cannot give, and that \
+    may be the console";
 /// The most a chunk holds, in bytes, read and shown.
 pub const CHUNK: usize = 64 * 1024;
 /// How many of a ticket's runs are asked for, newest first. The one being

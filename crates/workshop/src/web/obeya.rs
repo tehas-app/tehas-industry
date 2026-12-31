@@ -1586,11 +1586,17 @@ impl App {
                 Err(why @ ReadError::NotKnown(_)) => return Ok(Err(why.to_string())),
                 Err(e) => return Err(e.to_string()),
             };
-            let logs = match run.logs.clone() {
-                Some(l) => l,
-                None => c.session(&run.id).await?.logs,
+            let (logs, left_out) = match run.logs.clone() {
+                Some(l) => (l, None),
+                None => {
+                    let full = c.session(&run.id).await?;
+                    (full.logs, full.logs_left_out)
+                }
             };
             if !console::has_log(&logs, console::LOG) {
+                if left_out.is_some_and(|n| n > 0) {
+                    return Ok(Err(console::LEFT_OUT.to_owned()));
+                }
                 // That there is no console is not said where a newer run may have one.
                 let doubt = doubts.into_iter().next();
                 let unsure = |doubt| ReadError::NotKnown(doubt).to_string();
