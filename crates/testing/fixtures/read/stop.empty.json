@@ -15,6 +15,7 @@
     "latest": true,
     "outcome": "handoff",
     "provider": false,
+    "providerOutage": false,
     "result": "gone",
     "sig": "a3e22363362fd7e9eaeee67a44164f72acc1065fd338f9ba93ed49e21dab554b",
     "stale": true,

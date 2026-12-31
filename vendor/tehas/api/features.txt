@@ -42,3 +42,4 @@ adapter-upstream
 adapter-upstream-login
 plugin-take
 lean
+read-interface

@@ -1,8 +1,6 @@
 # The read interface of a factory: its routes, their parameters, rights,
 # answers and refusals (docs/specs/2026-12-24-read-interface.md).
 #
-# x-building marks a route of the feature read-interface, still being built:
-# the name is planned, nothing answers there yet, and it promises nothing.
 # x-right is the right a key must have. x-kinds are the kinds of refusal that
 # a status can be, and x-refusals is the list of them all.
 #
@@ -23,7 +21,6 @@ security:
   - readKey: []
 paths:
   /v1/status:
-    x-building: read-interface
     get:
       operationId: read-status
       summary: "The state of the factory, its cycles and its queue counts."
@@ -74,7 +71,6 @@ paths:
         "503":
           $ref: "#/components/responses/NotNow"
   /v1/issues:
-    x-building: read-interface
     get:
       operationId: read-issues
       summary: The issues by stage.
@@ -132,7 +128,6 @@ paths:
         "503":
           $ref: "#/components/responses/NotNow"
   /v1/endings:
-    x-building: read-interface
     get:
       operationId: read-endings
       summary: How the last cycles ended.
@@ -182,7 +177,6 @@ paths:
         "503":
           $ref: "#/components/responses/NotNow"
   /v1/events:
-    x-building: read-interface
     get:
       operationId: read-events
       summary: "The lines of the dispatcher and the refresh, oldest first."
@@ -250,7 +244,6 @@ paths:
         "503":
           $ref: "#/components/responses/NotNow"
   /v1/decisions:
-    x-building: read-interface
     get:
       operationId: read-decisions
       summary: "What the dispatcher decided, oldest first."
@@ -310,7 +303,6 @@ paths:
         "503":
           $ref: "#/components/responses/NotNow"
   /v1/runs:
-    x-building: read-interface
     get:
       operationId: read-runs
       summary: "The runs of the last 30 days, newest first."
@@ -434,7 +426,6 @@ paths:
         "503":
           $ref: "#/components/responses/NotNow"
   /v1/runs/{id}:
-    x-building: read-interface
     get:
       operationId: read-run
       summary: One run.
@@ -499,7 +490,6 @@ paths:
         "503":
           $ref: "#/components/responses/NotNow"
   /v1/issues/{n}/stop:
-    x-building: read-interface
     get:
       operationId: read-stop
       summary: Why the last run of an issue stopped.
@@ -565,7 +555,6 @@ paths:
         "503":
           $ref: "#/components/responses/NotNow"
   /v1/runs/{id}/logs/{file}:
-    x-building: read-interface
     get:
       operationId: read-log
       summary: "A part of one log of a run, masked."

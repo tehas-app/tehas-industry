@@ -17,7 +17,7 @@ use workshop_sessions::{Input, Sink};
 use workshop_sync::open_work::{self, SyncReport};
 use workshop_sync::{Store, Watched};
 
-use crate::reads::{Host, sampled};
+use crate::reads::{Host, refusal, sampled};
 use crate::support::{self, Hubbed, REPO};
 use crate::watch::{Double, ordering_into, until};
 
@@ -305,15 +305,15 @@ async fn a_factory_whose_read_fails_is_read_by_no_other_door() {
         (Wrong::Pin, "is not one pinned for this factory"),
         (Wrong::Ended, "has passed its end"),
         (
-            Wrong::Status(401, "refusal.no-key"),
+            Wrong::Status(401, "no-key"),
             "it does not know the key [401 no-key]. Next, on the host: sudo industry read keys acme-web",
         ),
         (
-            Wrong::Status(401, "refusal.key-ended"),
+            Wrong::Status(401, "key-ended"),
             "[401 key-ended]. Next, on the host: sudo industry read keys acme-web",
         ),
         (
-            Wrong::Status(403, "refusal.no-right"),
+            Wrong::Status(403, "no-right"),
             "[403 no-right]. Next, on the host: sudo industry read keys acme-web",
         ),
         (Wrong::Closed, "the factory was not reached"),
@@ -338,8 +338,8 @@ async fn a_factory_whose_read_fails_is_read_by_no_other_door() {
         match wrong {
             Wrong::Pin => host.trusts(read.at, &"0a".repeat(32)),
             Wrong::Ended => host.trusted(&read),
-            Wrong::Status(status, sample) => {
-                let body = sampled(sample).0;
+            Wrong::Status(status, kind) => {
+                let body = refusal(kind);
                 let script = ReadScript::default();
                 read.set(
                     script

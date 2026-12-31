@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/tehas-app/tehas-factory/api/read-cert-make.schema.json",
   "title": "tehas read-cert make --json",
-  "description": "What tehas read-cert make --json prints, version 1: the certificate that it made, or the one that waits already. Part of the feature read-interface, still being built: the name is planned and promises nothing yet. The object is closed, so a field tehas adds must be added here too; a program that reads it still accepts fields it does not know. The command that prints it brings the samples and their test.",
+  "description": "What tehas read-cert make --json prints, version 1: the certificate that it made, or the one that waits already. The object is closed, so a field tehas adds must be added here too; a program that reads it still accepts fields it does not know. The command that prints it brings the samples and their test.",
   "type": "object",
   "required": [
     "api",

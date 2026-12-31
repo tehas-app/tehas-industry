@@ -34,11 +34,24 @@ pub(super) struct Now {
     committed: String,
 }
 
+/// The alphas that have the read interface and do not offer it yet. As the real ones do,
+/// each of their commands that reads the settings ends with 78 where its switch is on.
+const BUILDING: [&str; 4] = [
+    "v2.4.0-alpha.1",
+    "v2.4.0-alpha.2",
+    "v2.4.0-alpha.3",
+    "v2.4.0-alpha.4",
+];
+
 impl Now {
+    fn builds_the_reads(&self, env: &str) -> bool {
+        BUILDING.contains(&&*self.programs) && env.lines().any(|l| l == "TEHAS_READ_SERVER=on")
+    }
+
     fn mute(&self, env: &str) -> bool {
         let refused =
             |(release, line): &(String, &str)| *release == self.programs && env.contains(line);
-        self.silent || self.refuses.as_ref().is_some_and(refused)
+        self.silent || self.refuses.as_ref().is_some_and(refused) || self.builds_the_reads(env)
     }
 }
 
@@ -51,8 +64,8 @@ impl State {
         })))
     }
 
-    /// The factory's answer to `line`, asked from the host, with `env` as its
-    /// `instance.env`.
+    /// The factory's answer to `line`, asked from the host, with `env` as all
+    /// its settings.
     pub(super) fn answers(&self, line: &str, env: &str) -> Option<Output> {
         let mut now = self.0.lock().unwrap();
         if let Some((_, asked)) = line.split_once("git -C ") {
@@ -97,8 +110,7 @@ impl State {
     fn on(&self, f: &Fake) {
         let state = self.clone();
         f.port().guest(move |_, run, _, files| {
-            let env = files.get(&GuestPath::new(INSTANCE_ENV).unwrap());
-            let env = String::from_utf8_lossy(env.map_or(&[], Vec::as_slice)).into_owned();
+            let env = all_settings(files);
             let line = format!("{} {}", run.cmd.program(), run.cmd.args().join(" "));
             let mut now = state.0.lock().unwrap();
             if line == "readlink -- /home/tehas/tehas/current" {
