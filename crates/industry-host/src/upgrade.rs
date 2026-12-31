@@ -9,7 +9,7 @@
 //! the container before that release's first program is in place.
 
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::HostRunner;
@@ -1582,7 +1582,15 @@ fn finish<R: HostRunner>(
     ));
     // A copy that fails here has changed nothing in use, so nothing goes
     // back: a rollback would put a partial copy over what works.
-    run_steps(r, &keep, say).map_err(|e| format!("{e}; nothing was changed"))?;
+    if let Err(e) = run_steps(r, &keep, say) {
+        // A copy cut short, as by a full disk, takes room that the host needs.
+        let programs = PROGRAMS.iter().copied();
+        let programs = programs.chain(kept.added.iter().map(String::as_str));
+        let mut left = vec!["-f".to_owned()];
+        left.extend(programs.map(|p| fresh(&prev(&bin.join(p)))));
+        let _ = r.ask("rm", &left);
+        return Err(format!("{e}; nothing was changed"));
+    }
     // The swap has begun: the placed program stands with the release now.
     take.done();
     let swapped = sum_of(&unpacked_at(&at))
@@ -1861,6 +1869,43 @@ fn prev(p: &Path) -> std::path::PathBuf {
     p.with_file_name(name)
 }
 
+/// Where a program is written before it takes its place `at`.
+fn fresh(at: &Path) -> String {
+    format!("{}.new", at.display())
+}
+
+/// The steps that write programs to their places in `bin`, each named by its words,
+/// from a file to its place, by `copy` and its options, which gives mode and owner.
+/// Each is written beside its place and to the disk, and then renamed in: where the
+/// power goes at any moment, each place holds the old program or the new one, whole.
+/// Written straight to its place, `industry` was left empty by such a cut, and no
+/// command could go on. One goes after the other, so that the disk needs room for one
+/// program more and not for all; what an earlier run left beside a place goes first.
+fn put_whole(
+    bin: &Path,
+    copy: &[&'static str],
+    programs: &[(String, PathBuf, PathBuf)],
+) -> Vec<Step> {
+    let mut left = vec!["-f".to_owned()];
+    left.extend(programs.iter().map(|(_, _, at)| fresh(at)));
+    let mut steps = vec![Step::new("clear what a run before left", "rm", left)];
+    for (what, from, at) in programs {
+        let mut args: Vec<String> = copy[1..].iter().map(|a| (*a).to_owned()).collect();
+        args.extend([path(from), fresh(at)]);
+        steps.extend([
+            Step::new(&format!("write {}", fresh(at)), copy[0], args),
+            Step::new("write it to the disk", "sync", vec![fresh(at)]),
+            Step::new(what, "mv", vec!["-f".into(), fresh(at), path(at)]),
+        ]);
+    }
+    steps.push(Step::new(
+        "write their folder to the disk",
+        "sync",
+        vec![path(bin)],
+    ));
+    steps
+}
+
 /// The steps that keep what is there as `.prev`, and those that put the
 /// release's programs, [`PROGRAMS`] and `added`, and its skills in place,
 /// read from the folders the judge answered for the unpacked release. The
@@ -1876,18 +1921,23 @@ fn swap(
 ) -> (Vec<Step>, Vec<Step>) {
     let bin = l.bin();
     let skills = l.skills();
-    let mut keep = Vec::new();
-    for p in PROGRAMS
+    let stood = PROGRAMS
         .iter()
         .copied()
-        .chain(kept.added.iter().map(String::as_str))
-    {
-        keep.push(Step::new(
-            &format!("keep {p} as {p}.prev"),
-            "cp",
-            vec!["-p".into(), path(&bin.join(p)), path(&prev(&bin.join(p)))],
-        ));
-    }
+        .chain(kept.added.iter().map(String::as_str));
+    let mut keep = put_whole(
+        &bin,
+        &["cp", "-p"],
+        &stood
+            .map(|p| {
+                (
+                    format!("keep {p} as {p}.prev"),
+                    bin.join(p),
+                    prev(&bin.join(p)),
+                )
+            })
+            .collect::<Vec<_>>(),
+    );
     if kept.skills {
         keep.extend([
             Step::new(
@@ -1902,23 +1952,20 @@ fn swap(
             ),
         ]);
     }
-    let mut put = Vec::new();
-    for p in PROGRAMS
+    let programs = PROGRAMS
         .iter()
         .copied()
-        .chain(added.iter().map(String::as_str))
-    {
-        put.push(Step::new(
-            &format!("put {tag}'s {p} in place"),
-            "install",
-            vec![
-                "-m".into(),
-                "0755".into(),
-                path(&at.programs.join(p)),
-                path(&bin.join(p)),
-            ],
-        ));
-    }
+        .chain(added.iter().map(String::as_str));
+    let mut put = put_whole(
+        &bin,
+        &["install", "-m", "0755"],
+        &programs
+            .map(|p| {
+                let what = format!("put {tag}'s {p} in place");
+                (what, at.programs.join(p), bin.join(p))
+            })
+            .collect::<Vec<_>>(),
+    );
     let parent = skills.parent().unwrap_or(&skills).to_owned();
     put.extend([
         Step::new(
@@ -2052,29 +2099,34 @@ fn restore<R: Runner>(
 ) -> Result<(), String> {
     let bin = l.bin();
     let skills = l.skills();
-    let mut back = Vec::new();
-    for p in PROGRAMS
+    let (stood, new): (Vec<&str>, Vec<&str>) = PROGRAMS
         .iter()
         .copied()
         .chain(added.iter().map(String::as_str))
-    {
-        let at = bin.join(p);
-        back.push(
-            if PROGRAMS.contains(&p) || kept.added.iter().any(|k| k == p) {
-                Step::new(
-                    &format!("put {p}.prev back"),
-                    "install",
-                    vec!["-m".into(), "0755".into(), path(&prev(&at)), path(&at)],
-                )
-            } else {
-                Step::new(
-                    &format!("take away {p}, which was not here"),
-                    "rm",
-                    vec!["-f".into(), path(&at)],
-                )
-            },
-        );
-    }
+        .partition(|p| PROGRAMS.contains(p) || kept.added.iter().any(|k| k == p));
+    // What the host did not have goes first: the way back may have no room else.
+    let mut back: Vec<Step> = new
+        .iter()
+        .map(|p| {
+            let at = bin.join(p);
+            Step::new(
+                &format!("take away {p}, which was not here"),
+                "rm",
+                vec!["-f".into(), path(&at), fresh(&at)],
+            )
+        })
+        .collect();
+    back.extend(put_whole(
+        &bin,
+        &["install", "-m", "0755"],
+        &stood
+            .iter()
+            .map(|p| {
+                let at = bin.join(p);
+                (format!("put {p}.prev back"), prev(&at), at)
+            })
+            .collect::<Vec<_>>(),
+    ));
     back.push(Step::new(
         "clear the new skills",
         "rm",

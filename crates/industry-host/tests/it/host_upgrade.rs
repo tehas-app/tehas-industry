@@ -4,7 +4,7 @@
 use crate::common;
 use crate::sums::{sum_line, sum_line_bytes};
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use common::Host;
@@ -679,7 +679,7 @@ fn a_rollback_turns_off_the_unit_the_release_turned_on() {
     let calls = h.calls.borrow();
     let at = |line: &str| calls.iter().position(|c| c == line).expect(line);
     let back = at(&format!(
-        "install -m 0755 {bin}/industry.prev {bin}/industry"
+        "install -m 0755 {bin}/industry.prev {bin}/industry.new"
     ));
     let off = at("systemctl disable --now industry-disk.timer");
     assert!(at("systemctl enable --now industry-disk.timer") < back);
@@ -711,7 +711,7 @@ fn failed_check_rolls_back() {
     let calls = h.calls.borrow();
     let back = calls
         .iter()
-        .position(|c| c == &format!("install -m 0755 {bin}/industry.prev {bin}/industry"))
+        .position(|c| c == &format!("install -m 0755 {bin}/industry.prev {bin}/industry.new"))
         .expect("the program put back");
     let units = calls
         .iter()
@@ -942,7 +942,7 @@ fn a_swap_that_fails_halfway_puts_the_first_program_back() {
     assert!(e.contains("industry-gateway"), "{e}");
     assert!(
         h.ran(&format!(
-            "install -m 0755 {bin}/industry.prev {bin}/industry"
+            "install -m 0755 {bin}/industry.prev {bin}/industry.new"
         )),
         "{:#?}",
         h.calls.borrow()
@@ -1661,7 +1661,7 @@ fn a_failed_check_puts_the_chats_programs_and_skills_back() {
     let back = &calls[after + 1..];
     for p in CHAT {
         assert!(
-            back.contains(&format!("install -m 0755 {bin}/{p}.prev {bin}/{p}")),
+            back.contains(&format!("install -m 0755 {bin}/{p}.prev {bin}/{p}.new")),
             "{p}: {back:#?}"
         );
     }
@@ -1691,7 +1691,10 @@ fn a_failed_check_takes_away_what_the_host_did_not_have() {
         .unwrap();
     let back = &calls[after + 1..];
     for p in CHAT {
-        assert!(back.contains(&format!("rm -f {bin}/{p}")), "{p}: {back:#?}");
+        assert!(
+            back.contains(&format!("rm -f {bin}/{p} {bin}/{p}.new")),
+            "{p}: {back:#?}"
+        );
     }
     assert!(back.contains(&format!("rm -rf {skills}")), "{back:#?}");
     assert!(!back.iter().any(|c| c.contains("skills.prev")), "{back:#?}");
@@ -3406,7 +3409,7 @@ fn a_handed_over_upgrade_that_fails_its_check_puts_the_old_programs_back() {
     let calls = h.calls.borrow().clone();
     let at = |line: &str| calls.iter().position(|c| c == line).expect(line);
     let back = at(&format!(
-        "install -m 0755 {bin}/industry.prev {bin}/industry"
+        "install -m 0755 {bin}/industry.prev {bin}/industry.new"
     ));
     assert!(at(&units) < back, "{calls:#?}");
     assert!(calls.iter().rposition(|c| c == &units).unwrap() > back);
@@ -4655,9 +4658,9 @@ fn the_new_shape_puts_its_adapter_folder_whole_beside_its_place_and_renames_it_i
     let make = pos(&format!("cp -a {package} {at}.new"));
     let put = pos(&format!("mv -T {at}.new {at}"));
     assert!(clear < make && make < put, "{calls:#?}");
-    let (bin, _, progs) = paths(&l);
+    let (bin, _, _) = paths(&l);
     assert!(
-        pos(&format!("install -m 0755 {progs}/industry {bin}/industry")) < clear,
+        pos(&format!("mv -f {bin}/industry.new {bin}/industry")) < clear,
         "the adapter folder must land with the programs, before the check"
     );
     let units = format!("{bin}/industry init --units-only");
@@ -5766,6 +5769,311 @@ fn a_move_to_one_without_it(forward: bool, first_do: impl FnOnce(&Host, &Layout)
             .collect(),
         _root: root,
     }
+}
+
+/// What a [`Cutting`] ends the upgrade with.
+struct PowerCut;
+
+/// A host whose power goes at the `at`th command that writes in the programs folder.
+/// What was not yet written to the disk then is as such a cut left it on a real host:
+/// the file is there, empty, for its owner alone.
+struct Cutting<'a> {
+    s: &'a Standing<'a>,
+    at: usize,
+    asked: std::cell::Cell<usize>,
+    not_on_disk: std::cell::RefCell<std::collections::BTreeSet<String>>,
+    /// The most that the programs folder holds, by [`Cutting::filled`].
+    room: usize,
+}
+
+impl<'a> Cutting<'a> {
+    fn new(s: &'a Standing<'a>, at: usize, room: usize) -> Cutting<'a> {
+        Cutting {
+            s,
+            at,
+            asked: Default::default(),
+            not_on_disk: Default::default(),
+            room,
+        }
+    }
+
+    /// How full the programs folder is: each file counts one, and one of the next
+    /// release two, so that its programs are larger than those they replace.
+    fn filled(l: &Layout) -> usize {
+        let files = std::fs::read_dir(l.bin()).unwrap().map(|f| f.unwrap());
+        files
+            .map(|f| match std::fs::read_to_string(f.path()) {
+                Ok(text) if text == two_releases(true)[1].tag => 2,
+                _ => 1,
+            })
+            .sum()
+    }
+
+    /// Keeps what this command left in memory alone, and what it wrote out.
+    fn note(&self, program: &str, args: &[String]) {
+        let files: Vec<&String> = args.iter().filter(|a| a.starts_with('/')).collect();
+        let mut memory = self.not_on_disk.borrow_mut();
+        match (program, files.as_slice()) {
+            ("cp" | "install", [_, to]) => {
+                memory.insert((*to).clone());
+            }
+            ("mv", [from, to]) => {
+                memory.remove(*to);
+                if memory.remove(*from) {
+                    memory.insert((*to).clone());
+                }
+            }
+            ("sync", _) if args.first().is_some_and(|a| a == "-f") => memory.clear(),
+            ("sync", files) => files.iter().for_each(|f| {
+                memory.remove(*f);
+            }),
+            _ => {}
+        }
+    }
+
+    fn cut(&self) -> ! {
+        use std::os::unix::fs::PermissionsExt;
+        for f in self.not_on_disk.borrow().iter() {
+            if std::fs::symlink_metadata(f).is_ok_and(|m| m.is_file()) {
+                std::fs::write(f, "").unwrap();
+                std::fs::set_permissions(f, std::fs::Permissions::from_mode(0o600)).unwrap();
+            }
+        }
+        std::panic::resume_unwind(Box::new(PowerCut))
+    }
+}
+
+impl provision::create::Runner for Cutting<'_> {
+    fn ask(&self, program: &str, args: &[String]) -> std::io::Result<provision::Output> {
+        let mut out = self.s.ask(program, args)?;
+        let bin = self.s.l.bin().display().to_string();
+        let to = args.last().filter(|to| to.starts_with(&bin));
+        if ["cp", "install"].contains(&program)
+            && let Some(to) = to
+            && Self::filled(self.s.l) > self.room
+        {
+            // As on a full disk: the file is there, cut short.
+            std::fs::write(to, "").unwrap();
+            out.status = Some(1);
+            out.stderr = "No space left on device".to_owned();
+            return Ok(out);
+        }
+        if ["cp", "install", "mv", "rm", "sync"].contains(&program)
+            && args.iter().any(|a| a.starts_with(&bin))
+        {
+            self.note(program, args);
+            self.asked.set(self.asked.get() + 1);
+            if self.asked.get() == self.at {
+                self.cut();
+            }
+        }
+        Ok(out)
+    }
+
+    fn run(&self, program: &str, args: &[String]) -> std::io::Result<provision::Output> {
+        self.ask(program, args)
+    }
+
+    fn downloads_root(&self) -> String {
+        self.s.downloads_root()
+    }
+
+    fn fetch(&self, url: &str, limit: u64, t: Duration) -> Result<Option<Vec<u8>>, String> {
+        self.s.fetch(url, limit, t)
+    }
+
+    fn machines(&self) -> impl provision::Machines + '_ {
+        self.s.machines()
+    }
+
+    fn project(&self) -> Option<&str> {
+        self.s.project()
+    }
+
+    fn machine_host(&self) -> impl provision::MachineHost + '_ {
+        self.s.machine_host()
+    }
+}
+
+impl industry_host::HostRunner for Cutting<'_> {
+    fn on_named_project(&self, name: &str) -> impl provision::create::Runner + '_ {
+        self.s.on_named_project(name)
+    }
+
+    fn on_clients_project(&self) -> impl provision::create::Runner + '_ {
+        self.s.on_clients_project()
+    }
+
+    fn host(&self) -> impl provision::MachineHost + provision::BridgeProbe + '_ {
+        self.s.host()
+    }
+}
+
+/// The power goes at each command of an upgrade that writes in the programs folder,
+/// one host for each. Every program there is whole after it, the old one or the new
+/// one, `industry` first of all, and so is every kept copy. The same upgrade then goes
+/// through, and the kept copies are the release before. With `fails` the check of the
+/// upgrade fails, so the cuts fall on its way back too.
+fn cut_at_each_step(fails: bool) {
+    use std::os::unix::fs::PermissionsExt;
+    let releases = two_releases(true);
+    let [first, next] = &releases;
+    let mut cuts = 0;
+    loop {
+        let (_root, l, h) = host();
+        let s = Standing {
+            h: &h,
+            l: &l,
+            releases: &releases,
+        };
+        upgraded_by_2_1_3(&s, first);
+        release_package_bytes(&h, next.tag, &next.package());
+        if fails {
+            check_fails(&h, &l);
+        }
+        let cutting = Cutting::new(&s, cuts + 1, usize::MAX);
+        let programs = industry_host::host_programs().unwrap();
+        let places: Vec<PathBuf> = programs
+            .iter()
+            .flat_map(|p| [l.bin().join(p), l.bin().join(format!("{p}.prev"))])
+            .collect();
+        let text = |at: &PathBuf| std::fs::read_to_string(at).ok();
+        let before: Vec<Option<String>> = places.iter().map(text).collect();
+        let from = first.tag.trim_start_matches('v');
+        let went = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            run(
+                &cutting,
+                &l,
+                from,
+                Some(next.tag),
+                true,
+                signed,
+                &mut quiet(),
+            )
+        }));
+        match went {
+            Err(why) if why.is::<PowerCut>() => cuts += 1,
+            Err(why) => std::panic::resume_unwind(why),
+            Ok(done) => {
+                assert_eq!(done.is_err(), fails, "{done:?}");
+                // The new names are on the disk too: of the kept copies, of the
+                // programs, and of those put back.
+                let folder = format!("sync {}", l.bin().display());
+                let flushed = h.calls.borrow().iter().filter(|c| **c == folder).count();
+                assert_eq!(flushed, if fails { 3 } else { 2 });
+                break;
+            }
+        }
+        for (at, before) in places.iter().zip(&before) {
+            let now = text(at);
+            let whole = [first.tag, next.tag].map(|t| Some(t.to_owned()));
+            assert!(
+                now == *before || whole.contains(&now),
+                "cut {cuts}: {}: {now:?}, before it {before:?}",
+                at.display()
+            );
+        }
+        if fails {
+            continue;
+        }
+        s.upgrade(next.tag)
+            .unwrap_or_else(|e| panic!("cut {cuts}: {e}"));
+        for p in &programs {
+            let at = l.bin().join(p);
+            assert_eq!(
+                std::fs::read_to_string(&at).unwrap(),
+                next.tag,
+                "cut {cuts}: {p}"
+            );
+            assert_eq!(
+                at.metadata().unwrap().permissions().mode() & 0o777,
+                0o755,
+                "cut {cuts}: {p}"
+            );
+            let kept = std::fs::read_to_string(l.bin().join(format!("{p}.prev"))).unwrap();
+            assert_eq!(kept, first.tag, "cut {cuts}: {p}.prev");
+        }
+    }
+    assert!(cuts > 4 * 5, "only {cuts} cuts");
+}
+
+/// An upgrade on a host whose programs folder has `room` for that much more, by
+/// [`Cutting::filled`]: how it ended, and the text of each program after it. Nothing
+/// is left beside the places.
+fn with_room(large: bool, room: usize) -> (Result<(), String>, Vec<String>) {
+    let (_root, l, h) = host();
+    let releases = two_releases(true);
+    let [first, next] = &releases;
+    let s = Standing {
+        h: &h,
+        l: &l,
+        releases: &releases,
+    };
+    // From the first to the next, whose programs are larger; or the other way.
+    let (from, to) = if large { (first, next) } else { (next, first) };
+    upgraded_by_2_1_3(&s, from);
+    release_package_bytes(&h, to.tag, &to.package());
+    // The copies kept before are as large as those of the release in place.
+    for p in industry_host::host_programs().unwrap() {
+        std::fs::write(l.bin().join(format!("{p}.prev")), from.tag).unwrap();
+    }
+    let small = Cutting::new(&s, usize::MAX, Cutting::filled(&l) + room);
+    let current = from.tag.trim_start_matches('v');
+    let done = run(
+        &small,
+        &l,
+        current,
+        Some(to.tag),
+        true,
+        signed,
+        &mut quiet(),
+    );
+    let left: Vec<PathBuf> = std::fs::read_dir(l.bin())
+        .unwrap()
+        .map(|f| f.unwrap().path())
+        .filter(|f| f.extension().is_some_and(|e| e == "new"))
+        .collect();
+    assert_eq!(left, Vec::<PathBuf>::new(), "{done:?}");
+    let programs = industry_host::host_programs().unwrap();
+    let text = |p| std::fs::read_to_string(l.bin().join(p)).unwrap();
+    (done, programs.into_iter().map(text).collect())
+}
+
+/// The programs of a release go in one after the other, so the disk needs room for one
+/// more and not for all. Where the room ends in the middle, the way back has enough.
+#[test]
+fn an_upgrade_needs_room_for_one_program_more_and_not_for_all() {
+    let [first, next] = two_releases(true);
+    let are = |texts: &[String], tag: &str| texts.iter().all(|t| t == tag);
+
+    let (done, texts) = with_room(false, 2);
+    done.unwrap();
+    assert!(are(&texts, first.tag), "{texts:?}");
+
+    // Enough to begin, and not for what each larger program adds.
+    let (done, texts) = with_room(true, 3);
+    let e = done.unwrap_err();
+    assert!(e.contains("No space left on device"), "{e}");
+    assert!(
+        e.contains(&format!("{} is back in place", first.tag)),
+        "{e}"
+    );
+    assert!(are(&texts, first.tag), "{texts:?}");
+
+    let (done, texts) = with_room(false, 0);
+    let e = done.unwrap_err();
+    assert!(e.ends_with("nothing was changed"), "{e}");
+    assert!(are(&texts, next.tag), "{texts:?}");
+}
+
+#[test]
+fn a_power_cut_at_any_step_of_an_upgrade_leaves_each_program_whole() {
+    cut_at_each_step(false);
+}
+
+#[test]
+fn a_power_cut_at_any_step_of_the_way_back_leaves_each_program_whole() {
+    cut_at_each_step(true);
 }
 
 /// The host's check fails once the release is in place.
