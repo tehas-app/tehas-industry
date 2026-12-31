@@ -63,7 +63,7 @@
 //!
 //! [size.small]
 //! cpus = 4
-//! memory_gib = 8
+//! memory_gib = 16        # 11 at least, for tehas's own defaults
 //! concurrency = 1        # the factory's TEHAS_MAX_CYCLES, set by industry
 //!
 //! [models]               # optional; needs [gateway]. The model of each pi-rukas

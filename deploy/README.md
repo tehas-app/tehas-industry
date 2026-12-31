@@ -105,7 +105,9 @@ industry's models until its pool has a server, so fill them in first:
    token the servers name.
 3. `sudo systemctl restart industry-gateway`. The gateway reads its servers
    only when it starts.
-4. `sudo industry factory create <project>`.
+4. `sudo industry factory create <project>`. A factory with a `size` needs at
+   least 11 GiB of `memory_gib` for tehas's own defaults. With less, `create`
+   makes the machine and stops at the end, at `tehas setup`.
 
 Nothing of the adapter upstream is needed before that first `create`:
 the factory uses its App key. The listener's settings are only for
