@@ -1906,6 +1906,32 @@ fn put_whole(
     steps
 }
 
+/// The step that writes the copy `made` of the folder `from` to the disk: each file
+/// of it, and then each folder, so that the names in them are there too.
+fn folder_to_disk(from: &Path, made: &str) -> Step {
+    let made = Path::new(made);
+    let members = adapter_members(from);
+    let folders: std::collections::BTreeSet<&Path> =
+        members.iter().flat_map(|m| m.ancestors().skip(1)).collect();
+    let mut all: Vec<String> = members.iter().map(|m| path(&made.join(m))).collect();
+    all.extend(
+        folders
+            .iter()
+            .rev()
+            .filter(|f| **f != Path::new(""))
+            .map(|f| path(&made.join(f))),
+    );
+    all.push(path(made));
+    Step::new("write it to the disk", "sync", all)
+}
+
+/// The step that writes the names in the folder that `at` stands in to the disk, once
+/// `at` has taken its place there.
+fn place_to_disk(at: &Path) -> Step {
+    let folder = at.parent().unwrap_or(at);
+    Step::new("write its place to the disk", "sync", vec![path(folder)])
+}
+
 /// The steps that keep what is there as `.prev`, and those that put the
 /// release's programs, [`PROGRAMS`] and `added`, and its skills in place,
 /// read from the folders the judge answered for the unpacked release. The
@@ -1978,6 +2004,12 @@ fn swap(
             &format!("put {tag}'s skills in place"),
             "cp",
             vec!["-a".into(), path(&at.skills), path(&skills)],
+        ),
+        // They hold no program, so their folder alone is written out.
+        Step::new(
+            "write the skills' folder to the disk",
+            "sync",
+            vec![path(&skills)],
         ),
     ]);
     // The release's adapter folder, whole, at the installer place of its
@@ -2054,11 +2086,15 @@ fn swap(
                 ],
             ));
         }
+        // Renamed in before that, a cut could leave its program empty at its
+        // place, behind an upgrade that had ended.
+        put.push(folder_to_disk(&i.package, &fresh));
         put.push(Step::new(
             &format!("put {tag}'s adapter folder in place"),
             "mv",
             vec!["-T".into(), fresh, path(&i.installed)],
         ));
+        put.push(place_to_disk(&i.installed));
     }
     (keep, put)
 }
@@ -2138,6 +2174,11 @@ fn restore<R: Runner>(
             "cp",
             vec!["-a".into(), path(&prev(&skills)), path(&skills)],
         ));
+        back.push(Step::new(
+            "write the skills' folder to the disk",
+            "sync",
+            vec![path(&skills)],
+        ));
     }
     // Nothing of ours stands where the failed release put its installer
     // folder: the folder this run made goes, and the one that stood comes
@@ -2163,6 +2204,7 @@ fn restore<R: Runner>(
                     path(&i.installed),
                 ],
             ));
+            back.push(place_to_disk(&i.installed));
         }
     }
     run_steps(r, &back, say)

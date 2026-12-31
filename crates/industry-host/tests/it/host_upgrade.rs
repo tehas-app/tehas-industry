@@ -5771,10 +5771,26 @@ fn a_move_to_one_without_it(forward: bool, first_do: impl FnOnce(&Host, &Layout)
     }
 }
 
+/// The folder that the adapter's folders stand in, one for each release.
+fn adapter_folders(l: &Layout) -> PathBuf {
+    let one = industry_host::adapter::program_dir(l, "v0.0.0");
+    one.parent().unwrap().to_owned()
+}
+
+/// The files at and below `at`.
+fn files_below(at: &Path) -> Vec<PathBuf> {
+    let Ok(folder) = std::fs::read_dir(at) else {
+        return at.is_file().then(|| at.to_owned()).into_iter().collect();
+    };
+    let inside = folder.map(|f| f.unwrap().path());
+    inside.flat_map(|f| files_below(&f)).collect()
+}
+
 /// What a [`Cutting`] ends the upgrade with.
 struct PowerCut;
 
-/// A host whose power goes at the `at`th command that writes in the programs folder.
+/// A host whose power goes at the `at`th command that writes in the programs folder or
+/// among the adapter's folders.
 /// What was not yet written to the disk then is as such a cut left it on a real host:
 /// the file is there, empty, for its owner alone.
 struct Cutting<'a> {
@@ -5809,20 +5825,33 @@ impl<'a> Cutting<'a> {
             .sum()
     }
 
+    /// Where the programs stand: their folder, and the one of the adapter's folders.
+    fn watched(l: &Layout) -> [String; 2] {
+        [l.bin(), adapter_folders(l)].map(|at| at.display().to_string())
+    }
+
     /// Keeps what this command left in memory alone, and what it wrote out.
     fn note(&self, program: &str, args: &[String]) {
         let files: Vec<&String> = args.iter().filter(|a| a.starts_with('/')).collect();
         let mut memory = self.not_on_disk.borrow_mut();
+        let below = |f: &str, at: &str| f.strip_prefix(at).is_some_and(|r| r.starts_with('/'));
         match (program, files.as_slice()) {
             ("cp" | "install", [_, to]) => {
-                memory.insert((*to).clone());
+                let made = files_below(Path::new(to.as_str()));
+                memory.extend(made.iter().map(|f| f.display().to_string()));
             }
             ("mv", [from, to]) => {
-                memory.remove(*to);
-                if memory.remove(*from) {
-                    memory.insert((*to).clone());
-                }
+                memory.retain(|f| f != *to && !below(f, to));
+                let moved = std::mem::take(&mut *memory).into_iter().map(|f| {
+                    if f == **from || below(&f, from) {
+                        format!("{to}{}", &f[from.len()..])
+                    } else {
+                        f
+                    }
+                });
+                *memory = moved.collect();
             }
+            ("rm", gone) => memory.retain(|f| !gone.iter().any(|at| f == *at || below(f, at))),
             ("sync", _) if args.first().is_some_and(|a| a == "-f") => memory.clear(),
             ("sync", files) => files.iter().for_each(|f| {
                 memory.remove(*f);
@@ -5858,8 +5887,11 @@ impl provision::create::Runner for Cutting<'_> {
             out.stderr = "No space left on device".to_owned();
             return Ok(out);
         }
+        let watched = Self::watched(self.s.l);
         if ["cp", "install", "mv", "rm", "sync"].contains(&program)
-            && args.iter().any(|a| a.starts_with(&bin))
+            && args
+                .iter()
+                .any(|a| watched.iter().any(|w| a.starts_with(w)))
         {
             self.note(program, args);
             self.asked.set(self.asked.get() + 1);
@@ -5909,12 +5941,15 @@ impl industry_host::HostRunner for Cutting<'_> {
     }
 }
 
-/// The power goes at each command of an upgrade that writes in the programs folder,
-/// one host for each. Every program there is whole after it, the old one or the new
-/// one, `industry` first of all, and so is every kept copy. The same upgrade then goes
-/// through, and the kept copies are the release before. With `fails` the check of the
-/// upgrade fails, so the cuts fall on its way back too.
-fn cut_at_each_step(fails: bool) {
+/// The power goes at each command of an upgrade that writes in the programs folder or
+/// among the adapter's folders, one host for each. Every program there is whole after
+/// it, the old one or the new one, `industry` first of all, and so is every kept copy
+/// and each file of an adapter folder at its place. The same upgrade then goes
+/// through, and the kept copies are the release before. An upgrade that has ended has
+/// nothing in memory alone. With `fails` the check of the upgrade fails, so the cuts
+/// fall on its way back too. With `stood` an adapter folder was at that place before:
+/// it is kept aside, and put back where the upgrade fails.
+fn cut_at_each_step(fails: bool, stood: bool) {
     use std::os::unix::fs::PermissionsExt;
     let releases = two_releases(true);
     let [first, next] = &releases;
@@ -5928,8 +5963,13 @@ fn cut_at_each_step(fails: bool) {
         };
         upgraded_by_2_1_3(&s, first);
         release_package_bytes(&h, next.tag, &next.package());
+        let adapter = industry_host::adapter::program_dir(&l, next.tag);
         if fails {
             check_fails(&h, &l);
+        }
+        if stood {
+            std::fs::create_dir_all(&adapter).unwrap();
+            std::fs::write(adapter.join("the-old-one"), "the folder that stood").unwrap();
         }
         let cutting = Cutting::new(&s, cuts + 1, usize::MAX);
         let programs = industry_host::host_programs().unwrap();
@@ -5961,6 +6001,13 @@ fn cut_at_each_step(fails: bool) {
                 let folder = format!("sync {}", l.bin().display());
                 let flushed = h.calls.borrow().iter().filter(|c| **c == folder).count();
                 assert_eq!(flushed, if fails { 3 } else { 2 });
+                let left = cutting.not_on_disk.borrow();
+                assert!(left.is_empty(), "in memory alone: {left:#?}");
+                let folder = format!("sync {}", adapter_folders(&l).display());
+                let flushed = h.calls.borrow().iter().filter(|c| **c == folder).count();
+                let back = usize::from(fails && stood);
+                assert_eq!(flushed, 1 + back, "{folder}");
+                assert_eq!(adapter.join("the-old-one").is_file(), fails && stood);
                 break;
             }
         }
@@ -5973,11 +6020,18 @@ fn cut_at_each_step(fails: bool) {
                 at.display()
             );
         }
+        let kept = PathBuf::from(format!("{}.prev", adapter.display()));
+        for f in [&adapter, &kept].into_iter().flat_map(|at| files_below(at)) {
+            let size = f.metadata().unwrap().len();
+            assert!(size > 0, "cut {cuts}: {} is empty", f.display());
+        }
         if fails {
             continue;
         }
         s.upgrade(next.tag)
             .unwrap_or_else(|e| panic!("cut {cuts}: {e}"));
+        // The new release's own init took its adapter from there to the folder of its pin.
+        assert!(next.stands(&l), "cut {cuts}: no adapter program stands");
         for p in &programs {
             let at = l.bin().join(p);
             assert_eq!(
@@ -6068,12 +6122,18 @@ fn an_upgrade_needs_room_for_one_program_more_and_not_for_all() {
 
 #[test]
 fn a_power_cut_at_any_step_of_an_upgrade_leaves_each_program_whole() {
-    cut_at_each_step(false);
+    cut_at_each_step(false, false);
 }
 
 #[test]
 fn a_power_cut_at_any_step_of_the_way_back_leaves_each_program_whole() {
-    cut_at_each_step(true);
+    cut_at_each_step(true, false);
+}
+
+#[test]
+fn a_power_cut_at_any_step_leaves_an_adapter_folder_that_stood_whole() {
+    cut_at_each_step(false, true);
+    cut_at_each_step(true, true);
 }
 
 /// The host's check fails once the release is in place.
