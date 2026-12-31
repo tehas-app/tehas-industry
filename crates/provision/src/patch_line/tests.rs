@@ -130,6 +130,93 @@ fn a_patch_with_another_list_is_refused() {
     }
 }
 
+/// The factory's own cases of what counts as a difference, each with its right answer. The
+/// two decisions are the same today: a case that is to part them stands here by its name.
+#[test]
+fn the_comparison_is_that_of_the_factory() {
+    #[derive(Deserialize)]
+    struct Case {
+        name: String,
+        then: serde_json::Map<String, Value>,
+        now: serde_json::Map<String, Value>,
+        differ: Vec<String>,
+    }
+    #[derive(Deserialize)]
+    struct Sample {
+        api: u64,
+        cases: Vec<Case>,
+    }
+    let sample = include_str!("../../../../vendor/tehas/api/plugins-lists.sample.json");
+    let sample: Sample = serde_json::from_str(sample).unwrap();
+    assert_eq!(sample.api, 1);
+    let mut met = std::collections::BTreeSet::new();
+    for case in sample.cases {
+        let with = |members| {
+            let mut list: Value = serde_json::from_str(CARRIED).unwrap();
+            let entry = list["entries"][0]["entry"].as_object_mut().unwrap();
+            entry.extend(members);
+            list.to_string()
+        };
+        let (then, now) = (with(case.then), with(case.now));
+        let package = package(PATCH, &[(REQUIRES, &asks(KNOWN)), (LISTS, now.as_bytes())]);
+        let said = fits(&package, PATCH, KNOWN, OWN, &then);
+        if case.differ.is_empty() {
+            assert_eq!(said, Ok(()), "{}", case.name);
+        } else {
+            let names = format!("(github: {}): ", case.differ.join(", "));
+            let why = said.unwrap_err();
+            assert!(why.contains(&names), "{}: {why}", case.name);
+        }
+        met.extend(case.differ);
+    }
+    let all = ["git_root", "operations", "origins", "reach", "token_shapes"];
+    assert_eq!(met.iter().collect::<Vec<_>>(), all, "each list has a case");
+}
+
+type Change = fn(&mut Value);
+
+/// A member or a form that this industry does not know could be a rule that its gateway
+/// does not keep. Of an older release only the form counts.
+#[test]
+fn a_list_that_is_not_known_is_refused() {
+    let with = |change: Change| {
+        let mut list: Value = serde_json::from_str(CARRIED).unwrap();
+        change(&mut list);
+        list.to_string().into_bytes()
+    };
+    let cases: [(&str, Change); 5] = [
+        ("the member hosts of github,", |l| {
+            l["entries"][0]["entry"]["hosts"] = json!([]);
+        }),
+        ("the member until of github,", |l| {
+            l["entries"][0]["until"] = Value::Null;
+        }),
+        // One that is known in an entry is not known beside it.
+        ("the member label of github,", |l| {
+            l["entries"][0]["label"] = json!("GitHub");
+        }),
+        ("the member rules,", |l| l["rules"] = json!({})),
+        ("the member version,", |l| l["version"] = json!("1")),
+    ];
+    for (names, change) in cases {
+        let why = patch(&with(change)).unwrap_err();
+        assert!(
+            why.contains(names) && why.contains("which this industry does not know"),
+            "{why}"
+        );
+        assert!(why.contains("nothing was changed. Industry first"), "{why}");
+        assert_eq!(judged("v2.3.9", &[(LISTS, &with(change))]), Ok(()));
+    }
+    // Another form need not have what this one has.
+    for list in [with(|l| l["api"] = json!(2)), br#"{"api": 2}"#.to_vec()] {
+        for why in [patch(&list), judged("v2.3.9", &[(LISTS, &list)])] {
+            let why = why.unwrap_err();
+            let says = "it has the form 2, and this industry reads 1";
+            assert!(why.contains(says), "{why}");
+        }
+    }
+}
+
 #[test]
 fn a_patch_with_another_set_of_plugins_is_refused() {
     let list = |change: fn(&mut Vec<Value>)| {
