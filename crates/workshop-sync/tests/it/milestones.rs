@@ -4,25 +4,42 @@
 //! included. The World is reached through [`Repo`]'s site, as the workshop
 //! reaches GitHub's.
 
+use std::num::NonZeroU64;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use queue::milestone::{Version, history, next_name, title};
-use tehas_ports::fake::{ChangeSpec, FakeSite, Fault, Faulty, IdentityOp, Op, World};
+use tehas_ports::fake::{ChangeSpec, FakeSite, Fault, Faulty, IdentityOp, Op, TicketsOp, World};
 use tehas_ports::{
-    AccountKind, At, CloseReason, Conclusion, Mergeable, NotMergeable, Overall, Pool, Standing,
-    TargetEdit,
+    AccountKind, At, CloseReason, Conclusion, Happened, Item, Mergeable, NotMergeable, Overall,
+    Pool, Refusal, Standing, TargetEdit, TicketKey,
 };
 use testing::TestDir;
 use workshop_sync::milestones::{
-    BumpRead, Buttons, Done, Epic, Held, Kind, Lineup, Milestone, Offers, Pending, Press,
-    READ_MARGIN, Refilled, Refused, Releases, Setup, Sort, Stage, Target, View, bump_words, keep,
-    keep_with, merge_gate, place, press, release_bump, sort_of, view,
+    BumpRead, Buttons, Done, Epic, Held, Kind, LeftOut, Lineup, Milestone, Offers, Pending, Press,
+    READ_MARGIN, Refilled, Refused, Releases, Setup, Sites, Sort, Stage, Target, View, bump_words,
+    keep, keep_with as pass_over, merge_gate, place, place_planned, press, public, release_bump,
+    sort_of, view,
 };
+use workshop_sync::milestones::{Left, Planned, Waiting, Why};
 
 use workshop_sync::{Store, keep_milestones};
 
 use crate::milestones_site::{ALICE, APP, BOB, Repo, Wrote, key};
 use crate::support::Hubbed;
+
+/// One pass, with what it told of a refill, which is one thing at the most.
+async fn keep_with(
+    sites: &Sites,
+    setup: &Setup,
+    store: &Store,
+    now: i64,
+    lineup: Option<&Lineup>,
+) -> Result<(View, Option<Refilled>), String> {
+    let (view, mut told) = pass_over(sites, setup, store, now, lineup).await?;
+    assert!(told.len() < 2, "{told:?}");
+    Ok((view, told.pop()))
+}
 
 fn dir(name: &str) -> TestDir {
     TestDir::new(&format!("workshop-milestones-{name}"))
@@ -1972,7 +1989,9 @@ async fn the_refill_waits_for_a_sync_after_the_roll_and_fills_next_once() {
         got,
         Some(Refilled {
             release: fresh.1.clone(),
-            tickets: vec![30, 31]
+            tickets: vec![30, 31],
+            left: vec![],
+            stuck: None,
         })
     );
     assert_eq!(
@@ -2321,10 +2340,10 @@ async fn a_ticket_that_is_gone_ends_no_pass() {
     assert_eq!(by_app(&r), [(5, 3), (7, 3)]);
 }
 
-/// A refill of which every ticket was moved or is gone since the read is
-/// told to nobody, and is done.
+/// A refill of which every ticket was moved or is gone since the read is done, and says
+/// of each why it is not in the release.
 #[tokio::test]
-async fn a_refill_that_moved_nothing_is_not_told() {
+async fn a_refill_that_moved_nothing_says_why() {
     let d = dir("refill-nothing");
     let s = store(&d);
     let r = rolled_three(&s, 2, 30..31).await;
@@ -2335,7 +2354,8 @@ async fn a_refill_that_moved_nothing_is_not_told() {
     let (_, got) = keep_with(&r.sites(), &kept(), &s, 2100, Some(&l))
         .await
         .unwrap();
-    assert_eq!((got, by_app(&r)), (None, vec![]));
+    let want = told(&[], vec![left(30, Why::Moved), left(31, Why::Gone)]);
+    assert_eq!((unnamed(got), by_app(&r)), (Some(want), vec![]));
     let kept = s.releases("acme-web").unwrap();
     assert_eq!(kept.refilled.as_deref(), Some("0.10.0"));
 }
@@ -2343,8 +2363,19 @@ async fn a_refill_that_moved_nothing_is_not_told() {
 /// A project whose release of 0.10 is due a refill of three from #30 to #33
 /// in the backlog, its site with `faults`.
 async fn due_a_refill(s: &Store, faults: impl Fn(Faulty<FakeSite>) -> Faulty<FakeSite>) -> Repo {
+    due_a_refill_on(s, faults).await.0
+}
+
+/// [`due_a_refill`], and its site, which knows what it was asked.
+async fn due_a_refill_on(
+    s: &Store,
+    faults: impl Fn(Faulty<FakeSite>) -> Faulty<FakeSite>,
+) -> (Repo, Arc<Faulty<FakeSite>>) {
+    let mut site = None;
     let r = Repo::of(tehas_ports::fake::World::new(), |w| {
-        Arc::new(faults(Faulty::new(FakeSite::new(w))))
+        let made = Arc::new(faults(Faulty::new(FakeSite::new(w))));
+        site = Some(Arc::clone(&made));
+        made
     });
     r.world.set_now(At::new(900));
     r.tags(&["v0.9.0"]);
@@ -2357,7 +2388,7 @@ async fn due_a_refill(s: &Store, faults: impl Fn(Faulty<FakeSite>) -> Faulty<Fak
     r.tags(&["v0.10.0"]);
     keep_with(&r.sites(), &at, s, 2000, None).await.unwrap();
     r.clear();
-    r
+    (r, site.unwrap())
 }
 
 const SET: Op = Op::Tickets(tehas_ports::fake::TicketsOp::SetTarget);
@@ -2369,6 +2400,808 @@ fn waiting(placed: &[u64], read_from: i64) -> Lineup {
         false => (n, Some("0.12.0")),
     };
     lineup(&[30, 31, 32, 33].map(of), read_from)
+}
+
+/// The queue of [`due_a_refill`] as a sync at `read_from` read it.
+async fn passes(r: &Repo, s: &Store, now: i64) -> (Option<Refilled>, View) {
+    let l = waiting(&[], now - 50);
+    let (view, got) = keep_with(&r.sites(), &kept(), s, now, Some(&l))
+        .await
+        .unwrap();
+    (got, view)
+}
+
+fn waits(issue: u64) -> Waiting {
+    Waiting {
+        issue,
+        epic: None,
+        refused: 0,
+    }
+}
+
+fn left(issue: u64, why: Why) -> Left {
+    Left { issue, why }
+}
+
+fn told(tickets: &[u64], left: Vec<Left>) -> Refilled {
+    Refilled {
+        release: String::new(),
+        tickets: tickets.to_vec(),
+        left,
+        stuck: None,
+    }
+}
+
+/// What was told, without the release's name, which has a word of chance.
+fn unnamed(got: Option<Refilled>) -> Option<Refilled> {
+    got.map(|g| {
+        assert!(g.release.starts_with("0.11"), "{g:?}");
+        Refilled {
+            release: String::new(),
+            ..g
+        }
+    })
+}
+
+/// An outage at the second of three tickets: the next pass places the other two and
+/// tells of all three, once, and no later pass moves or tells anything.
+#[tokio::test]
+async fn a_filling_that_was_cut_off_is_ended_by_the_next_pass() {
+    let d = dir("filling-goes-on");
+    let s = store(&d);
+    let once = |f: Faulty<FakeSite>| f.on(SET, Fault::Unreachable).after(1).times(1);
+    let r = due_a_refill(&s, once).await;
+    let failed = keep_with(&r.sites(), &kept(), &s, 2100, Some(&waiting(&[], 2050))).await;
+    assert!(failed.is_err(), "{failed:?}");
+    assert_eq!(by_app(&r), [(30, 4)]);
+    r.clear();
+    let (got, view) = passes(&r, &s, 2200).await;
+    assert_eq!(unnamed(got), Some(told(&[30, 31, 32], vec![])));
+    assert_eq!(view.left_out, []);
+    assert_eq!(by_app(&r), [(31, 4), (32, 4)]);
+    r.clear();
+    assert_eq!(passes(&r, &s, 2300).await.0, None);
+    assert_eq!(by_app(&r), []);
+}
+
+/// The first ticket was placed, the pass stopped there and a person took that ticket
+/// back: it stays in the backlog, the others go on, and it stays there too when the next
+/// release after that is filled, by a program that knows nothing of the first filling.
+#[tokio::test]
+async fn what_a_person_took_back_is_never_moved_again() {
+    let d = dir("filling-taken-back");
+    let s = store(&d);
+    let once = |f: Faulty<FakeSite>| f.on(SET, Fault::Unreachable).after(1).times(1);
+    let r = due_a_refill(&s, once).await;
+    let failed = keep_with(&r.sites(), &kept(), &s, 2100, Some(&waiting(&[], 2050))).await;
+    assert!(failed.is_err(), "{failed:?}");
+    place(&r.sites(), key(ALICE), 30, 3).await.unwrap();
+    r.clear();
+    passes(&r, &s, 2200).await;
+    assert_eq!(by_app(&r), [(31, 4), (32, 4)]);
+    // 0.11 is out: the backlog is 0.13 now, and milestone 5 the empty next, 0.12.
+    r.tags(&["v0.11.0"]);
+    s.update_releases("acme-web", |k| {
+        k.filling = None;
+        Ok(())
+    })
+    .unwrap();
+    keep_with(&r.sites(), &kept(), &s, 3000, None)
+        .await
+        .unwrap();
+    r.clear();
+    let l = lineup(&[(30, Some("0.13.0")), (33, Some("0.13.0"))], 3050);
+    let (view, got) = keep_with(&r.sites(), &kept(), &s, 3100, Some(&l))
+        .await
+        .unwrap();
+    assert_eq!(by_app(&r), [(33, 5)]);
+    let why = Why::TakenBack(ALICE.into());
+    assert_eq!(got.unwrap().left, [left(30, why)]);
+    let said = "alice took it out of a milestone".to_owned();
+    assert_eq!(
+        view.left_out,
+        [LeftOut {
+            issue: 30,
+            why: said
+        }]
+    );
+    let stands = public(&view);
+    assert_eq!(stands.left_out, [], "it names an account");
+}
+
+/// The program ended between the write and the note of it: a ticket that is in the
+/// release counts as placed and is not written again, and one that a person took back
+/// before the program was there again stays.
+#[tokio::test]
+async fn a_ticket_placed_with_no_note_of_it_is_not_placed_twice() {
+    let d = dir("filling-no-note");
+    for back in [false, true] {
+        let s = Store::open(&d.path().join(format!("{back}.db"))).unwrap();
+        let r = due_a_refill(&s, |f| f).await;
+        passes(&r, &s, 2100).await;
+        s.update_releases("acme-web", |k| {
+            let f = k.filling.as_mut().unwrap();
+            f.placed.clear();
+            f.waiting = vec![waits(30)];
+            Ok(())
+        })
+        .unwrap();
+        if back {
+            place(&r.sites(), key(ALICE), 30, 3).await.unwrap();
+        }
+        r.clear();
+        let got = unnamed(passes(&r, &s, 2200).await.0);
+        let want = match back {
+            false => told(&[30], vec![]),
+            true => told(&[], vec![left(30, Why::TakenBack(ALICE.into()))]),
+        };
+        assert_eq!((got, by_app(&r)), (Some(want), vec![]), "{back}");
+    }
+}
+
+/// Who took a ticket out of a milestone is what the code host says: a person or nobody
+/// keeps it in the backlog, a program does not, and neither does a person who filed it
+/// there. The next in line has the place of one that stays.
+#[tokio::test]
+async fn the_history_says_whether_a_ticket_may_be_taken() {
+    let d = dir("filling-history");
+    let put = |to: Option<&str>, by: Option<&str>| {
+        let to = to.map(tehas_ports::TargetId::new);
+        (Happened::Targeted(to), by.map(str::to_owned))
+    };
+    let bot = Some("other-bot");
+    let person = Some(BOB);
+    let cases = [
+        ("filed", vec![put(Some("3"), person)], None),
+        (
+            "two events",
+            vec![put(None, person), put(Some("3"), person)],
+            Some(Why::TakenBack(BOB.into())),
+        ),
+        (
+            "one event",
+            vec![put(Some("2"), person), put(Some("3"), person)],
+            Some(Why::TakenBack(BOB.into())),
+        ),
+        (
+            "by a program",
+            vec![put(Some("2"), person), put(Some("3"), bot)],
+            None,
+        ),
+        (
+            "a person, and a program filed it",
+            vec![put(None, person), put(Some("3"), bot)],
+            Some(Why::TakenBack(BOB.into())),
+        ),
+        (
+            "by nobody",
+            vec![put(None, None), put(Some("3"), None)],
+            Some(Why::TakenBackByNobody),
+        ),
+    ];
+    for (name, moves, why) in cases {
+        let s = Store::open(&d.path().join(format!("{name}.db"))).unwrap();
+        let r = rolled_three(&s, 1, 31..33).await;
+        r.world
+            .clone()
+            .with_account("other-bot", AccountKind::Bot, Standing::Write);
+        r.ticket_with(30, "issue 30", Some(3), None, |t| {
+            moves.iter().fold(t, |t, (what, by)| {
+                t.event(what.clone(), by.as_deref(), Some(At::new(500)))
+            })
+        });
+        r.clear();
+        let (got, view) = passes(&r, &s, 2100).await;
+        let (placed, kept) = match why {
+            None => (30, vec![]),
+            Some(why) => (31, vec![left(30, why)]),
+        };
+        assert_eq!(by_app(&r), [(placed, 4)], "{name}");
+        assert_eq!(view.left_out.len(), kept.len(), "{name}");
+        assert_eq!(unnamed(got), Some(told(&[placed], kept)), "{name}");
+    }
+}
+
+/// A person moves a ticket after the choice and right before its turn: it stays there.
+#[tokio::test]
+async fn a_ticket_moved_between_the_choice_and_its_turn_stays() {
+    let d = dir("filling-between");
+    for to in [2, 4] {
+        let s = Store::open(&d.path().join(format!("{to}.db"))).unwrap();
+        let r = due_a_refill(&s, |f| f).await;
+        let r2 = r.clone();
+        r.before("ticket_writes", 2, move || {
+            r2.ticket(31, "issue 31", Some(to), None);
+        });
+        let (got, _) = passes(&r, &s, 2100).await;
+        assert_eq!(by_app(&r), [(30, 4), (32, 4)], "{to}");
+        // One that they put in the next release themselves is in it.
+        let want = match to {
+            4 => told(&[30, 31, 32], vec![]),
+            _ => told(&[30, 32], vec![left(31, Why::Moved)]),
+        };
+        assert_eq!(unnamed(got), Some(want), "{to}");
+    }
+}
+
+/// A ticket that the code host will not move holds up no other, is tried in three passes
+/// and is then given up with our word for why, and never with the code host's.
+#[tokio::test]
+async fn one_ticket_that_cannot_be_placed_holds_up_no_other() {
+    let d = dir("filling-refused");
+    for (n, (fault, why)) in [
+        (Fault::Refused(Refusal::Invalid), Why::Refused),
+        (Fault::Forbidden, Why::NotAllowed),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let s = Store::open(&d.path().join(format!("{n}.db"))).unwrap();
+        let never = |f: Faulty<FakeSite>| f.on(SET, fault).only(ticket_31());
+        let r = due_a_refill(&s, never).await;
+        s.update_releases("acme-web", |k| {
+            k.carry = vec![14];
+            Ok(())
+        })
+        .unwrap();
+        let (got, _) = passes(&r, &s, 2100).await;
+        assert_eq!((got, by_app(&r)), (None, vec![(30, 4), (32, 4)]));
+        let carried = s.releases("acme-web").unwrap().carry;
+        assert_eq!(carried, [0; 0], "the rest of the pass goes on");
+        assert_eq!(passes(&r, &s, 2200).await.0, None);
+        let (got, view) = passes(&r, &s, 2300).await;
+        let want = told(&[30, 32], vec![left(31, why)]);
+        assert_eq!(unnamed(got), Some(want));
+        assert_eq!(view.left_out.len(), 1);
+        let (got, view) = passes(&r, &s, 2400).await;
+        assert_eq!(got, None, "told once");
+        assert_eq!(
+            view.left_out.len(),
+            1,
+            "the page has it until the next filling"
+        );
+    }
+}
+
+fn ticket_31() -> Item {
+    Item::Ticket(TicketKey::Number(NonZeroU64::new(31).unwrap()))
+}
+
+/// Industry may move no ticket at all: that is no ticket's fault, so none is given up,
+/// people are told once, and once it may the filling goes on.
+#[tokio::test]
+async fn an_app_that_may_move_nothing_gives_no_ticket_up() {
+    let d = dir("filling-stuck");
+    let s = store(&d);
+    let no_right = |f: Faulty<FakeSite>| f.on(SET, Fault::Forbidden).times(15);
+    let r = due_a_refill(&s, no_right).await;
+    let mut said = Vec::new();
+    for pass in 0..7 {
+        said.push(unnamed(passes(&r, &s, 2100 + 100 * pass).await.0));
+    }
+    let stuck = Refilled {
+        stuck: Some(Why::NotAllowed),
+        ..told(&[], vec![])
+    };
+    let done = told(&[30, 31, 32], vec![]);
+    let want = [Some(stuck), None, None, None, None, Some(done), None];
+    assert_eq!(said, want);
+    assert_eq!(by_app(&r), [(30, 4), (31, 4), (32, 4)]);
+}
+
+/// A ticket whose history never reads whole is not placed, and the next in line is.
+#[tokio::test]
+async fn a_ticket_that_does_not_read_is_left_out() {
+    let d = dir("filling-unread");
+    let s = store(&d);
+    let history = Op::Tickets(TicketsOp::History);
+    let r = due_a_refill(&s, |f| f.on(history, Fault::Malformed).only(ticket_31())).await;
+    let got = unnamed(passes(&r, &s, 2100).await.0);
+    assert_eq!(by_app(&r), [(30, 4), (32, 4), (33, 4)]);
+    let want = told(&[30, 32, 33], vec![left(31, Why::Unread)]);
+    assert_eq!(got, Some(want));
+}
+
+/// A ticket that is closed between two passes of a filling is not put in the release.
+#[tokio::test]
+async fn a_ticket_closed_meanwhile_is_left_out() {
+    let d = dir("filling-closed");
+    let s = store(&d);
+    let once = |f: Faulty<FakeSite>| f.on(SET, Fault::Unreachable).after(1).times(1);
+    let r = due_a_refill(&s, once).await;
+    let failed = keep_with(&r.sites(), &kept(), &s, 2100, Some(&waiting(&[], 2050))).await;
+    assert!(failed.is_err(), "{failed:?}");
+    r.close(31);
+    r.clear();
+    let got = unnamed(passes(&r, &s, 2200).await.0);
+    let want = told(&[30, 32], vec![left(31, Why::Closed)]);
+    assert_eq!((got, by_app(&r)), (Some(want), vec![(32, 4)]));
+}
+
+/// More tickets that people took back than one pass reads stand at the head of the
+/// backlog: a later pass comes to the first that may be taken, and it is.
+#[tokio::test]
+async fn many_that_were_taken_back_leave_no_release_empty() {
+    let d = dir("filling-many");
+    let s = store(&d);
+    let r = rolled_three(&s, 1, 170..171).await;
+    let mut all: Vec<(u64, Option<&str>)> = Vec::new();
+    for n in 130..170 {
+        r.ticket_with(n, "taken back", Some(3), None, |t| {
+            t.event(Happened::Targeted(None), Some(ALICE), Some(At::new(500)))
+        });
+        all.push((n, Some("0.12.0")));
+    }
+    all.push((170, Some("0.12.0")));
+    r.clear();
+    let mut got = Vec::new();
+    for now in [2100, 2200, 2300, 2400] {
+        let l = lineup(&all, now - 50);
+        let (_, told) = keep_with(&r.sites(), &kept(), &s, now, Some(&l))
+            .await
+            .unwrap();
+        got.extend(told);
+    }
+    assert_eq!(by_app(&r), [(170, 4)]);
+    let [one] = got.as_slice() else {
+        panic!("{got:?}")
+    };
+    assert_eq!((one.tickets.as_slice(), one.left.len()), (&[170][..], 40));
+}
+
+/// The queue of an epic #40 in the release `epic` with the parts #41 and #42 in `parts`.
+fn an_epic(epic: &str, parts: [&str; 2], read_from: i64) -> Lineup {
+    let item = |issue| queue::Item {
+        issue,
+        ..item(issue)
+    };
+    let mut l = lineup(&[], read_from);
+    let of = queue::Epic {
+        epic: 40,
+        title: "epic: the board".into(),
+        parts: vec![item(41), item(42)],
+    };
+    l.view.epics.insert(40, of);
+    for (n, at) in [(40, epic), (41, parts[0]), (42, parts[1])] {
+        l.view.releases.insert(n, v(at));
+    }
+    l.order.epics.push(40);
+    l
+}
+
+/// A part that a person took back stays in the backlog while its epic is in the next
+/// release, in every pass; one that is there because it was filed there joins its epic.
+#[tokio::test]
+async fn a_part_that_a_person_took_back_does_not_follow_its_epic() {
+    let d = dir("strays-taken-back");
+    let s = store(&d);
+    let r = three(&s).await;
+    r.epic(40, "epic: the board", Some(2), &[41, 42]);
+    open_tickets(&r, [41, 42], Some(3));
+    place(&r.sites(), key(ALICE), 41, 2).await.unwrap();
+    place(&r.sites(), key(ALICE), 41, 3).await.unwrap();
+    r.clear();
+    for now in [2000, 2400, 2800] {
+        let l = an_epic("0.10.0", ["0.11.0", "0.11.0"], now - 50);
+        keep_with(&r.sites(), &kept(), &s, now, Some(&l))
+            .await
+            .unwrap();
+        assert_eq!(by_app(&r), [(42, 2)], "{now}");
+    }
+    assert_eq!(s.releases("acme-web").unwrap().stays.len(), 1);
+    // Once she puts it in a release it is a ticket as any other.
+    let l = an_epic("0.10.0", ["0.10.0", "0.10.0"], 3150);
+    keep_with(&r.sites(), &kept(), &s, 3200, Some(&l))
+        .await
+        .unwrap();
+    assert_eq!(s.releases("acme-web").unwrap().stays.len(), 0);
+}
+
+/// The harm: an outage cut the filling behind the epic and its first part, a person took the
+/// epic back, and the next pass went on with its parts. None goes in behind her, the one
+/// that is in goes back to its epic, and the note names none of them as placed.
+#[tokio::test]
+async fn the_parts_of_an_epic_that_a_person_took_back_halfway_stay_with_it() {
+    let d = dir("filling-epic-back");
+    // The epic alone, and whole as Obeya moves it.
+    for back in [vec![40u64], vec![40, 41, 42]] {
+        let s = Store::open(&d.path().join(format!("{}.db", back.len()))).unwrap();
+        let cut = |f: Faulty<FakeSite>| f.on(SET, Fault::Unreachable).after(2).times(1);
+        let r = due_a_refill(&s, cut).await;
+        r.epic(40, "epic: the board", Some(3), &[41, 42]);
+        open_tickets(&r, [41, 42], Some(3));
+        r.clear();
+        let l = an_epic("0.12.0", ["0.12.0", "0.12.0"], 2050);
+        let failed = keep_with(&r.sites(), &kept(), &s, 2100, Some(&l)).await;
+        assert!(failed.is_err(), "{failed:?}");
+        assert_eq!(by_app(&r), [(40, 4), (41, 4)]);
+        for n in &back {
+            place(&r.sites(), key(ALICE), *n, 3).await.unwrap();
+        }
+        r.clear();
+        let mut at = std::collections::BTreeMap::from([
+            (41u64, if back.len() == 1 { 4 } else { 3 }),
+            (42, 3),
+        ]);
+        let (mut wrote, mut got) = (Vec::new(), Vec::new());
+        for now in [2200, 2300, 2400] {
+            let part = |n: u64| if at[&n] == 4 { "0.11.0" } else { "0.12.0" };
+            let l = an_epic("0.12.0", [part(41), part(42)], now - 50);
+            let (_, told) = keep_with(&r.sites(), &kept(), &s, now, Some(&l))
+                .await
+                .unwrap();
+            got.extend(unnamed(told));
+            at.extend(by_app(&r));
+            wrote.extend(by_app(&r));
+            r.clear();
+        }
+        let home = if back.len() == 1 {
+            vec![(41, 3)]
+        } else {
+            vec![]
+        };
+        assert_eq!(wrote, home, "{back:?}");
+        assert_eq!(got, [told(&[], vec![left(40, Why::EpicOut)])], "{back:?}");
+    }
+}
+
+/// The harm: a plan is applied while a pass is under way whose sync read the queue before
+/// it, and that pass forgets it: the tickets count as taken back by a person for good.
+#[tokio::test]
+async fn a_sync_older_than_a_plan_does_not_forget_it() {
+    let d = dir("filling-plan-older-sync");
+    let s = store(&d);
+    let r = three(&s).await;
+    open_tickets(&r, [30], Some(3));
+    place(&r.sites(), key(ALICE), 30, 2).await.unwrap();
+    let event = place_planned(&r.sites(), key(ALICE), 30, 3).await.unwrap();
+    s.update_releases("acme-web", |k| {
+        let planned = Planned {
+            out_of: 2,
+            event: event.clone().expect("the event of the plan's move"),
+            kept_at: 1990,
+        };
+        k.planned.insert(30, planned);
+        Ok(())
+    })
+    .unwrap();
+    // A sync of the same second can have begun before it.
+    for (read_from, now, stands) in [(1950, 2000, true), (1990, 2100, true), (1991, 2200, false)] {
+        let l = lineup(&[(30, Some("0.10.0"))], read_from);
+        keep_with(&r.sites(), &kept(), &s, now, Some(&l))
+            .await
+            .unwrap();
+        let kept = s.releases("acme-web").unwrap().planned;
+        assert_eq!(kept.contains_key(&30), stands, "{read_from}: {kept:?}");
+    }
+}
+
+/// Strays that the code host refuses for good have not every place of each pass: more of
+/// them than there are places keep no other ticket out of the backlog.
+#[tokio::test]
+async fn strays_that_are_refused_let_the_others_go_first() {
+    let d = dir("strays-refused-many");
+    let s = store(&d);
+    let refused: Vec<u64> = (100..).take(queue::WRITES_PER_PASS + 5).collect();
+    let r = due_a_refill(&s, |f| {
+        refused.iter().fold(f, |f, n| {
+            let one = Item::Ticket(TicketKey::Number(NonZeroU64::new(*n).unwrap()));
+            f.on(SET, Fault::Refused(Refusal::Invalid)).only(one)
+        })
+    })
+    .await;
+    open_tickets(&r, refused.iter().copied().chain([200]), None);
+    r.clear();
+    let loose: Vec<(u64, Option<&str>)> = refused
+        .iter()
+        .map(|n| (*n, None))
+        .chain([(200, None)])
+        .collect();
+    for (now, went) in [(2100, false), (2500, true), (2900, true)] {
+        let l = lineup(&loose, now - 50);
+        keep_with(&r.sites(), &kept(), &s, now, Some(&l))
+            .await
+            .unwrap();
+        assert_eq!(by_app(&r).contains(&(200, 3)), went, "{now}");
+    }
+    let kept = s.releases("acme-web").unwrap().refused_strays;
+    assert_eq!(
+        kept.keys().copied().collect::<Vec<_>>(),
+        refused,
+        "each was tried"
+    );
+    // The one that was tried longest ago has the next turn, so none is left at the first.
+    assert_eq!(kept.values().min(), Some(&2500), "{kept:?}");
+}
+
+/// Parts that a person took back have none of the few places for strays that a pass has:
+/// more of them than there are places keep no other ticket out of the backlog.
+#[tokio::test]
+async fn parts_that_stay_take_no_place_from_other_strays() {
+    let d = dir("strays-starved");
+    let s = store(&d);
+    let r = three(&s).await;
+    let parts: Vec<u64> = (41..).take(queue::WRITES_PER_PASS + 5).collect();
+    r.epic(40, "epic: the board", Some(2), &parts);
+    open_tickets(&r, parts.iter().copied(), Some(3));
+    for n in &parts {
+        place(&r.sites(), key(ALICE), *n, 2).await.unwrap();
+        place(&r.sites(), key(ALICE), *n, 3).await.unwrap();
+    }
+    open_tickets(&r, [200], None);
+    r.clear();
+    for now in [2000, 2400, 2800] {
+        let mut l = lineup(&[(200, None)], now - 50);
+        let of = queue::Epic {
+            epic: 40,
+            title: "epic: the board".into(),
+            parts: parts.iter().map(|n| item(*n)).collect(),
+        };
+        l.view.epics.insert(40, of);
+        l.view.releases.insert(40, v("0.10.0"));
+        for n in &parts {
+            l.view.releases.insert(*n, v("0.11.0"));
+        }
+        l.order.epics.push(40);
+        keep_with(&r.sites(), &kept(), &s, now, Some(&l))
+            .await
+            .unwrap();
+    }
+    assert_eq!(by_app(&r), [(200, 3)]);
+    assert_eq!(s.releases("acme-web").unwrap().stays.len(), parts.len());
+}
+
+/// An epic that is given up has its parts stay with it: they go where it is.
+#[tokio::test]
+async fn the_parts_of_an_epic_that_is_given_up_stay_with_it() {
+    let d = dir("filling-epic-refused");
+    let s = store(&d);
+    let epic = Item::Ticket(TicketKey::Number(NonZeroU64::new(40).unwrap()));
+    let r = due_a_refill(&s, |f| {
+        f.on(SET, Fault::Refused(Refusal::Invalid))
+            .only(epic.clone())
+    })
+    .await;
+    r.epic(40, "epic: the board", Some(3), &[41, 42]);
+    open_tickets(&r, [41, 42], Some(3));
+    r.clear();
+    let mut got = Vec::new();
+    for now in [2100, 2500, 2900, 3300, 3700] {
+        let l = an_epic("0.12.0", ["0.12.0", "0.12.0"], now - 50);
+        let (_, told) = keep_with(&r.sites(), &kept(), &s, now, Some(&l))
+            .await
+            .unwrap();
+        got.extend(unnamed(told));
+    }
+    assert_eq!(by_app(&r), []);
+    assert_eq!(got, [told(&[], vec![left(40, Why::Refused)])]);
+}
+
+/// A part that the code host never moves ends no pass, neither as a part of the filling
+/// nor as a stray behind it. While it waits in the filling a pass tries it once,
+/// for it is no stray as well.
+#[tokio::test]
+async fn a_part_refused_for_good_ends_no_pass() {
+    let d = dir("strays-refused");
+    let s = store(&d);
+    let part = Item::Ticket(TicketKey::Number(NonZeroU64::new(41).unwrap()));
+    let (r, site) = due_a_refill_on(&s, |f| {
+        f.on(SET, Fault::Refused(Refusal::Invalid))
+            .only(part.clone())
+    })
+    .await;
+    r.epic(40, "epic: the board", Some(3), &[41, 42]);
+    open_tickets(&r, [41, 42], Some(3));
+    r.clear();
+    let tries = || {
+        let asked = site.asked();
+        let of_it = |c: &&tehas_ports::fake::Call| c.op == SET && c.item == Some(part.clone());
+        asked.iter().filter(of_it).count()
+    };
+    let (mut got, mut seen) = (Vec::new(), Vec::new());
+    for now in [2100, 2500, 2900, 3300, 3700] {
+        let l = match now {
+            2100 => an_epic("0.12.0", ["0.12.0", "0.12.0"], now - 50),
+            _ => an_epic("0.11.0", ["0.12.0", "0.11.0"], now - 50),
+        };
+        let (_, told) = keep_with(&r.sites(), &kept(), &s, now, Some(&l))
+            .await
+            .unwrap();
+        got.extend(unnamed(told));
+        seen.push(tries());
+    }
+    assert_eq!(by_app(&r), [(40, 4), (42, 4)]);
+    assert_eq!(got, [told(&[42], vec![left(41, Why::Refused)])]);
+    // The third pass gives it up, so it is a stray from that very pass on.
+    assert_eq!(seen, [1, 2, 4, 5, 6]);
+}
+
+/// What an applied plan moved back is out of the release that was planned, and free for
+/// the one after it. The code host's clock stands twenty minutes behind ours here. Taken back by hand after that, it stays for good.
+#[tokio::test]
+async fn a_plan_keeps_a_ticket_out_of_its_own_release_alone() {
+    let d = dir("filling-planned");
+    for by_hand in [false, true] {
+        let s = Store::open(&d.path().join(format!("{by_hand}.db"))).unwrap();
+        let r = due_a_refill(&s, |f| f).await;
+        place(&r.sites(), key(ALICE), 30, 4).await.unwrap();
+        let event = place_planned(&r.sites(), key(ALICE), 30, 3).await.unwrap();
+        let planned = |out_of| Planned {
+            out_of,
+            event: event.clone().expect("the event of the plan's move"),
+            kept_at: 2000,
+        };
+        if by_hand {
+            // In the same second, as the world's clock stands still.
+            place(&r.sites(), key(ALICE), 30, 4).await.unwrap();
+            place(&r.sites(), key(ALICE), 30, 3).await.unwrap();
+        }
+        r.clear();
+        for (out_of, free) in [(4, false), (2, true)] {
+            s.update_releases("acme-web", |k| {
+                k.refilled = Some("0.9.0".into());
+                (k.filling, k.slots_at) = (None, None);
+                k.stays.clear();
+                k.planned.insert(30, planned(out_of));
+                Ok(())
+            })
+            .unwrap();
+            let (got, view) = passes(&r, &s, 2100).await;
+            let name = format!("{by_hand} {out_of}");
+            let first = got.unwrap().tickets.first().copied();
+            assert_eq!(first == Some(30), free && !by_hand, "{name}");
+            let why = view.left_out.first().map(|l| l.why.as_str());
+            let want = match (by_hand, free) {
+                (true, _) => Some("alice took it out of a milestone"),
+                (_, true) => None,
+                _ => Some("the release plan that alice applied moved it to the backlog"),
+            };
+            assert_eq!(why, want, "{name}");
+            for n in [31, 32, 33] {
+                r.ticket(n, "back again", Some(3), None);
+            }
+        }
+    }
+}
+
+/// The milestones kept by hand halfway through a filling: it is dropped, and nothing goes
+/// on when industry keeps them again.
+#[tokio::test]
+async fn a_filling_ends_where_a_person_keeps_the_milestones() {
+    let d = dir("filling-by-hand");
+    let s = store(&d);
+    let once = |f: Faulty<FakeSite>| f.on(SET, Fault::Unreachable).after(1).times(1);
+    let r = due_a_refill(&s, once).await;
+    let failed = keep_with(&r.sites(), &kept(), &s, 2100, Some(&waiting(&[], 2050))).await;
+    assert!(failed.is_err(), "{failed:?}");
+    r.clear();
+    keep_with(&r.sites(), &by_hand(), &s, 2200, None)
+        .await
+        .unwrap();
+    assert_eq!(passes(&r, &s, 2300).await.0, None);
+    assert_eq!(by_app(&r), []);
+}
+
+/// An epic is placed before its parts, and they stay where they are while it cannot be.
+#[tokio::test]
+async fn the_parts_of_an_epic_wait_for_it() {
+    let d = dir("filling-epic");
+    let s = store(&d);
+    let refused = Fault::Refused(Refusal::Invalid);
+    let once = |f: Faulty<FakeSite>| f.on(SET, refused).times(1);
+    let r = due_a_refill(&s, once).await;
+    r.epic(40, "epic: the board", Some(3), &[41, 42]);
+    open_tickets(&r, [41, 42], Some(3));
+    let l = an_epic("0.12.0", ["0.12.0", "0.12.0"], 2050);
+    r.clear();
+    let mut told_of = Vec::new();
+    for now in [2100, 2200] {
+        let (_, got) = keep_with(&r.sites(), &kept(), &s, now, Some(&l))
+            .await
+            .unwrap();
+        told_of.push((by_app(&r), unnamed(got)));
+    }
+    let all = vec![(40, 4), (41, 4), (42, 4)];
+    let want = [(vec![], None), (all, Some(told(&[41, 42], vec![])))];
+    assert_eq!(told_of, want);
+}
+
+/// How many calls of `op` go before those of the filling: the first of them that may
+/// fail with [`due_a_refill`] done.
+async fn calls_before(d: &TestDir, op: TicketsOp) -> u32 {
+    for n in 0..64 {
+        let s = Store::open(&d.path().join(format!("before-{op:?}-{n}.db"))).unwrap();
+        let seen = Arc::new(AtomicU32::new(0));
+        let count = Arc::clone(&seen);
+        due_a_refill(&s, |f| {
+            let count = Arc::clone(&count);
+            f.when(Op::Tickets(op), n + 1, move |_| {
+                count.fetch_add(1, Ordering::Relaxed);
+            })
+        })
+        .await;
+        if seen.load(Ordering::Relaxed) == 0 {
+            return n;
+        }
+    }
+    panic!("{op:?} is called more than 64 times");
+}
+
+/// Each call that a filling makes fails once, one after the other, a write with and
+/// without its effect: whichever it was, the passes behind it place each ticket once and
+/// tell of all three once.
+#[tokio::test]
+async fn whichever_call_fails_each_ticket_is_placed_and_told_once() {
+    let d = dir("filling-each-call");
+    let ops = [
+        TicketsOp::Targets,
+        TicketsOp::History,
+        TicketsOp::Several,
+        TicketsOp::SetTarget,
+    ];
+    let mut failed = 0;
+    for op in ops {
+        // What the two passes of [`due_a_refill`] call before the filling is due.
+        let made = calls_before(&d, op).await;
+        for fault in [
+            Fault::Unreachable,
+            Fault::Server { applied: true },
+            Fault::Server { applied: false },
+        ] {
+            let mut in_op = 0;
+            for nth in 0..24 {
+                let name = format!("{op:?} {nth} {fault:?}");
+                let s = Store::open(&d.path().join(format!("{failed}-{nth}.db"))).unwrap();
+                let one =
+                    |f: Faulty<FakeSite>| f.on(Op::Tickets(op), fault).after(made + nth).times(1);
+                let r = due_a_refill(&s, one).await;
+                let (mut told_of, mut errors) = (Vec::new(), 0);
+                for now in [2100, 2200, 2300, 2400] {
+                    let l = waiting(&[], now - 50);
+                    match keep_with(&r.sites(), &kept(), &s, now, Some(&l)).await {
+                        Ok((_, got)) => told_of.extend(unnamed(got)),
+                        Err(_) => errors += 1,
+                    }
+                }
+                in_op += errors;
+                assert!(errors <= 1, "{name}");
+                assert_eq!(told_of, [told(&[30, 31, 32], vec![])], "{name}");
+                assert_eq!(by_app(&r), [(30, 4), (31, 4), (32, 4)], "{name}");
+            }
+            assert!(in_op > 2, "{op:?} {fault:?}: {in_op} calls failed");
+            failed += in_op;
+        }
+    }
+}
+
+/// The next release was let out before the filling came to its end: what is left stays in
+/// the backlog, and is told of.
+#[tokio::test]
+async fn a_filling_of_a_release_that_is_out_ends() {
+    let d = dir("filling-late");
+    let s = store(&d);
+    let once = |f: Faulty<FakeSite>| f.on(SET, Fault::Unreachable).after(1).times(1);
+    let r = due_a_refill(&s, once).await;
+    let failed = keep_with(&r.sites(), &kept(), &s, 2100, Some(&waiting(&[], 2050))).await;
+    assert!(failed.is_err(), "{failed:?}");
+    r.tags(&["v0.11.0"]);
+    r.clear();
+    let (_, got) = keep_with(&r.sites(), &kept(), &s, 3000, None)
+        .await
+        .unwrap();
+    let late = |n| left(n, Why::Late);
+    let want = told(&[30], vec![late(31), late(32)]);
+    assert_eq!((unnamed(got), by_app(&r)), (Some(want), vec![]));
+}
+
+/// The record of a version before the filling had one reads, and is written without it
+/// where there is none.
+#[test]
+fn a_store_without_a_filling_reads_as_before() {
+    let before = r#"{"since":1,"read_from":2,"pending":null,"done":[],"refilled":"0.10.0"}"#;
+    let read: Releases = serde_json::from_str(before).unwrap();
+    assert_eq!(read.filling, None);
+    assert_eq!(serde_json::to_string(&read).unwrap(), before);
 }
 
 /// A ticket that a refill did not come to, since the pass failed halfway, and
@@ -2391,7 +3224,7 @@ async fn after_a_refill_that_failed_what_a_person_moved_stays() {
         keep_with(&r.sites(), &kept(), &s, 2200, Some(&l))
             .await
             .unwrap();
-        assert_eq!(by_app(&r), [], "{fresh}");
+        assert_eq!(by_app(&r), [(32, 4)], "{fresh}");
     }
 }
 

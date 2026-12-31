@@ -109,19 +109,56 @@ Obeya on or off (one code path, `queue::milestone::to_make` and
   release's tracking issue, an issue in an open milestone of the
   project's own, and an issue in a milestone that is no slot. The tracking issue carries no label or marker, so it is known by a
   title naming `vX.Y.Z` and a `## Parts` section, as the
-  `millwright-release` skill writes it.
+  `millwright-release` skill writes it. An epic's part that a person took
+  out of a release and that stands in the backlog stays there: the person's
+  move wins over the epic's release (tehas-app/tehas-industry#3387).
 - **The refill.** Once per completed release (`Releases.refilled`), when
   the next release holds no ticket, the tracker counts none open in it and
   no person chose a ticket for it (`Releases.chosen`), up to as many
   tickets as the release shipped, within 1 to 10, move from the backlog,
   urgent ones first and epics whole (`queue::release::refill`). The
-  millwright's chat gets a note, and each Obeya stream of the factory a
-  `refill` event with the release's title and the tickets.
-- **What it reads.** Strays and the refill use the queue's last sync, and
-  wait for one that began after the pass last made or retitled a milestone
-  (`Releases.slots_at`), so a sync that read the old milestones never
-  places anything. Every write is the App's. The work order is not
-  rewritten: the queue already takes work in release order.
+  choice is made once and kept (`Releases.filling`) before the first
+  ticket moves, so a pass that is cut off leaves a filling that the next
+  one ends. When it has ended, the millwright's chat gets one note, with
+  the tickets placed and each one left out with the reason, and each Obeya
+  stream of the factory a `refill` event with the release's title and the
+  tickets placed. The answer of the Milestones view has those left out for
+  people who are signed in, until the next filling; no page shows them yet.
+  When another release becomes the
+  next one first, the rest of the filling is dropped, and the note says so.
+- **What a person took back stays.** A ticket of the backlog that a person
+  took out of a milestone is placed in no release by a pass, at this
+  release or a later one. A person can place it at any time. Who took it
+  out is read from the ticket's history on GitHub, and the last such move
+  decides: one by a program does not hold the ticket, one by an account
+  that GitHub no longer names does. A ticket that was only filed in the
+  backlog is free. What an applied plan of Auto release moved to the
+  backlog is held out of the release that was planned, and is free for a
+  later one (`Releases.planned`). An epic that is taken out of the release
+  before all its parts are in keeps them: none is moved after it, and those
+  that are in go back to it as strays do.
+- **A ticket that cannot be placed holds up no other.** After three passes
+  that failed on it, it is left out and named in the note. A stray that
+  GitHub refused goes behind the others in the next pass
+  (`Releases.refused_strays`). An outage of
+  GitHub ends the pass and counts against no ticket. When industry is not
+  allowed to move any ticket at all, that is said once, and each pass tries
+  again.
+- **Known limits of the refill.** GitHub has no write that depends on the
+  milestone a ticket is in, so a person's move between the last read and
+  the write is written over. GitHub does not say which milestone a ticket
+  was taken out of, so one that a person moved from a milestone of the
+  project's own to the backlog counts as taken back. A version before 2.5
+  drops the record of a filling: after a way back to one, the rest of that
+  filling is not placed, and nothing says so.
+- **What it reads.** Right before each move out of the backlog, by the
+  refill or to an epic's release, the ticket's milestone and its history
+  are read from GitHub, and a ticket that is not in the backlog any more
+  stays where it is. Beside that, strays and the refill's choice use the
+  queue's last sync, and wait for one that began after the pass last made or
+  retitled a milestone (`Releases.slots_at`), so a sync that read the old
+  milestones never places anything. Every write is the App's. The work order
+  is not rewritten: the queue already takes work in release order.
 
 ## The queue works toward the releases
 
@@ -243,7 +280,11 @@ them, the roll, the strays and the refill.
   release, by a move or an applied plan, is recorded in `Releases.chosen`
   with that release. The refill reads it, so a release a person filled is
   never refilled. A ticket that landed in a release by the default rule is
-  not chosen.
+  not chosen. A ticket that an applied plan of Auto release moved to the
+  backlog is recorded in `Releases.planned`, with the release it was planned
+  out of and the event of that move as GitHub gave it back. When that event
+  cannot be read, or another one stands behind it, the move counts as the
+  person's own.
 - **The board's answer.** `GET .../releases` gives `slots`, current, next
   and the backlog in that order, each with its milestone (`number`,
   `title`, `version`; null for current before the first release), `open`,

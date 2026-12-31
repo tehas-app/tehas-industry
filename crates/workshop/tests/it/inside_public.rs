@@ -1017,6 +1017,8 @@ async fn an_annex_s_stream_comes_event_by_event() {
         workshop_sync::milestones::Refilled {
             release: "0.11 Kirkas Kettu".into(),
             tickets: vec![9],
+            left: vec![],
+            stuck: None,
         },
     );
     // Hints of what else changed come on the same stream.

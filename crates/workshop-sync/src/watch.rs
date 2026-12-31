@@ -468,7 +468,7 @@ pub async fn keep_milestones(
         let read = crate::milestones::keep_with(&sites, &setup, &store, at, lineup.as_ref())
             .await
             .map(|(view, refilled)| {
-                if let Some(r) = refilled {
+                for r in refilled {
                     app.refilled(&setup.factory, r);
                 }
                 if let Some(why) = &view.dropped {

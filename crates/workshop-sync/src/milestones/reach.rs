@@ -46,13 +46,15 @@ use port_site::{
 use queue::milestone::{Closed, Version, parse_title};
 use queue::ticket;
 use tehas_ports::{
-    Account, Actor, Applied, At, Blobs, BoardAsk, Body, Bound, Branch, ChangeFilter, ChangeNo,
-    ChangeState, ChangeStates, CloseReason, CommitId, Depth, Got, Lost, MergeHow, Mergeable,
-    NewChange, Outcome, Overall, PersonKey, Proposal, ProposalPart, Refusal, RepoPath, Rev, Scope,
-    Sent, Sha256, Site, Standing, Sum, TagName, Takeover, TargetEdit, TargetId, TicketKey,
-    TicketState, Unread, Window, WorkItem,
+    Account, AccountKind, Actor, Applied, At, Blobs, BoardAsk, Body, Bound, Branch, ChangeFilter,
+    ChangeNo, ChangeState, ChangeStates, CloseReason, CommitId, Depth, Got, Happened, HappenedKind,
+    Lost, MergeHow, Mergeable, NewChange, Outcome, Overall, PersonKey, Proposal, ProposalPart,
+    Refusal, RepoPath, Rev, Scope, Sent, Sha256, Site, Standing, Sum, TagName, Takeover,
+    TargetEdit, TargetId, TicketEvent, TicketKey, TicketState, Tickets, Took, Unread, Window,
+    WorkItem,
 };
 
+use super::filling::{Event, Planned, Why};
 use super::{Base, Bump, Epic, Held, InRelease, Merge, Milestone, Opened, READ_MARGIN, sort_of};
 use crate::holders::{self, Shut};
 use crate::open_work::{self, QueueSite, outcome_says};
@@ -89,6 +91,9 @@ pub(super) const MAY_WRITE: &str = "whether the person may write to the reposito
 /// view, and Release is refused, each said as `pull request #N: more than
 /// the read takes`.
 const ONE_CHANGE: u32 = 1;
+
+/// How many of a ticket's moves between milestones are read, the newest.
+const MOVES: NonZeroU32 = NonZeroU32::new(50).unwrap();
 
 /// A failed read or write of the milestones' GitHub: what to say, in our
 /// words, the port's outcome when one gave it, and whose sign-in it was, so
@@ -135,6 +140,25 @@ impl Failed {
                 Some(Outcome::Unread(_)) => true,
                 _ => false,
             }
+    }
+
+    /// Whose failure this is: what a pass over many tickets goes by.
+    pub(super) fn heap(&self) -> Heap {
+        let Some(o) = &self.outcome else {
+            return Heap::Site;
+        };
+        match o {
+            _ if o.sites_fault() => Heap::Site,
+            // Nobody can act until the App is signed in again.
+            Outcome::SignedOut => Heap::Site,
+            Outcome::Forbidden => Heap::App(Why::NotAllowed),
+            Outcome::Refused(Refusal::ReadOnly | Refusal::Unsupported) => Heap::App(Why::Refused),
+            // The ticket itself was read: this is the milestone.
+            Outcome::NotFound => Heap::App(Why::Changed),
+            Outcome::Refused(_) => Heap::Ticket(Why::Refused),
+            Outcome::Conflict(_) => Heap::Ticket(Why::Changed),
+            _ => Heap::Ticket(Why::Unread),
+        }
     }
 
     /// What failed in a clause without what was asked, for a sentence of
@@ -614,6 +638,112 @@ impl Reach {
         .await
     }
 
+    /// Why ticket `issue` of the backlog stays there and does not go into milestone `m`,
+    /// if it does ([`taken_back`]). One that is gone does not.
+    pub(super) async fn taken_back(
+        &self,
+        issue: u64,
+        m: u64,
+        planned: Option<Planned>,
+    ) -> Result<Option<Why>, Failed> {
+        let what = format!("the milestones #{issue} was in");
+        let key = ticket_key(issue).ok_or_else(|| Failed::of(&what, Outcome::NotFound))?;
+        self.read(&what, move |h| {
+            match moves(&mut *h.tickets(&READER)?, &key) {
+                Err(Outcome::NotFound) => Ok(None),
+                got => got.map(|took| taken_back(&took, planned.as_ref(), m)),
+            }
+        })
+        .await
+    }
+
+    /// [`Reach::set`] of a move that a plan of Auto release makes, with the code host's
+    /// event of it, for [`taken_back`] to know it by. None where the event cannot be told
+    /// from what else happened to the ticket; the move is made all the same.
+    pub(super) async fn set_planned(
+        &self,
+        by: &By,
+        issue: u64,
+        m: u64,
+    ) -> Result<Option<Event>, Failed> {
+        let what = format!("the milestone of #{issue}");
+        let key = ticket_key(issue).ok_or_else(|| Failed::of(&what, Outcome::NotFound))?;
+        self.write(by, &what, move |h, a| {
+            let mut tickets = h.ticket_writes(a)?;
+            let before = moves(&mut *tickets, &key).ok();
+            let to = TargetId::new(m.to_string());
+            tickets.set_target(&key, Some(&to))?;
+            let after = moves(&mut *tickets, &key).ok();
+            Ok(before.zip(after).and_then(|(b, a)| own_event(&b, &a, &to)))
+        })
+        .await
+    }
+
+    /// Puts ticket `issue` of the backlog `from` in milestone `m`, as the App. Its moves
+    /// and then the milestone it is in are read right before the write, through the same
+    /// handle: one that a person took out of a milestone stays, and so does one that is
+    /// not in the backlog. `epic`, where the ticket is a part of one, is read with it: one
+    /// that is not in `m` keeps the part out. The code host has no write that asks for the
+    /// milestone as it was, so what a person sets between that read and the write is
+    /// written over.
+    pub(super) async fn out_of_backlog(
+        &self,
+        from: Version,
+        issue: u64,
+        m: u64,
+        planned: Option<Planned>,
+        epic: Option<u64>,
+    ) -> Result<Turn, Failed> {
+        let what = format!("the milestone of #{issue}");
+        let key = ticket_key(issue).ok_or_else(|| Failed::of(&what, Outcome::NotFound))?;
+        let epic = epic.and_then(ticket_key);
+        self.write(&By::App, &what, move |h, a| {
+            let stays = |why| Ok(Turn::Stays(why));
+            let mut tickets = h.ticket_writes(a)?;
+            let took = match moves(&mut *tickets, &key) {
+                Err(Outcome::NotFound) => return stays(Why::Gone),
+                got => got?,
+            };
+            let to = TargetId::new(m.to_string());
+            let asked: Vec<TicketKey> = epic.iter().chain([&key]).cloned().collect();
+            let mut read = tickets.several(&asked);
+            let mut of = |key: &TicketKey| {
+                let at = read.iter().position(|(k, _)| k == key)?;
+                Some(read.swap_remove(at).1)
+            };
+            if let Some(epic) = &epic {
+                let stands = match of(epic) {
+                    None | Some(Err(Outcome::NotFound)) => None,
+                    Some(got) => got?.target,
+                };
+                if stands.is_none_or(|t| t.id != to) {
+                    return stays(Why::EpicOut);
+                }
+            }
+            let read = match of(&key) {
+                None | Some(Err(Outcome::NotFound)) => return stays(Why::Gone),
+                Some(got) => got?,
+            };
+            if read.state != TicketState::Open {
+                return stays(Why::Closed);
+            }
+            let target = read.target.filter(|t| t.open != Some(false));
+            if target.as_ref().is_some_and(|t| t.id == to) {
+                return Ok(Turn::In { now: false });
+            }
+            let version = target.and_then(|t| parse_title(&t.title));
+            if version.is_none_or(|(v, _)| v.milestone() != from.milestone()) {
+                return stays(Why::Moved);
+            }
+            if let Some(why) = taken_back(&took, planned.as_ref(), m) {
+                return stays(why);
+            }
+            tickets.set_target(&key, Some(&to))?;
+            Ok(Turn::In { now: true })
+        })
+        .await
+    }
+
     /// The default branch, its head and `paths` as they are there.
     pub(super) async fn base(&self, paths: &[String]) -> Result<Base, Failed> {
         let asked: Vec<(String, RepoPath)> = paths
@@ -1009,4 +1139,221 @@ fn kind_of(item: &WorkItem) -> Option<String> {
         .kind
         .as_ref()
         .and_then(crate::fields::kind_name)
+}
+
+/// Whose failure a failed call is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Heap {
+    /// The code host's, or the way to it: the next ticket would meet it as well.
+    Site,
+    /// What the App may not do, or what every ticket would meet: whose it is shows when
+    /// others were moved.
+    App(Why),
+    /// This ticket's own.
+    Ticket(Why),
+}
+
+/// What the turn of one ticket of the backlog came to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Turn {
+    /// It is in the milestone: put there `now`, or it was there already.
+    In {
+        now: bool,
+    },
+    Stays(Why),
+}
+
+/// The newest moves of a ticket between milestones, oldest first.
+fn moves(tickets: &mut (impl Tickets + ?Sized), key: &TicketKey) -> Got<Took<TicketEvent>> {
+    let only = [HappenedKind::Targeted];
+    tickets.history(key, Window::Last(MOVES), Some(&only))
+}
+
+/// Why a ticket of the backlog is left to people and does not go into milestone `into`: who
+/// took it out of a milestone last was no program, or is not known. GitHub tells a move
+/// from one milestone to another as one taken off, with its account, and one put on, which
+/// reads as none where the ticket is not in it now; another code host may tell it as one
+/// event.
+///
+/// A move that an applied plan of Auto release made (`planned`) is under a person's
+/// account too. It keeps the ticket out of the release that was planned and of no other.
+fn taken_back(moves: &Took<TicketEvent>, planned: Option<&Planned>, into: u64) -> Option<Why> {
+    let outs = taken_out(&moves.items);
+    let Some((_, last)) = outs.last() else {
+        return moves.more.then_some(Why::LongHistory);
+    };
+    let Some(by) = last.by.as_ref().filter(|by| !by.names_nobody()) else {
+        return Some(Why::TakenBackByNobody);
+    };
+    if matches!(by.kind, AccountKind::Ours | AccountKind::Bot) {
+        return None;
+    }
+    let login = by.login.as_str().to_owned();
+    if let Some(p) = planned
+        && outs.iter().filter(|(_, e)| p.event.is(e)).count() == 1
+        && p.event.is(last)
+    {
+        return (p.out_of == into).then_some(Why::Planned(login));
+    }
+    Some(Why::TakenBack(login))
+}
+
+/// The events that took a ticket out of a milestone, each with its place.
+fn taken_out(items: &[TicketEvent]) -> Vec<(usize, &TicketEvent)> {
+    let mut at: Option<&TargetId> = None;
+    let mut out = Vec::new();
+    for (n, e) in items.iter().enumerate() {
+        let Happened::Targeted(to) = &e.what else {
+            continue;
+        };
+        if to.is_none() || (at.is_some() && at != to.as_ref()) {
+            out.push((n, e));
+        }
+        at = to.as_ref();
+    }
+    out
+}
+
+/// The event with which a move to `to` took a ticket out of a milestone, from its moves
+/// `before` and `after` it. None unless it is there, new, and the last thing that happened.
+fn own_event(
+    before: &Took<TicketEvent>,
+    after: &Took<TicketEvent>,
+    to: &TargetId,
+) -> Option<Event> {
+    let outs = taken_out(&after.items);
+    let (at, last) = outs.last()?;
+    let own = Event::of(last)?;
+    let known = taken_out(&before.items);
+    let is_known = |e: &TicketEvent| {
+        let of = Event::of(e);
+        of.is_none() || known.iter().any(|(_, k)| Event::of(k) == of)
+    };
+    // Two that are new: a person was there between the move and this read.
+    let one_new = !is_known(last) && outs.iter().filter(|(_, e)| !is_known(e)).count() == 1;
+    let put_on = |e: &TicketEvent| {
+        matches!(&e.what, Happened::Targeted(Some(t)) if t == to) && e.by == last.by
+    };
+    let behind = &after.items[at + 1..];
+    let alone = behind.len() <= 1 && behind.iter().all(put_on);
+    (one_new && alone).then_some(own)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tehas_ports::{EventId, Login, Realm};
+
+    fn by(login: &str, kind: AccountKind) -> Option<Account> {
+        let realm = Realm::CodeHost;
+        Some(Account::new(realm, Login::new(login), kind))
+    }
+
+    /// A move at `at`, with the id that the code host gives it.
+    fn moved(to: Option<&str>, by: Option<Account>, at: i64) -> TicketEvent {
+        let mut e = TicketEvent::new(Happened::Targeted(to.map(TargetId::new)));
+        e.by = by;
+        e.at = Some(At::new(at));
+        e.event_id = Some(EventId::new(format!("{to:?} {at}")));
+        e
+    }
+
+    fn took(items: Vec<TicketEvent>, more: bool) -> Took<TicketEvent> {
+        let mut t = Took::default();
+        t.items = items;
+        t.more = more;
+        t
+    }
+
+    /// GitHub's history of a ticket that was filed in the backlog 3, put in the release 4
+    /// and taken back, as the adapter gives it: each move is one taken off and one put on,
+    /// and one put on a milestone that is not the ticket's now is left out.
+    fn on_github(person: Option<Account>) -> Took<TicketEvent> {
+        let app = by("industry", AccountKind::Ours);
+        let items = vec![
+            moved(Some("3"), app.clone(), 100),
+            moved(None, app, 200),
+            moved(None, person.clone(), 300),
+            moved(Some("3"), person, 300),
+        ];
+        took(items, false)
+    }
+
+    #[test]
+    fn on_github_who_took_it_off_last_decides() {
+        let jules = || by("jules", AccountKind::Person);
+        let ghost = by("ghost", AccountKind::Unknown);
+        for (who, want) in [
+            (jules(), Some(Why::TakenBack("jules".into()))),
+            (by("a-bot", AccountKind::Bot), None),
+            (by("industry", AccountKind::Ours), None),
+            (None, Some(Why::TakenBackByNobody)),
+            (ghost, Some(Why::TakenBackByNobody)),
+            // An account whose kind the code host does not say may be a person's.
+            (
+                by("mannequin", AccountKind::Unknown),
+                Some(Why::TakenBack("mannequin".into())),
+            ),
+        ] {
+            assert_eq!(
+                taken_back(&on_github(who.clone()), None, 4),
+                want,
+                "{who:?}"
+            );
+        }
+        let filed = |more| took(vec![moved(Some("3"), jules(), 100)], more);
+        assert_eq!(taken_back(&filed(false), None, 4), None);
+        assert_eq!(taken_back(&filed(true), None, 4), Some(Why::LongHistory));
+        assert_eq!(taken_back(&took(vec![], false), None, 4), None);
+    }
+
+    /// The event of a plan's move is told from what a person does in the same second, and
+    /// where it cannot be, the move counts as the person's.
+    #[test]
+    fn a_plan_s_move_is_known_by_the_code_host_s_event_alone() {
+        let jules = || by("jules", AccountKind::Person);
+        let to = TargetId::new("3");
+        // Put in the release 4 by the program before.
+        let app = by("industry", AccountKind::Ours);
+        let in_4 = vec![moved(None, app.clone(), 200), moved(Some("4"), app, 200)];
+        let before = took(in_4, false);
+        let after = on_github(jules());
+        let event = own_event(&before, &after, &to).expect("its own event");
+        assert_eq!((event.at, event.by.as_str()), (300, "jules"));
+        let planned = |out_of| Planned {
+            out_of,
+            event: event.clone(),
+            kept_at: 0,
+        };
+        let word = |t: &Took<TicketEvent>, out_of| taken_back(t, Some(&planned(out_of)), 4);
+        assert_eq!(word(&after, 4), Some(Why::Planned("jules".into())));
+        assert_eq!(word(&after, 2), None, "free for another release");
+        // By hand in the same second: another event, with another id.
+        let mut again = after.clone();
+        let mut off = moved(None, jules(), 300);
+        off.event_id = Some(EventId::new("another"));
+        again.items.push(off.clone());
+        let hers = Some(Why::TakenBack("jules".into()));
+        assert_eq!(word(&again, 2), hers);
+        assert_eq!(own_event(&before, &again, &to), None, "not the last thing");
+        // With no ids the two cannot be told apart.
+        let plain = |t: &Took<TicketEvent>| {
+            let mut t = t.clone();
+            t.items.iter_mut().for_each(|e| e.event_id = None);
+            t
+        };
+        let event = own_event(&plain(&before), &plain(&after), &to).expect("by its time");
+        let planned = Planned {
+            out_of: 2,
+            event,
+            kept_at: 0,
+        };
+        let word = |t: &Took<TicketEvent>| taken_back(&plain(t), Some(&planned), 4);
+        assert_eq!((word(&after), word(&again)), (None, hers));
+        // Nothing new happened, or its time is not given.
+        assert_eq!(own_event(&after, &after, &to), None);
+        let mut timeless = after.clone();
+        timeless.items.iter_mut().for_each(|e| e.at = None);
+        assert_eq!(own_event(&before, &timeless, &to), None);
+    }
 }

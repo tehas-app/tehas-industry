@@ -2833,6 +2833,55 @@ async fn auto_release_is_planned_then_applied_on_the_same_board_only() {
     assert_eq!(status, 409);
 }
 
+/// Auto release over a next release that holds more than its ten: what it moves back to
+/// the backlog is kept with the code host's own event of the move and the release it was
+/// planned out of. What it moves the other way is not.
+#[tokio::test]
+async fn what_auto_release_moves_back_is_kept_as_the_plan_s() {
+    let r = rig().await;
+    let session = r.session().await;
+    let more = 501..509;
+    for n in more.clone() {
+        let title = format!("More work {n}");
+        // As the code host has it, which tells when a ticket was filed in a milestone.
+        let filed = tehas_ports::Happened::Targeted(Some(tehas_ports::TargetId::new("3")));
+        let of = |t: tehas_ports::fake::TicketSpec| {
+            let t = t.title(&title).target("3");
+            t.event(filed, Some("jules"), Some(tehas_ports::At::new(500)))
+        };
+        r.tracker.world.clone().ticket(n, of);
+    }
+    {
+        let mut synced = r.app.board().tabs[FACTORY].synced.lock().unwrap();
+        let view = synced.view.as_mut().unwrap();
+        for n in more {
+            view.loose.insert(n, item(n, State::CanStart));
+            view.releases.insert(n, v(11));
+        }
+    }
+    let press = |to: &'static str, body: Value| r.obeya(&session, "POST", to, Some(body));
+    let (status, plan) = press("releases/plan", json!({})).await;
+    assert_eq!(status, 200, "{plan}");
+    let basis = plan["plan"]["basis"].clone();
+    let (status, body) = press("releases/apply", json!({"basis": basis})).await;
+    assert_eq!(status, 200, "{body}");
+    let wrote = r.milestone_writes();
+    let back: Vec<u64> = wrote.iter().filter(|(_, m)| *m == 4).map(|w| w.0).collect();
+    assert!(!back.is_empty() && wrote.contains(&(432, 3)), "{wrote:?}");
+    let kept = r.store.releases(FACTORY).unwrap().planned;
+    assert_eq!(kept.keys().copied().collect::<Vec<_>>(), back, "{kept:?}");
+    for (n, p) in &kept {
+        assert_eq!((p.out_of, p.event.by.as_str()), (3, "jules"), "{n}");
+    }
+    // Moved on by hand it is a person's again.
+    let one = back[0];
+    let to_next = json!({"pin": {"issue": one}, "to": "next", "at": 0});
+    let (status, body) = press("releases/move", to_next).await;
+    assert_eq!(status, 200, "{body}");
+    let kept = r.store.releases(FACTORY).unwrap().planned;
+    assert!(!kept.contains_key(&one), "{kept:?}");
+}
+
 #[tokio::test]
 async fn a_person_moves_a_ticket_to_another_release() {
     let r = rig().await;
@@ -5775,6 +5824,8 @@ async fn a_refill_reaches_the_stream_as_its_release_and_tickets() {
         workshop_sync::milestones::Refilled {
             release: "0.11 Kirkas Kettu".into(),
             tickets: vec![450, 452],
+            left: vec![],
+            stuck: None,
         },
     );
     assert_eq!(
@@ -6597,6 +6648,8 @@ async fn the_samples_are_what_the_routes_answer() {
         workshop_sync::milestones::Refilled {
             release: shown(3, 11).title,
             tickets: vec![432],
+            left: vec![],
+            stuck: None,
         },
     );
     let data = next_event(&mut stream, &mut buf, "refill").await;

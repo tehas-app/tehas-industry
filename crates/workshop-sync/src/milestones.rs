@@ -28,8 +28,10 @@ use tehas_ports::{Mergeable, NotMergeable, Overall, PersonKey, Site};
 use crate::open_work::{OPEN_REUSE, QueueSite};
 use crate::store::Store;
 
+mod filling;
 mod reach;
 
+pub use filling::{Event, Filling, Left, Placed, Planned, Waiting, Why};
 use reach::{BumpState, By, Failed, Reach};
 
 /// Where a factory's milestones reach GitHub through tehas's ports: the
@@ -91,10 +93,16 @@ pub struct Lineup {
 
 /// A refill a pass made: the next release's title and the tickets moved
 /// into it, for the note Obeya puts in the chats about them.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Refilled {
     pub release: String,
     pub tickets: Vec<u64>,
+    /// Those the filling did not place, each with why.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left: Vec<filling::Left>,
+    /// Why nothing can be placed for now: a later pass tries again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stuck: Option<filling::Why>,
 }
 
 /// A GitHub milestone as the view reads it.
@@ -293,6 +301,27 @@ pub struct Releases {
     /// each completed release is refilled once.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refilled: Option<String>,
+    /// The filling of the next release that is under way, or the last one. A version
+    /// before this field passes over it: after a way back to one, the rest of a filling is
+    /// not placed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filling: Option<Filling>,
+    /// The tickets of the backlog that a person took out of a release, as their histories
+    /// said when they were read last. Only a person's move changes that, and one that is
+    /// not in the backlog any more is forgotten, so none is read again in every pass.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub stays: BTreeMap<u64, filling::Why>,
+    /// The tickets of the backlog that an applied plan of Auto release moved there: free
+    /// for every release but the one that was planned.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub planned: BTreeMap<u64, filling::Planned>,
+    /// The strays that the code host would not move, each with when it was tried last: the
+    /// others go before them.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub refused_strays: BTreeMap<u64, i64>,
+    /// What is to be told of fillings, until a pass that went through hands it out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unsaid: Vec<Refilled>,
     /// When a pass last made, opened or retitled a milestone. A
     /// sync that began before it read the old ones, so strays and the
     /// refill wait for a later one.
@@ -393,6 +422,16 @@ pub struct View {
     /// since its pull request is not the bump industry opened.
     #[serde(skip)]
     pub dropped: Option<String>,
+    /// What the last filling of the next release left in the backlog.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub left_out: Vec<LeftOut>,
+}
+
+/// A ticket that a filling left where it is, and why in a clause.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct LeftOut {
+    pub issue: u64,
+    pub why: String,
 }
 
 /// A pending bump pull request as a pass read it: whether it can merge
@@ -712,6 +751,8 @@ pub fn public(v: &View) -> View {
         buttons: Buttons::default(),
         bump: None,
         dropped: None,
+        // It names accounts.
+        left_out: Vec::new(),
     }
 }
 
@@ -903,14 +944,14 @@ pub async fn keep(sites: &Sites, setup: &Setup, store: &Store, now: i64) -> Resu
 /// App. A milestone industry does not own, and an extra one between next
 /// and the backlog, is left alone. Strays and the refill need `lineup`,
 /// read by a sync that began after the milestones last changed; without
-/// one they wait. Gives the view and the refill made, if one was.
+/// one they wait. Gives the view and what is to be told of a refill.
 pub async fn keep_with(
     sites: &Sites,
     setup: &Setup,
     store: &Store,
     now: i64,
     lineup: Option<&Lineup>,
-) -> Result<(View, Option<Refilled>), String> {
+) -> Result<(View, Vec<Refilled>), String> {
     let gh = &Reach::pass(sites);
     let factory = setup.factory.as_str();
     // A press may write the releases while this pass waits on GitHub, so
@@ -1004,8 +1045,14 @@ pub async fn keep_with(
             })?;
         }
     }
+    // Kept by hand from now on: nothing goes on by itself months later.
+    if setup.mode != settings::Milestones::Industry && kept.filling.is_some() {
+        store.update_releases(factory, |r| {
+            r.filling = None;
+            Ok(())
+        })?;
+    }
     let mut all = gh.milestones().await?;
-    let mut refilled = None;
     // Before any release tag the milestones still start, from 0.1
     // (`ms::Standing::Untagged`).
     let standing = ms::standing(&tags);
@@ -1099,8 +1146,13 @@ pub async fn keep_with(
             latest,
             now,
         };
-        refilled = pass.place(due, moved, lineup).await?;
-        if refilled.is_some() {
+        // One that was cut off first: it needs no sync, since each ticket is read anew.
+        let skip = lineup.map(|l| &l.skip);
+        let mut placed = pass.go_on(skip).await?;
+        if pass.place(due, moved, lineup).await? {
+            placed |= pass.go_on(skip).await?;
+        }
+        if placed {
             all = gh.milestones().await?;
         }
         // After the refill, which fills only an empty next, so a pass after
@@ -1150,7 +1202,21 @@ pub async fn keep_with(
     if kept.dropped.is_some() {
         out.dropped = store.update_releases(factory, |r| Ok(r.dropped.take()))?;
     }
-    Ok((out, refilled))
+    if let (Some(f), Some(next)) = (&kept.filling, &out.next)
+        && f.into == next.number
+    {
+        let one = |l: &filling::Left| LeftOut {
+            issue: l.issue,
+            why: l.why.said(),
+        };
+        out.left_out = f.left.iter().map(one).collect();
+    }
+    let unsaid = if kept.unsaid.is_empty() {
+        Vec::new()
+    } else {
+        store.update_releases(factory, |r| Ok(std::mem::take(&mut r.unsaid)))?
+    };
+    Ok((out, unsaid))
 }
 
 /// The open issues of the milestone `p` releases, among `all`: those that
@@ -1519,14 +1585,10 @@ impl Pass<'_> {
             .map(|(_, m)| m)
     }
 
-    /// Strays placed, then the refill when a release is due. `moved`: this
+    /// Strays placed, then the refill chosen when a release is due ([`Pass::go_on`] places
+    /// it). True when one was chosen. `moved`: this
     /// pass changed the milestones, so no sync has read them yet.
-    async fn place(
-        &self,
-        due: Due,
-        moved: bool,
-        lineup: Option<&Lineup>,
-    ) -> Result<Option<Refilled>, String> {
+    async fn place(&self, due: Due, moved: bool, lineup: Option<&Lineup>) -> Result<bool, String> {
         let factory = self.setup.factory.as_str();
         let handled = self.latest.milestone().to_string();
         if due == Due::Start {
@@ -1537,25 +1599,37 @@ impl Pass<'_> {
             .map(|(v, _)| v)
             .collect();
         let Some(slots) = release::slots(&versions, self.latest) else {
-            return Ok(None);
+            return Ok(false);
         };
         let slots_at = self.store.releases(factory)?.slots_at;
         let Some(l) = lineup.filter(|l| !moved && slots_at.is_none_or(|t| l.read_from > t)) else {
-            return Ok(None);
+            return Ok(false);
         };
         let mut view = l.view.clone();
         let mut skip = l.skip.clone();
         if let Some(control) = self.setup.control {
             skip.insert(control);
         }
+        let backlog = slots.backlog.milestone();
+        let kept = self.store.update_releases(factory, |r| {
+            r.forget_moved(&view, l.read_from, backlog);
+            Ok(r.clone())
+        })?;
+        let filling = kept.filling.iter().flat_map(|f| &f.waiting);
+        let filling: BTreeSet<u64> = filling.map(|w| w.issue).collect();
+        // The filling places its own, and what a person took out of a release stays,
+        // a part of an epic too.
+        let mut strays = release::strays_except(&view, &slots, &skip);
+        strays.retain(|w| !kept.stays.contains_key(&w.issue) && !filling.contains(&w.issue));
+        // One that was refused waits behind the others, the last tried last: they would
+        // have every place of each pass.
+        let mut refused = kept.refused_strays.clone();
+        refused.retain(|n, _| strays.iter().any(|w| w.issue == *n));
+        strays.sort_by_key(|w| refused.get(&w.issue).copied());
         // A few at a time, so a project made managed with hundreds of
         // tickets in no release does not spend the App's rate limit in
         // one pass. The rest wait for a sync that read these.
-        let strays = queue::first(
-            release::strays_except(&view, &slots, &skip),
-            |_| 1,
-            queue::WRITES_PER_PASS,
-        );
+        let strays = queue::first(strays, |_| 1, queue::WRITES_PER_PASS);
         if !strays.is_empty() {
             // Marked before the writes: one refused by the rate limit
             // ends the pass, and the next waits for a fresh read.
@@ -1565,6 +1639,15 @@ impl Pass<'_> {
                 Ok(())
             })?;
         }
+        let keep_refused = |refused: &BTreeMap<u64, i64>| {
+            self.store.update_releases(factory, |r| {
+                r.refused_strays.clone_from(refused);
+                Ok(())
+            })
+        };
+        if refused != kept.refused_strays {
+            keep_refused(&refused)?;
+        }
         for w in strays {
             let Some(m) = self.milestone(w.to) else {
                 continue;
@@ -1572,11 +1655,21 @@ impl Pass<'_> {
             // What a person placed since the queue was read stays there, and
             // the refill below reads it so.
             let was = view.releases.get(&w.issue).copied();
-            let now = match self.gh.move_from(was, w.issue, m.number).await? {
-                Ok(()) => Some(w.to),
-                Err(now) => {
+            let from_backlog = was.is_some_and(|v| v.milestone() == backlog);
+            let now = match self.stray(was, from_backlog, w.issue, m.number).await {
+                Ok(Ok(())) => Some(w.to),
+                Ok(Err(now)) => {
                     skip.insert(w.issue);
                     now
+                }
+                Err(e) if e.heap() == reach::Heap::Site => return Err(e.said),
+                // One ticket's own: the others go on, and a later pass tries it again.
+                Err(e) => {
+                    self.log(&e.said);
+                    refused.insert(w.issue, self.now);
+                    keep_refused(&refused)?;
+                    skip.insert(w.issue);
+                    was
                 }
             };
             match now {
@@ -1585,7 +1678,7 @@ impl Pass<'_> {
             };
         }
         if due != Due::Released {
-            return Ok(None);
+            return Ok(false);
         }
         let next = self
             .milestone(slots.next)
@@ -1619,30 +1712,52 @@ impl Pass<'_> {
             .unwrap_or(0);
         // The tracker's own count as well as the sync's: an issue the sync
         // did not read keeps the next release from being taken as empty.
-        let plan = (next.open_issues == 0)
-            .then(|| release::refill(&board, chosen, release::refill_size(shipped), &skip))
-            .flatten();
-        let mut told = None;
-        if let Some(plan) = plan {
-            let mut left = BTreeSet::new();
-            for w in release::writes(&plan, &slots) {
-                let Some(m) = self.milestone(w.to) else {
-                    continue;
-                };
-                let was = view.releases.get(&w.issue).copied();
-                if self.gh.move_from(was, w.issue, m.number).await?.is_err() {
-                    left.insert(w.issue);
-                }
-            }
-            let mut tickets = release::moved_tickets(&plan);
-            tickets.retain(|n| !left.contains(n));
-            told = (!tickets.is_empty()).then(|| Refilled {
-                release: next.title.clone(),
-                tickets,
-            });
+        if next.open_issues == 0 && release::wants_refill(&board, chosen) {
+            let size = release::refill_size(shipped);
+            return self
+                .choose(&board, &slots, next, size, &skip, &handled)
+                .await;
         }
         store_handled(self.store, factory, &handled)?;
-        Ok(told)
+        Ok(false)
+    }
+
+    /// One stray's move into milestone `m`. One that stands in the backlog, a part whose
+    /// epic is elsewhere, stays there when a person took it back. As [`Reach::move_from`].
+    async fn stray(
+        &self,
+        was: Option<Version>,
+        from_backlog: bool,
+        issue: u64,
+        m: u64,
+    ) -> Result<Result<(), Option<Version>>, Failed> {
+        let Some(backlog) = was.filter(|_| from_backlog) else {
+            return self.gh.move_from(was, issue, m).await;
+        };
+        let planned = self
+            .store
+            .releases(&self.setup.factory)
+            .ok()
+            .and_then(|r| r.planned.get(&issue).cloned());
+        match (self.gh)
+            .out_of_backlog(backlog, issue, m, planned, None)
+            .await?
+        {
+            reach::Turn::In { .. } => Ok(Ok(())),
+            reach::Turn::Stays(why) => {
+                let there = why.stays();
+                if there {
+                    let kept = self.store.update_releases(&self.setup.factory, |r| {
+                        r.stays.insert(issue, why);
+                        Ok(())
+                    });
+                    if let Err(e) = kept {
+                        self.log(&e);
+                    }
+                }
+                Ok(Err(was.filter(|_| there)))
+            }
+        }
     }
 }
 
@@ -1870,6 +1985,25 @@ pub async fn place(
 ) -> Result<(), Refused> {
     Reach::press(sites)
         .set(&By::Person(person), issue, milestone)
+        .await
+        .map_err(|f| {
+            failed(Failed {
+                said: f.clause(),
+                ..f
+            })
+        })
+}
+
+/// [`place`] of a move that an applied plan of Auto release makes to the backlog. Gives
+/// the code host's event of it, where it can be told.
+pub async fn place_planned(
+    sites: &Sites,
+    person: PersonKey,
+    issue: u64,
+    milestone: u64,
+) -> Result<Option<filling::Event>, Refused> {
+    Reach::press(sites)
+        .set_planned(&By::Person(person), issue, milestone)
         .await
         .map_err(|f| {
             failed(Failed {
