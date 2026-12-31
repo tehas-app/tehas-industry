@@ -490,7 +490,8 @@ fn names_written(h: &Host, l: &Layout) -> Result<bool, String> {
 #[test]
 fn a_start_of_caddy_that_failed_is_made_again() {
     for failed in ["systemctl restart caddy", "systemctl daemon-reload"] {
-        let l = Layout::under(&root());
+        let r = root();
+        let l = Layout::under(&r);
         let h = Host::default();
         h.answer(failed, 1, "");
         names_written(&h, &l).expect_err(failed);
@@ -520,7 +521,8 @@ fn a_new_file_of_caddys_is_open_under_a_strict_umask() {
     if !testing::under_umask("077", name) {
         return;
     }
-    let l = Layout::under(&root());
+    let r = root();
+    let l = Layout::under(&r);
     names_written(&Host::default(), &l).unwrap();
     let etc = l.root.join("etc/caddy");
     let modes = [mode(&etc), mode(&etc.join("Caddyfile"))].map(|m| format!("{m:o}"));
@@ -532,7 +534,8 @@ fn a_new_file_of_caddys_is_open_under_a_strict_umask() {
 /// the text and the mode, which leaves no record of a start.
 #[test]
 fn a_closed_file_or_folder_of_caddys_is_opened_and_caddy_started_again() {
-    let l = Layout::under(&root());
+    let r = root();
+    let l = Layout::under(&r);
     names_written(&Host::default(), &l).unwrap();
     let etc = l.root.join("etc/caddy");
     let file = etc.join("Caddyfile");
@@ -569,7 +572,8 @@ fn a_closed_file_or_folder_of_caddys_is_opened_and_caddy_started_again() {
 /// the file stays closed, and the next run finishes both.
 #[test]
 fn a_file_of_caddys_is_opened_after_its_text_is_written() {
-    let l = Layout::under(&root());
+    let r = root();
+    let l = Layout::under(&r);
     names_written(&Host::default(), &l).unwrap();
     let file = l.root.join("etc/caddy/Caddyfile");
     let text = std::fs::read_to_string(&file).unwrap();
@@ -598,7 +602,8 @@ fn a_file_of_caddys_is_opened_after_its_text_is_written() {
 /// A file that stands is written in place: another name of it follows.
 #[test]
 fn a_hard_link_beside_caddys_file_follows_it() {
-    let l = Layout::under(&root());
+    let r = root();
+    let l = Layout::under(&r);
     names_written(&Host::default(), &l).unwrap();
     let file = l.root.join("etc/caddy/Caddyfile");
     let text = std::fs::read_to_string(&file).unwrap();
@@ -614,7 +619,8 @@ fn a_hard_link_beside_caddys_file_follows_it() {
 /// right text and with a new one, and the folder. Caddy's own group gets in.
 #[test]
 fn a_file_or_folder_given_to_a_group_is_not_opened_to_all() {
-    let l = Layout::under(&root());
+    let r = root();
+    let l = Layout::under(&r);
     names_written(&Host::default(), &l).unwrap();
     let etc = l.root.join("etc/caddy");
     let file = etc.join("Caddyfile");
@@ -654,7 +660,8 @@ fn a_file_or_folder_given_to_a_group_is_not_opened_to_all() {
 /// leads to.
 #[test]
 fn a_link_to_caddys_folder_is_left_alone() {
-    let l = Layout::under(&root());
+    let r = root();
+    let l = Layout::under(&r);
     names_written(&Host::default(), &l).unwrap();
     let (etc, to) = (l.root.join("etc/caddy"), l.root.join("elsewhere"));
     std::fs::rename(&etc, &to).unwrap();
@@ -674,7 +681,8 @@ fn a_link_to_caddys_file_stays_a_link() {
     if !testing::under_umask("022", name) {
         return;
     }
-    let l = Layout::under(&root());
+    let r = root();
+    let l = Layout::under(&r);
     names_written(&Host::default(), &l).unwrap();
     let link = l.root.join("etc/caddy/Caddyfile");
     let file = l.root.join("kept");
@@ -701,7 +709,8 @@ fn a_link_to_caddys_file_stays_a_link() {
 /// started with, so a run has nothing to start.
 #[test]
 fn a_caddy_stopped_on_purpose_stays_stopped() {
-    let l = Layout::under(&root());
+    let r = root();
+    let l = Layout::under(&r);
     names_written(&Host::default(), &l).unwrap();
     let h = Host::default();
     h.answer("systemctl is-active --quiet caddy", 3, "");
@@ -715,7 +724,8 @@ fn a_caddy_stopped_on_purpose_stays_stopped() {
 /// that ends between the two is made good by the next.
 #[test]
 fn the_record_of_a_start_goes_before_caddys_file_changes() {
-    let l = Layout::under(&root());
+    let r = root();
+    let l = Layout::under(&r);
     names_written(&Host::default(), &l).unwrap();
     assert!(l.caddy_started().exists());
     // A folder where the file belongs: it cannot be written.
@@ -731,7 +741,8 @@ fn the_record_of_a_start_goes_before_caddys_file_changes() {
 /// so. The same goes for a record of other files.
 #[test]
 fn a_host_with_no_record_of_a_start_starts_caddy_once() {
-    let l = Layout::under(&root());
+    let r = root();
+    let l = Layout::under(&r);
     names_written(&Host::default(), &l).unwrap();
     // The file alone is not all Caddy starts with: there is the drop-in too.
     let file = std::fs::read_to_string(l.root.join("etc/caddy/Caddyfile")).unwrap();
@@ -768,7 +779,8 @@ fn a_host_with_no_record_of_a_start_starts_caddy_once() {
 /// it.
 #[test]
 fn a_changed_drop_in_alone_starts_caddy() {
-    let l = Layout::under(&root());
+    let r = root();
+    let l = Layout::under(&r);
     names_written(&Host::default(), &l).unwrap();
     std::fs::write(l.units().join("caddy.service.d/industry.conf"), "old").unwrap();
     let h = Host::default();
@@ -805,7 +817,8 @@ fn service_says(texts: &[&str], key: &str) -> Option<String> {
 /// where that names none, which is 90 seconds.
 #[test]
 fn caddy_has_five_seconds_to_end_whatever_its_package_says() {
-    let l = Layout::under(&root());
+    let r = root();
+    let l = Layout::under(&r);
     names_written(&Host::default(), &l).unwrap();
     let ours = std::fs::read_to_string(l.units().join("caddy.service.d/industry.conf")).unwrap();
     for package in [
@@ -821,7 +834,8 @@ fn caddy_has_five_seconds_to_end_whatever_its_package_says() {
 /// after that does not start it again at each run.
 #[test]
 fn a_caddy_that_cannot_be_enabled_is_started_once() {
-    let l = Layout::under(&root());
+    let r = root();
+    let l = Layout::under(&r);
     for starts in [true, false] {
         let h = Host::default();
         h.answer("systemctl is-enabled --quiet caddy", 1, "");
@@ -836,7 +850,8 @@ fn a_caddy_that_cannot_be_enabled_is_started_once() {
     }
     let h = Host::default();
     h.answer("systemctl restart caddy", 1, "");
-    let l = Layout::under(&root());
+    let r = root();
+    let l = Layout::under(&r);
     let e = names_written(&h, &l).expect_err("not started");
     assert!(
         e.ends_with("Run this again after that: it starts Caddy"),
