@@ -3470,8 +3470,8 @@ async fn move_at<R: Runner, B: Backend>(
                 .and_then(|step| run_steps(runner, &[step], say));
             if let Err(e) = off {
                 say(&format!(
-                    "{e}; {to} does not know that unit, so its health may warn of it until, as \
-                     the factory's user, systemctl --user disable --now {}",
+                    "{e}; {to} offers no read interface, so its health may warn of that unit \
+                     until, as the factory's user, systemctl --user disable --now {}",
                     factory_read::UNIT
                 ));
             }

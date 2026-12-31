@@ -219,13 +219,20 @@ pins are read from it. Following is not conformance. The map of who knows
 what, the contract and the grades are in `docs/architecture.md`. Review
 every pull request into the branch, and every one from `v2` on, against
 the questions in `docs/architecture-review.md`, and answer them in the
-pull request.
+pull request. The script counts known patterns only: a reviewer also holds
+the change against the standard's rules R1 to R16.
 
 ## The gate
 
-`scripts/verify.sh` must pass before a pull request is opened: the format,
-clippy with every warning an error, and every test. Only the owner changes
-the gate. A change that needs it changed says so and leaves it to them.
+`scripts/verify.sh` must pass before a pull request is opened: the
+architecture test against the merge base, the format, clippy with every
+warning an error, and every test. While you work, run
+`python3 -I scripts/architecture.py --base origin/HEAD` beside the format,
+lints and tests; it reads tracked files, so `git add` new ones first.
+Only the owner changes the gate. A change that needs it changed says so and leaves it to them.
+Lean takes back any edit of the protected files (`lean.protectedPaths` in
+`.pi/work.json`): when an issue asks for a change of one, change nothing
+there and say in the reply that a person makes that change.
 
 Two more jobs check every pull request, and `scripts/verify.sh` does not run
 them. Before you open one, run `tehas-jig check`, and the last two steps of the

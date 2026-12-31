@@ -6,23 +6,22 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use redact::Known;
-use testing::TestDir;
 use tokio::sync::broadcast;
 use workshop_sessions::{
     AppLogin, Input, Keep, KeptEnv, Kind, Line, RESUME_CUT, RESUME_LINE_MAX, RESUME_MAX, Reach,
     Schedule, Session, Spec, pi_args, pi_env, resume,
 };
 
-use super::support::{FACTORY, Kept, Mode, REPLY, dir, fake_pi, line, long_shift};
+use super::support::{Dir, FACTORY, Kept, Mode, REPLY, dir, fake_pi, line, long_shift};
 
 /// A session on `kept` with the fake pi.
-fn start_on(dir: &TestDir, kept: Arc<Kept>) -> (Session, broadcast::Receiver<(String, i64)>) {
+fn start_on(dir: &Dir, kept: Arc<Kept>) -> (Session, broadcast::Receiver<(String, i64)>) {
     start_on_program(dir, kept, fake_pi())
 }
 
 /// A session on `kept` with `program` in place of the fake pi.
 fn start_on_program(
-    dir: &TestDir,
+    dir: &Dir,
     kept: Arc<Kept>,
     program: std::path::PathBuf,
 ) -> (Session, broadcast::Receiver<(String, i64)>) {
@@ -31,7 +30,7 @@ fn start_on_program(
 
 /// The same, its pi told `logins`.
 fn start_told(
-    dir: &TestDir,
+    dir: &Dir,
     kept: Arc<Kept>,
     program: std::path::PathBuf,
     logins: [AppLogin; 2],
@@ -55,6 +54,7 @@ fn start_told(
         logins,
     };
     let (notify, heard) = broadcast::channel(64);
+    dir.waits_for(&notify);
     let session = Session::start(
         spec,
         KeptEnv::read(|k| std::env::var(k).ok()),
@@ -406,7 +406,7 @@ fn the_app_login_is_kept_with_the_apps_suffix() {
 }
 
 /// The logins the pi that wrote `pid-<n>` was started with, once it has.
-async fn told(dir: &TestDir, n: u32) -> Option<Vec<String>> {
+async fn told(dir: &Dir, n: u32) -> Option<Vec<String>> {
     let pid = std::fs::read_to_string(dir.path().join(format!("log/pid-{n}"))).ok()?;
     let environ = std::fs::read(format!("/proc/{}/environ", pid.trim())).ok()?;
     let environ = String::from_utf8_lossy(&environ).into_owned();
@@ -734,7 +734,7 @@ async fn old_messages_alone_are_marked_without_a_word() {
 }
 
 /// What the fake's start `n` read, once it read a prompt.
-async fn prompted(d: &TestDir, n: usize) -> String {
+async fn prompted(d: &Dir, n: usize) -> String {
     for _ in 0..1200 {
         let read = std::fs::read_to_string(d.path().join(format!("log/records-{n}")));
         if let Ok(text) = read

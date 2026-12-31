@@ -332,7 +332,10 @@ jobs:
         # numbers (std4 section 7, and the owner: the whole suite from the
         # first beta on). A beta, a candidate and a final run all of it. The
         # hops, and the tests that need a sandbox, are the job `hops`, for
-        # every tag.
+        # every tag. The architecture test checks the tag's tree on its own,
+        # with no base to compare it with, as its workflow does on a push.
+        env:
+          INDUSTRY_VERIFY_BASE: HEAD
         run: |
           case $TAG in
             *-alpha.*) INDUSTRY_HOPS_JOB=hops scripts/verify.sh --alpha ;;

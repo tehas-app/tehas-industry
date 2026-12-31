@@ -1398,6 +1398,10 @@ async fn a_sign_in_that_ends_meanwhile_presses_nothing() {
         .flat_map(|p| [(p.clone(), false), (p, true)])
     {
         let r = rig().await;
+        // Their right is known, so that the head of the press waits for no question.
+        let who = [("x-industry-person", r.handle(PERSON))];
+        let known = r.sent(press(20).path, &who, "no press".to_owned()).await;
+        assert_eq!(known.0, 400, "{known:?}");
         let before = r.all();
         let (mut stream, body) = r.begun(&p).await;
         let (one, two) = body.split_at(body.len() / 2);
@@ -1557,13 +1561,29 @@ impl Behind {
     async fn meanwhile(&self, first: By, second: By, then: impl FnOnce()) -> [Answer; 2] {
         let first = self.held(first).await;
         let second = self.press(second);
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        self.stand(2).await;
         assert!(!second.is_finished(), "it waits for the first");
         then();
         self.gate.0.open();
         let first = first.await.unwrap();
         let second = tokio::time::timeout(SOON, second).await;
         [first, second.expect("the turn is handed on").unwrap()]
+    }
+
+    /// Ends once `n` presses stand in the line of the ticket, the one with its turn among
+    /// them.
+    async fn stand(&self, n: usize) {
+        // Of the ticket that [`press`] 20 acts on.
+        let path = press(20).path;
+        let ticket = path.split('/').find_map(|part| part.parse().ok()).unwrap();
+        let there = async {
+            while self.r.w.app.presses_on(FACTORY, ticket) < n {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        tokio::time::timeout(SOON, there)
+            .await
+            .expect("it comes to the line");
     }
 
     /// How many notes stand on the ticket, once nothing is on its way.
@@ -1593,7 +1613,7 @@ async fn a_press_sent_twice_is_done_once() {
             false => b.r.handle(PERSON).to_owned(),
         };
         let second = b.press_by(from, top());
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        b.stand(2).await;
         assert!(!second.is_finished(), "it waits for the first");
         b.gate.0.open();
         let first = first.await.unwrap();
@@ -1637,7 +1657,7 @@ async fn a_press_whose_sign_in_ends_while_it_waits_is_not_made() {
     let mut behind = Vec::new();
     for from in [b.r.handle(PERSON).to_owned(), another] {
         behind.push(b.press_by(from, top()));
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        b.stand(1 + behind.len()).await;
     }
     b.r.w.app.people().end(b.r.handle(PERSON));
     b.gate.0.open();

@@ -1344,6 +1344,15 @@ impl App {
         self.turn_wait.store(millis, Ordering::Relaxed);
     }
 
+    /// How many presses on ticket `n` of `f` are on their way: the one that has its
+    /// turn and those behind it. A test waits until the next one stands there.
+    #[doc(hidden)]
+    pub fn presses_on(&self, f: &str, n: u64) -> usize {
+        self.tickets
+            .get()
+            .map_or(0, |t| lock(&t.turn(f, n).there).len())
+    }
+
     /// How long a press from the Interface's program is waited for. Tests
     /// shorten it.
     pub fn presses_wait(&self, millis: u64) {

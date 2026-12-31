@@ -28,9 +28,16 @@ fn an_hour_later(bench: &Bench) {
 }
 
 /// The pass did nothing but compare, or say what was wrong.
-fn only(did: &[Did], faults: &[Fault]) -> Passed {
-    Passed {
-        did: did.to_vec(),
-        faults: faults.to_vec(),
+fn only(did: &[Did], faults: &[Fault]) -> Only {
+    Only(did.to_vec(), faults.to_vec())
+}
+
+#[derive(Debug)]
+struct Only(Vec<Did>, Vec<Fault>);
+
+/// Whether the list was read is held where it is told, by the pass of the host.
+impl PartialEq<Only> for Passed {
+    fn eq(&self, only: &Only) -> bool {
+        (&self.did, &self.faults) == (&only.0, &only.1)
     }
 }
