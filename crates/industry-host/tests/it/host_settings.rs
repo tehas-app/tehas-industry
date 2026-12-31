@@ -793,6 +793,86 @@ fn the_clone_uses_the_deploy_key_and_keeps_it() {
     );
 }
 
+/// Industry may not look into the folder of the person who starts `init`, and git ends
+/// with 128 where it cannot see its own folder, so no git of industry's stays there.
+#[test]
+fn git_does_not_stand_in_the_folder_that_init_was_started_in() {
+    let (_root, l) = host();
+    std::fs::remove_dir_all(l.settings()).unwrap();
+    let h = Host::default();
+    h.answer("test -d", 1, "");
+    // The fake clone makes no files, so the settings do not load.
+    run(&h, &l, &answers(), &facts(), &mut Never, &mut |_| {}).unwrap_err();
+    let asked = h.asked_as();
+    for command in ["ls-remote", "clone"] {
+        let (_, words) = asked
+            .iter()
+            .find(|(_, c)| c.iter().any(|w| w == command))
+            .unwrap_or_else(|| panic!("no {command}: {asked:?}"));
+        let at = words.iter().position(|w| w == command).unwrap();
+        assert!(
+            words[..at].windows(2).any(|w| w == ["-C", "/"]),
+            "{words:?}"
+        );
+    }
+}
+
+/// Git does not stand in the caller's folder, so a path that begins there is refused by
+/// its own words, before git is asked. Each form that git takes for an
+/// address, and a path from the root, is asked as before; and a host that has its
+/// checkout is not asked for the address again.
+#[test]
+fn a_settings_path_that_does_not_begin_at_the_root_is_refused() {
+    let init = |url: &str, there: bool| {
+        let (_root, l) = host();
+        let h = Host::default();
+        if !there {
+            std::fs::remove_dir_all(l.settings()).unwrap();
+            h.answer("test -d", 1, "");
+        }
+        let a = Answers {
+            settings_url: url.to_owned(),
+            ..answers()
+        };
+        let mut told = Vec::new();
+        let say = &mut |line: &str| told.push(line.to_owned());
+        let said = run(&h, &l, &a, &facts(), &mut Never, say).err();
+        let refused = said.is_some_and(|e| {
+            let is = e.contains("is a path without its") && e.contains("/etc/industry/init.toml");
+            told.push(e);
+            is
+        });
+        // The value can hold a secret: no word of the refusal is of it.
+        assert!(
+            !refused || !told.iter().any(|t| t.contains(url)),
+            "{told:?}"
+        );
+        (refused, h.asked_as().len())
+    };
+    for url in [
+        "./settings",
+        "settings.d",
+        "../settings.git",
+        "~/settings",
+        "a/b:c",
+        "ghp_madeUpForThisTest0000@example.org/acme/settings",
+    ] {
+        assert_eq!(init(url, false), (true, 0), "{url}");
+        assert!(!init(url, true).0, "{url}, with the checkout there");
+    }
+    for url in [
+        "/srv/settings.git",
+        "file:///srv/settings.git",
+        "https://git.example.org/acme/settings",
+        "ssh://git@example.org/acme/settings",
+        "git@github.com:acme/settings.git",
+        "host:settings.git",
+    ] {
+        let (refused, asked) = init(url, false);
+        assert!(!refused && asked > 0, "{url}");
+    }
+}
+
 #[test]
 fn a_repository_without_a_deploy_key_that_does_not_answer_says_why() {
     let (_root, l) = host();
