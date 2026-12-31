@@ -2457,10 +2457,12 @@ release before. Where only `industry.prev` was changed and another program
 is still the old one, `sudo industry doctor` says that the upgrade may not
 have finished, and ends with 1. Where another build of the same version is put in
 by hand after a cut, doctor says `all is well`. A way back to 2.2.2 that is cut needs `--force` as well and
-writes over them, since that release knows nothing of the file. When the
-cut fell while `industry` itself was written, that program does not run:
-`sudo cp /usr/local/bin/industry.prev /usr/local/bin/industry`, then the
-upgrade again.
+writes over them, since that release knows nothing of the file. An upgrade
+that v2.4.0-alpha.5 or an older release began writes each program straight to its
+place: when the power goes as it does so, or shortly after, `industry` itself can be
+left empty, and does not run. `sudo cp -p /usr/local/bin/industry.prev /usr/local/bin/industry`,
+then the upgrade again. Without `-p` the file keeps the mode that the cut left,
+and still does not run.
 
 A host that runs Obeya on 2.0, or whose settings still hold `[obeya]` or an
 `obeya` line under `[workshop]`, takes those names out before the upgrade to

@@ -30,7 +30,8 @@ chmod +x "$tree/scripts/"*.sh "$tree/skills/millwright/scripts/test.sh"
 # The architecture test's stub says what it was asked. The tree is a git
 # repository with two commits: origin/main at the first, HEAD at the second.
 printf '%s\n' 'import os, sys' 'open(os.environ["T"] + "/calls", "a").write("architecture " + " ".join(sys.argv[1:]) + "\n")' \
-  'if os.path.exists(os.environ["T"] + "/arch-says"): print(open(os.environ["T"] + "/arch-says").read(), end="")' >"$tree/scripts/architecture.py"
+  'if os.path.exists(os.environ["T"] + "/arch-says"): print(open(os.environ["T"] + "/arch-says").read(), end="")' \
+  'if not os.path.exists(os.environ["T"] + "/arch-quiet"): print("## Architecture test")' >"$tree/scripts/architecture.py"
 g() { git -C "$tree" -c user.name=t -c user.email=t@example.invalid "$@"; }
 g init -q && g add -A && g commit -q -m one && g update-ref refs/remotes/origin/main HEAD &&
   g commit -q --allow-empty -m two || exit 1
@@ -451,6 +452,50 @@ rm "$T/arch-says"
 run
 check "a standard that was reached adds no note" lacks "$out" "note  Warning:"
 
+# The script's own heading, which it prints on every run that ends 0, is
+# the proof that the check ran: a script that prints none fails the step.
+touch "$T/arch-quiet"
+for m in "" --changed --alpha; do
+  run $m
+  check "a script that prints no heading fails${m:+ in $m}" has "$out" "FAIL  the architecture test of the standard (scripts/architecture.py)"
+  check "and says why${m:+ in $m}" has "$out" "printed no line '## Architecture test'"
+done
+# The heading is a whole line of its own: a line that only holds the words,
+# or holds them and more, is no heading.
+for h in 'Architecture' '## Architecture' '## Architecture test, almost' ' ## Architecture test' '### Architecture test'; do
+  printf '%s\n' "$h" >"$T/arch-says"
+  run --changed
+  check "a script that prints '$h' and no heading fails" has "$out" "FAIL  the architecture test of the standard (scripts/architecture.py)"
+  check "and says why ('$h')" has "$out" "printed no line '## Architecture test'"
+done
+rm "$T/arch-quiet" "$T/arch-says"
+# The time limit is a whole number of seconds from 1 to 99999. Anything else
+# fails the step before the script runs: timeout takes 0 and infinity as no
+# limit at all, and --help or --version as its own word, which ends 0
+# unlooked; a limit set but empty is not the 120 of an unset one.
+for s in --help --version 0 infinity 1.5 -1 012 "2 3" 5s "" 100000 999999; do
+  INDUSTRY_VERIFY_ARCH_SECONDS=$s run --changed
+  check "a time limit of '$s' fails the step" has "$out" "FAIL  the architecture test of the standard (scripts/architecture.py)"
+  check "and says why ('$s')" has "$out" "INDUSTRY_VERIFY_ARCH_SECONDS is '$s', not a whole number of seconds from 1 to 99999"
+  check "and the script never ran ('$s')" lacks "$calls" "architecture --base"
+done
+# Its digits are ASCII ones in every locale: under en_US.UTF-8 a range such
+# as [0-9] also takes other scripts' digits, which timeout cannot read.
+if grep -qix 'en_US.utf-\?8' <<<"$(locale -a 2>/dev/null)"; then
+  for s in '1٣' '１' '1５'; do
+    LC_ALL=en_US.UTF-8 INDUSTRY_VERIFY_ARCH_SECONDS=$s run --changed
+    check "a time limit of '$s' fails the step under en_US.UTF-8" has "$out" "FAIL  the architecture test of the standard (scripts/architecture.py)"
+    check "and says why ('$s')" has "$out" "INDUSTRY_VERIFY_ARCH_SECONDS is '$s', not a whole number of seconds from 1 to 99999"
+    check "and the script never ran ('$s')" lacks "$calls" "architecture --base"
+  done
+else
+  echo "note: no en_US.UTF-8 locale here, so the limit's digits are not tried under it"
+fi
+for s in 7 99999; do
+  INDUSTRY_VERIFY_ARCH_SECONDS=$s run --changed
+  check "a time limit of $s seconds passes" has "$out" "ok    the architecture test of the standard (scripts/architecture.py)"
+done
+
 # The real script, over a standard of one check, R1's /api/ at 0: at v2 it
 # fetches nothing.
 tree=$T/arch
@@ -496,6 +541,8 @@ unset XDG_CACHE_HOME TEHAS_STANDARD_FROM GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_C
 sed -i 's/"std5"/"v2"/' "$tree/tehas.toml"
 rm "$tree/scripts/architecture.py"
 what="a tree without the script fails it" both 1 "FAIL  $arch" "can't open file"
+: >"$tree/scripts/architecture.py"
+what="an emptied script fails it" both 1 "FAIL  $arch" "printed no line '## Architecture test'"
 rm "$tree/tehas.toml" && cp "$root/scripts/architecture.py" "$tree/scripts/" && g add -A && g commit -q -m none &&
   g update-ref refs/remotes/origin/main HEAD
 what="a tree that names no standard passes over it, and says so" both 0 "skip  $arch" "SKIPPED the architecture test: this tree names no standard"

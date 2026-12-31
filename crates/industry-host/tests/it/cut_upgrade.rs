@@ -369,7 +369,7 @@ fn a_way_back_that_stops_half_way_leaves_the_record() {
         1,
         "",
     );
-    let kept = format!("cp -p {bin}/industry {bin}/industry.prev");
+    let kept = format!("mv -f {bin}/industry.prev.new {bin}/industry.prev");
     let mut first = None;
     let e = run(&h, &l, "1.2.3", Some(TAG), false, signed, &mut |_| {
         if first.is_none() && record(&l).exists() {
