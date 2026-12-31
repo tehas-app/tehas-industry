@@ -131,6 +131,14 @@ fn one_more_question() -> String {
     list.to_string()
 }
 
+/// The lists with `value` for the member at `path`, whose parent is there.
+fn lists_with(path: &str, value: serde_json::Value) -> String {
+    let mut list: serde_json::Value = serde_json::from_str(LISTS).unwrap();
+    let (of, name) = path.rsplit_once('/').unwrap();
+    list.pointer_mut(of).unwrap()[name] = value;
+    list.to_string()
+}
+
 /// Nothing of `f` was drained or pushed, and its settings are `before`.
 fn untouched(f: &Fake, d: &Dirs, state: &State, before: &str, case: &str) {
     assert_eq!(d.factory(), before, "{case}");
@@ -160,14 +168,26 @@ async fn a_patch_of_the_carried_final_is_taken() {
     assert_eq!(state.0.lock().unwrap().programs, PATCH);
 }
 
-/// A patch that needs a later industry stops an upgrade and a create with 78,
-/// before a drain and before the machine.
+/// A patch that needs a later industry, or whose lists this one does not know, stops an
+/// upgrade and a create with 78, before a drain and before the machine.
 #[tokio::test(start_paused = true)]
 async fn a_patch_that_needs_a_later_industry_changes_nothing() {
     let more = one_more_question();
+    let member = lists_with("/entries/0/entry/new_rule", json!([]));
+    let form = lists_with("/api", json!(2));
     let later = r#"{"api": 1, "industry": "v9.8.8"}"#;
     for (requires, lists, says) in [
         (Some(FITS), Some(more.as_str()), "(github: operations)"),
+        (
+            Some(FITS),
+            Some(member.as_str()),
+            "the member new_rule of github, which this industry does not know",
+        ),
+        (
+            Some(FITS),
+            Some(form.as_str()),
+            "it has the form 2, and this industry reads 1",
+        ),
         (
             Some(later),
             Some(LISTS),

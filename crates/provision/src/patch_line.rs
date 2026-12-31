@@ -13,6 +13,7 @@ use std::collections::BTreeMap;
 
 use queue::milestone::{Tag, release_tag};
 use serde::Deserialize;
+use serde::de::IgnoredAny;
 use serde_json::Value;
 
 use crate::layout::tehas_member_if_there;
@@ -27,6 +28,37 @@ const REQUIRES_API: u64 = 1;
 /// some 40 KiB.
 const LISTS: &str = "api/plugins-default";
 const LISTS_MAX: u64 = 4 * 1024 * 1024;
+/// The one form of [`LISTS`] that this industry reads.
+const LISTS_API: u64 = 1;
+/// What this industry knows of a plugin's entry and the gateway does not go by. A member
+/// that stands neither here nor in [`Lists`] may be a rule of a later gateway.
+const NOT_GONE_BY: [&str; 23] = [
+    "at",
+    "blessed",
+    "by",
+    "commit",
+    "container_hosts",
+    "dist_sha256",
+    "docs",
+    "external",
+    "grants",
+    "kit_names",
+    "kit_sha256",
+    "label",
+    "manifest_sha256",
+    "policy",
+    "refusal",
+    "repo",
+    "routes_sha256",
+    "settle_seconds",
+    "state",
+    "tests",
+    "vendor",
+    "version",
+    "wasm",
+];
+/// The same of what stands beside a plugin's entry.
+const BESIDE_ENTRY: [&str; 2] = ["expires", "list_serial"];
 
 #[derive(Deserialize)]
 struct Requires {
@@ -35,20 +67,31 @@ struct Requires {
 }
 
 #[derive(Deserialize)]
+struct Form {
+    api: u64,
+}
+
+#[derive(Deserialize)]
 struct List {
+    #[serde(rename = "api")]
+    _api: u64,
     entries: Vec<Listed>,
+    #[serde(flatten)]
+    more: BTreeMap<String, IgnoredAny>,
 }
 
 #[derive(Deserialize)]
 struct Listed {
     plugin: String,
     entry: Lists,
+    #[serde(flatten)]
+    more: BTreeMap<String, IgnoredAny>,
 }
 
 /// What the gateway goes by, of one plugin's entry. The order of the questions
 /// says nothing; the order in the others counts as a difference, which asks for
 /// an industry too many and never lets a stopped plugin through.
-#[derive(Deserialize, PartialEq)]
+#[derive(Deserialize)]
 struct Lists {
     #[serde(default)]
     operations: BTreeMap<String, String>,
@@ -60,6 +103,8 @@ struct Lists {
     token_shapes: Option<Value>,
     #[serde(default)]
     git_root: Option<Value>,
+    #[serde(flatten)]
+    more: BTreeMap<String, IgnoredAny>,
 }
 
 impl Lists {
@@ -78,10 +123,43 @@ impl Lists {
     }
 }
 
-/// The lists of each plugin in the text `list`. A plugin named twice is
-/// refused: which of the two counts cannot be told.
-fn lists(list: &[u8]) -> Result<BTreeMap<String, Lists>, String> {
-    let read: List = serde_json::from_slice(list).map_err(|e| format!("it does not read: {e}"))?;
+/// `list` in the one form that this industry reads.
+fn read(list: &[u8]) -> Result<List, String> {
+    let unread = |e: serde_json::Error| format!("it does not read: {e}");
+    let form: Form = serde_json::from_slice(list).map_err(unread)?;
+    if form.api != LISTS_API {
+        return Err(format!(
+            "it has the form {}, and this industry reads {LISTS_API}",
+            form.api
+        ));
+    }
+    serde_json::from_slice(list).map_err(unread)
+}
+
+/// No member of `list` is one that this industry does not know: it could be a rule that
+/// its gateway does not keep.
+fn all_known(list: &List) -> Result<(), String> {
+    let unknown = |more: &BTreeMap<String, IgnoredAny>, known: &[&str], of: &str| match more
+        .keys()
+        .find(|name| !known.contains(&name.as_str()))
+    {
+        None => Ok(()),
+        Some(name) => Err(format!(
+            "it has the member {name}{of}, which this industry does not know"
+        )),
+    };
+    unknown(&list.more, &[], "")?;
+    for e in &list.entries {
+        let of = format!(" of {}", e.plugin);
+        unknown(&e.more, &BESIDE_ENTRY, &of)?;
+        unknown(&e.entry.more, &NOT_GONE_BY, &of)?;
+    }
+    Ok(())
+}
+
+/// The lists of each plugin in `read`. A plugin named twice is refused: which of
+/// the two counts cannot be told.
+fn lists(read: List) -> Result<BTreeMap<String, Lists>, String> {
     let mut found = BTreeMap::new();
     for listed in read.entries {
         if let Some(_twice) = found.insert(listed.plugin.clone(), listed.entry) {
@@ -176,14 +254,17 @@ fn needs(tarball: &[u8], tag: &str, own: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// The package holds the lists that the gateway goes by.
+/// The package holds the lists that the gateway goes by, and nothing more that may be one.
 fn same_lists(tarball: &[u8], tag: &str, known: &str, carried: &str) -> Result<(), String> {
     let unread = |why: String| format!("the plugin lists of tehas {tag}, {LISTS}: {why}");
     let bytes = tehas_member_if_there(tarball, tag, LISTS, LISTS_MAX)
         .map_err(unread)?
         .ok_or_else(|| unread("its package has none".to_owned()))?;
-    let theirs = lists(&bytes).map_err(unread)?;
-    let ours = lists(carried.as_bytes()).map_err(carried_unread)?;
+    let theirs = read(&bytes).map_err(unread)?;
+    all_known(&theirs).map_err(unread)?;
+    let theirs = lists(theirs).map_err(unread)?;
+    let ours = read(carried.as_bytes()).and_then(lists);
+    let ours = ours.map_err(carried_unread)?;
     let mut names: Vec<&String> = ours.keys().chain(theirs.keys()).collect();
     names.sort();
     names.dedup();
@@ -215,8 +296,9 @@ fn asks_nothing_new(tarball: &[u8], tag: &str, known: &str, carried: &str) -> Re
     let Some(bytes) = tehas_member_if_there(tarball, tag, LISTS, LISTS_MAX).map_err(unread)? else {
         return Ok(());
     };
-    let theirs = lists(&bytes).map_err(unread)?;
-    let ours = lists(carried.as_bytes()).map_err(carried_unread)?;
+    let theirs = read(&bytes).and_then(lists).map_err(unread)?;
+    let ours = read(carried.as_bytes()).and_then(lists);
+    let ours = ours.map_err(carried_unread)?;
     let new: Vec<&str> = theirs
         .iter()
         .flat_map(|(plugin, theirs)| {

@@ -568,7 +568,9 @@ impl<R: Runner, M: Machines + Sync, B: Backend + Sync> Commands<'_, R, M, B> {
         let status = of("ExecMainStatus=").and_then(|s| s.parse::<i32>().ok());
         Ok(Unit {
             state: state.ok_or_else(|| format!("factory {name}: its units could not be asked"))?,
-            is_down: of("SubState=").is_some_and(|s| s.starts_with("auto-restart")),
+            // Behind it comes auto-restart-queued, for a moment: the same end, with the next
+            // start counted already. Taken for down, it would be a second end.
+            is_down: of("SubState=").as_deref() == Some("auto-restart"),
             restarts: of("NRestarts=").unwrap_or_default(),
             status: status.map_or("no status".to_owned(), |s| s.to_string()),
         })

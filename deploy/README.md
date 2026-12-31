@@ -2776,9 +2776,12 @@ port or a clock. Mend that and run it again.
 ### A copied host and the keys to the read ports
 
 Industry knows its keys at a factory by a mark made from the host's id in
-`/etc/machine-id`. A host that was copied, id and all, has the same mark, and the
-hourly pass of each then removes the other's keys. So give the copy an id of its own
-before industry runs on it. On the copy:
+`/etc/machine-id`. A host that was copied, id and all, has the same mark. That matters
+where the two hosts reach the same Incus, for instance as members of one cluster: the
+hourly pass of each then removes the other's keys to the read ports. Where the copy has an
+Incus of its own, with copies of the factories in it, neither host reaches the keys of the
+other. In the first case give the copy an id of its own before industry runs on it. On the
+copy:
 
 ```
 sudo rm /etc/machine-id

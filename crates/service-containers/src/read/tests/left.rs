@@ -166,6 +166,72 @@ fn is_told(cut: usize, how: &str, harm: Harm, when: &str) -> bool {
     true
 }
 
+/// Whatever ends the look before the factory's list of keys was read, the pass says that it
+/// is not known whether a key of this host's is there, and says it nowhere else. It is no
+/// fault, so the end of the pass is that of the fault alone.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pass_that_read_no_list_says_what_it_does_not_know() {
+    let unknown = "factory acme-web: whether it has a key of this host's to its read port that \
+                   no record names is not known. The next pass that can ask it looks";
+    let says = |lines: &[String]| lines.iter().filter(|l| *l == unknown).count();
+    let mut unlisted = Vec::new();
+    for (what, harm) in HARMS {
+        let town = both();
+        harm(&town);
+        let done = passed(&town);
+        assert_eq!(says(&[done.waits, done.wrong].concat()), 0, "{what}");
+        match says(&done.said) {
+            0 => {}
+            1 => unlisted.push(what),
+            n => panic!("{what}: {n} times"),
+        }
+    }
+    // A server that ended, one that stood and a read that is refused stop no look at the
+    // list, and of a damaged record a line of its own tells.
+    let all = [
+        "its machine is off",
+        "no command is answered",
+        "another certificate",
+        "a broken certificate",
+        "its clock is not trusted",
+        "its store is closed",
+        "no address of its own",
+    ];
+    assert_eq!(unlisted, all);
+
+    // Of a server that stood that is the fault, whether its list is answered or not.
+    let stood = |exits: Vec<(&'static str, Option<i32>)>| {
+        let town = both();
+        town.of(ACME, |f| {
+            f.stop();
+            (f.word, f.exits) = ("old", exits);
+        });
+        let done = passed(&town);
+        let unknown = says(&done.said);
+        ([done.waits, done.wrong].concat(), unknown)
+    };
+    let (lines, unknown) = stood(Vec::new());
+    assert_eq!((lines.len(), unknown), (1, 0), "{lines:#?}");
+    assert_eq!(stood(vec![("read-key list", None)]), (lines, 1));
+
+    // A key that is told of already is no question, in the look that finds it and in one
+    // that reads no list. The list of a server that stood is held against the record too.
+    let town = both();
+    let name = format!("{}watch", mark().names());
+    town.of(ACME, |f| {
+        f.keys.push(("0c0c0c0c".to_owned(), name));
+        f.stop();
+        f.word = "old";
+    });
+    let done = passed(&town);
+    let lines = [done.waits, done.wrong].concat();
+    assert_eq!((tells(&lines), says(&done.said)), (1, 0), "{lines:#?}");
+    town.of(ACME, |f| f.features = None);
+    let done = passed(&town);
+    let lines = [done.waits, done.wrong].concat();
+    assert_eq!((tells(&lines), says(&done.said)), (1, 0), "{lines:#?}");
+}
+
 /// The line stands beside what stopped the pass, says no more than once that a key is left,
 /// and has the pass for its step. Each command says it too, and after the pass that cleared
 /// the key nobody does.

@@ -1174,7 +1174,12 @@ pub fn each_answer(sweep: impl Fn(bool, i32) + Sync) {
     std::thread::scope(|s| {
         for part in all.chunks(all.len().div_ceil(4)) {
             let sweep = &sweep;
-            s.spawn(move || part.iter().for_each(|(on, code)| sweep(*on, *code)));
+            s.spawn(move || {
+                part.iter().for_each(|(on, code)| sweep(*on, *code));
+                // The scope does not wait until what the thread keeps is dropped, and the
+                // test's process ends with it.
+                drop_loaded();
+            });
         }
     });
 }
