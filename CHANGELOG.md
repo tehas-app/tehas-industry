@@ -4,6 +4,25 @@ Industry's changes, one section per release, newest first. Industry 1.x kept no 
 
 ## Unreleased
 
+## v2.3.6 (2026-12-31)
+
+The last release of industry 2.3. Industry carries tehas v2.3.6, so that its factories can go to it. tehas v2.3.5 and v2.3.6 have security fixes: take every factory to v2.3.6, in one upgrade, and look once at what was written before, as the changelog of tehas says. No industry carries tehas v2.3.5 alone. Nothing else in industry's programs changes. What is new in tehas stands in [its own changelog](https://github.com/tehas-app/tehas-factory/blob/v2.3.6/CHANGELOG.md), under v2.3.6 and v2.3.5.
+
+These versions belong together: industry v2.3.6, tehas v2.3.6, the GitHub plugin v2.1.0, which comes with tehas, and the Interface v2.3.2, which comes with industry. Obeya v2.1.1 fits it.
+
+### Changes
+
+- Industry carries the kit, the adapter host and the front of tehas v2.3.6, which has the GitHub plugin v2.1.0. `sudo industry factory upgrade` and `sudo industry factory create` take a factory to tehas v2.3.6 at the most.
+- The manual names the command that mends an empty `industry`, which an upgrade can leave when the host loses its power as the programs are put in place: `sudo cp -p /usr/local/bin/industry.prev /usr/local/bin/industry`, then the same upgrade again. Without `-p`, as the manual had it, the program still does not run.
+
+### Adopter action
+
+- Upgrade industry first, then its factories: `sudo industry upgrade --version v2.3.6`, then for each factory `sudo industry factory upgrade <project> --tag v2.3.6`. A factory goes there from tehas v2.3.4 and from v2.3.5. Then make the same change of `tag` in the settings repository. Industry v2.3.5 refuses to take a factory to tehas v2.3.6, and changes nothing.
+- Before you move a factory, look at `TEHAS_SCRATCH_DIR` in its `instance.env` in the settings repository, if it is set there: tehas v2.3.6 starts no cycle where that folder would take workspaces with it. The changelog of tehas v2.3.6 says which folders those are.
+- How to see that it worked: `industry version` prints `v2.3.6`, and `sudo industry status --state /var/lib/industry/state/loop` says `tehas v2.3.6` for each factory that was upgraded.
+- `sudo industry upgrade` moves no factory. One that you do not upgrade itself stays on the tehas it runs.
+- Industry's own journal can hold a line with a setting that tehas refused, and a secret can stand in it by mistake. The changelog of tehas v2.3.5 has the command that finds it on industry's host, and says what to do about it. The changelog of tehas v2.3.6 has what to look for in each factory after the upgrade.
+
 ## v2.3.5 (2026-12-30)
 
 A patch of 2.3. Industry carries tehas v2.3.4, so that its factories can go to it, and the Interface v2.3.2. In tehas v2.3.4, what git says when a plugin is refused goes through the mask of secrets: take every factory to it. Nothing else in industry's programs changes. What is new in tehas v2.3.4 stands in [its own changelog](https://github.com/tehas-app/tehas-factory/blob/v2.3.4/CHANGELOG.md), under v2.3.4.

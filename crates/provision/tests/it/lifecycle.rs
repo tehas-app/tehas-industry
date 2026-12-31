@@ -12190,7 +12190,7 @@ const UPDATE_PINS: &[(&str, &str)] = &[
     ),
     (
         "findings.rs",
-        "0111a5124f95332a39434b2d077af37d63397099ba34f27ea5fd590692dbae50",
+        "eb21a3281caae8bd104e0adc656bacd8974c26e7456347ff57d12d52688141c4",
     ),
     (
         "finish.rs",
@@ -12282,7 +12282,7 @@ const UPDATE_PINS: &[(&str, &str)] = &[
     ),
     (
         "wait.rs",
-        "c028591ed20a5ec8723d0145d22f32d9469c53f49a56d2bd5a0b2fe3212dd6f1",
+        "32c586248207816d2cbbfc748668f1e7f69d40a26284df38215228f11d8a1eae",
     ),
     (
         "way.rs",

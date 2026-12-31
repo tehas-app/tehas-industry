@@ -393,3 +393,20 @@ async fn a_factory_that_runs_a_newer_tag_is_drained_undrained_stopped_and_starte
     let (code, said) = run(&f, &mut d, &Does::Start).await;
     assert_eq!(code, 0, "{said}");
 }
+
+/// Industry carries the last patch of the line, and a factory runs one of the two
+/// before it: each is known, goes there, comes back to its own and goes there again.
+#[tokio::test(start_paused = true)]
+async fn a_factory_of_either_patch_before_goes_to_the_carried_one_and_back() {
+    let kit = provision::create::System.kit_tag().trim().to_owned();
+    for then in ["v2.3.4", "v2.3.5"] {
+        let (f, mut d, state) = factory(false, then, &kit, then);
+        carries(&f, &kit);
+        for tag in [kit.as_str(), then, kit.as_str()] {
+            let (code, said) = run(&f, &mut d, &Does::Upgrade(tag.to_owned())).await;
+            assert_eq!(code, 0, "from {then} to {tag}: {said}");
+            finished(&f, &state, tag);
+            merge(&f, &d);
+        }
+    }
+}
