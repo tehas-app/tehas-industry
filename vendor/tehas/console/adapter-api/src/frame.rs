@@ -623,6 +623,8 @@ pub enum Closed {
     WrongVersion,
     /// A chunk past `MAX_CHUNK`.
     ChunkTooBig,
+    /// A chunk whose body is not a byte string.
+    ChunkNotBytes,
     /// A `call` opening a `call` id already in flight, or an `end` or
     /// `cancel` for none.
     CallRule,
@@ -711,8 +713,10 @@ impl Connection {
                 }
             }
             Kind::Chunk => {
-                let over = matches!(&frame.body.value, Value::Bytes(b) if b.len() > MAX_CHUNK);
-                if over {
+                let Value::Bytes(bytes) = &frame.body.value else {
+                    return Err(Closed::ChunkNotBytes);
+                };
+                if bytes.len() > MAX_CHUNK {
                     return Err(Closed::ChunkTooBig);
                 }
             }
@@ -916,6 +920,36 @@ mod tests {
         }
         // A start past the end of the bytes.
         assert_eq!(Value::read(&[0x00], usize::MAX, 0), Err(Unreadable));
+    }
+
+    fn take_chunk(body: Body) -> Result<(), Closed> {
+        let mut connection = Connection::new();
+        let mut calls = Calls::new();
+        connection.take(&frame(Kind::Chunk, body), &mut calls)
+    }
+
+    #[test]
+    fn a_chunk_body_must_be_bytes() {
+        let bodies = [
+            Body::map(vec![("key".into(), Item::Int(1))]),
+            Body::item(Item::List(vec![Item::Int(1)])),
+            Body::item(Item::Text("x".repeat(MAX_CHUNK + 1))),
+            Body::item(Item::Int(1)),
+        ];
+        for body in bodies {
+            assert_eq!(take_chunk(body), Err(Closed::ChunkNotBytes));
+        }
+    }
+
+    #[test]
+    fn a_byte_chunk_is_held_to_its_bound() {
+        for len in [0, MAX_CHUNK] {
+            assert_eq!(take_chunk(Body::bytes(vec![0; len])), Ok(()));
+        }
+        assert_eq!(
+            take_chunk(Body::bytes(vec![0; MAX_CHUNK + 1])),
+            Err(Closed::ChunkTooBig)
+        );
     }
 
     fn decode_cbor_only(bytes: &[u8]) -> Result<(), Bad> {

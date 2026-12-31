@@ -12410,7 +12410,7 @@ EOF
     esac
   done <<<"$out"
   [ "$removed" = 0 ] ||
-    echo "bootstrap: removed the drop ins tehas-adapter.conf and the adapter socket file adapter-sock.env of the instance $3 from ~/.config/systemd/user and ~/.config/tehas of $user; a daemon-reload of $user's user manager and a restart of its dispatcher, cycles, MCP server and plugin gate are $user's to do"
+    echo "bootstrap: removed the drop ins tehas-adapter.conf and the adapter socket file adapter-sock.env of the instance $3 from ~/.config/systemd/user and ~/.config/tehas of $user; a daemon-reload of $user's user manager and a restart of its dispatcher, cycles, MCP server and plugin gate are $user's to do; a login shell of $user that is open keeps the old socket directory until its next login"
 }"##;
 
 /// Every vendored file the vendored bootstrap.sh sources or runs, by path
@@ -12432,11 +12432,11 @@ EOF
 const BOOTSTRAP_PINS: &[(&str, &str)] = &[
     (
         "bootstrap.sh",
-        "f22e99b467d633d1066f848c67a2b1dcf1d00ad4cce73d2540f9fe029aa936dc",
+        "519e7fa15cd4308e16d1cfb48b48ec397ef4c5eb862b1bc4cbc9e36b2dc36c6d",
     ),
     (
         "host/versions.env",
-        "6705cbdf864a7e66ea77bfbabde4f1a61db8412b0cc493c6d4797ae52956e8f6",
+        "938a9a5c2591df2ffb886c650b01a52f5d7c1fa7c2ddb1ad5dcd57b9d55f71b9",
     ),
 ];
 

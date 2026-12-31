@@ -4,6 +4,53 @@ Industry's changes, one section per release, newest first. Industry 1.x kept no 
 
 ## Unreleased
 
+## v2.4.0-alpha.6 (2026-12-31)
+
+The next alpha of industry 2.4 after v2.4.0-alpha.5, for those who build it with us. Do not run it on a host you need: 2.3 is the version for that. No real run was made with it: no new installation, no upgrade of a host or a factory, no way back.
+
+These versions belong together: industry v2.4.0-alpha.6, tehas v2.4.0-alpha.6, the GitHub plugin v2.2.0-beta.1, which comes with tehas, and the Interface v2.4.0-alpha.3, which comes with industry.
+
+**Industry goes first, then its factories.** Industry v2.4.0-alpha.5 takes no factory to tehas v2.4.0-alpha.6.
+
+**A factory can be read over HTTPS, as in v2.4.0-alpha.5.** It is read by MCP until you say `sudo industry read on <project>`. Nobody has tried to break into this part yet; that comes before the first beta.
+
+### Changes
+
+- Industry carries the kit, the adapter host and the front of tehas v2.4.0-alpha.6, with the GitHub plugin v2.2.0-beta.1. What it brings to a factory stands in [its changelog](https://github.com/tehas-app/tehas-factory/blob/v2.4.0-alpha.6/CHANGELOG.md).
+- `sudo industry factory upgrade` and `sudo industry factory create` refuse a later patch of tehas whose list of plugins has a form or a member that this industry does not know. It could be a rule that industry's gateway does not keep. The command ends with 78, names the form or the member, says that industry is upgraded first, and has changed nothing. A factory that runs that patch already can still be repaired. Until now such a member was passed over (tehas-app/tehas-industry#3581).
+- Where the hourly `industry read pass` could not read the list of keys of a factory that is read over HTTPS, it says that it is not known whether that factory has a key of this host's that no record names, and that the next pass which can ask it looks. It leaves that out where another line tells of such a key, and where the release that the factory runs has no read interface. It is a line in the log and no fault of its own (tehas-app/tehas-industry#3583).
+- `sudo industry init` works from any folder. Started in a folder below a private home it ended with 78 and said that the settings repository does not answer and that its URL may be wrong. Industry's own user could not look into that folder. A path to the settings repository that does not begin at the root, such as `./settings`, is refused with its own words now.
+- A minor version of 2.x has at most one patch release now, its .1, such as 2.4.1 after 2.4.0. Security fixes come with that one or with the next minor version, so run the newest release; 2.3 and older get no fixes. `SECURITY.md` says so.
+- An upgrade of industry leaves no empty program behind when the host loses its power. Each program, and the copy kept of the one before, is written beside its place and to the disk, and only then takes its place. The adapter's folder is written to the disk before it takes its place too. Until now a cut could leave `industry` itself empty, so that no command could go on with the upgrade.
+- The manual names the command that mends such a program on a host that an earlier release was upgrading. The one that it gave before did not mend it: `sudo cp -p /usr/local/bin/industry.prev /usr/local/bin/industry`, with `-p`, does.
+- `industry read on` and `industry read confirm` count one end of a factory's read server once. systemd shows it for a moment with the next start counted already, and a server that would have started the second time could be said to have ended (tehas-app/tehas-industry#3401).
+- Where a factory's read server ended once, runs again and does not answer within 90 seconds, `industry read on` and `industry read confirm` say that it runs and does not answer, and name its restart. They said that it had ended with 1 and led to its disk (tehas-app/tehas-industry#3401).
+
+### Adopter action
+
+**This is an alpha that nobody has run as a whole. Use a host that you can lose, with factories that you can lose. But for the reading over HTTPS, the steps were checked by reading the code, and none was run.** Industry goes first, then its factories, one after the other.
+
+**From an earlier alpha of 2.4**
+
+1. **Industry:** `sudo industry upgrade --version v2.4.0-alpha.6`; without a version the command passes over an alpha. People are refused for a while, until the workshop runs again. When it is cut, run the same command again. It worked when `industry version` prints `v2.4.0-alpha.6`, `sudo industry doctor` ends with 0, and the workshop's page opens in a browser. Where a person works with the millwright's skill and `industry-millwright` on another computer, take both from this release there too.
+
+2. **Each factory.** Is it read over HTTPS already? An update with its read server on has not been tried. So stop the server first, on the factory's machine as its user: `systemctl --user disable --now tehas-read.service`. The queue pauses for that factory until it is read again. After the upgrade: `systemctl --user enable --now tehas-read.service`, then `sudo industry read pass` on the host, which names the next step where there is one. From v2.4.0-alpha.3 or before, do first what step 2 under v2.4.0-alpha.5 below says of `TEHAS_SLICE_WAIT` and of the three products. Then `sudo industry factory upgrade <project> --tag v2.4.0-alpha.6`. It waits up to 30 minutes for the cycles that run, moves the factory and lets it go on. When it ends with an error, it says whether the factory stays drained: put right what it names and run the same command again. It worked when `sudo industry status --state /var/lib/industry/state/loop` has a line `tehas v2.4.0-alpha.6` below the factory's name. Then make the same change of `tag` in the settings repository.
+
+3. **Reading over HTTPS, only if you want it:** step 3 under v2.4.0-alpha.5 below.
+
+4. **From v2.4.0-alpha.1 alone:** steps 3 and 4 under v2.4.0-alpha.2 below, and what it says in step 2 of `TEHAS_MCP_CHECKOUT`.
+
+**From v2.3.6**
+
+The steps are the thirteen under v2.4.0-alpha.1 below, with "Only if you have it" and the way back. They are for a host on industry v2.3.6 whose factories run tehas v2.3.6; a host on an older 2.3 goes there first. The names that differ are listed under v2.4.0-alpha.2 below. Read `v2.4.0-alpha.6` there wherever it says `v2.4.0-alpha.2`, `v2.3.6` for industry `v2.3.3`, and `v2.3.6` for tehas `v2.3.2`.
+
+- A script that gives `sudo industry init` a path to the settings repository such as `./settings` gives the whole path now.
+
+### Known issues
+
+- Where `TEHAS_BRANCH` names another branch than the default one, the factory does not refresh a pull request that conflicts, and its merge does not close the issue. Do both by hand (tehas-app/tehas-factory#6100).
+- The millwright can still take two stops on a red check for the same one, whatever was red in it. Read the park comment before you act on its word.
+
 ## v2.4.0-alpha.5 (2026-12-31)
 
 The next alpha of industry 2.4 after v2.4.0-alpha.3, for those who build it with us. Do not run it on a host you need: 2.3 is the version for that. No real run was made with it: no new installation, no upgrade of a host or a factory, no way back.

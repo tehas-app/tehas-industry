@@ -57,7 +57,7 @@ const WORDS: [&str; 4] = ["owner", "repo", "commit", "file"];
 /// parser reads as one such as `0x7f.0.0.1`, names no host. A trailing
 /// dot and a name without a dot are no plain domain, of a row or of a
 /// file (tehas-app/tehas-factory#5087).
-fn is_domain(h: &str) -> bool {
+pub fn is_domain(h: &str) -> bool {
     h.contains('.')
         && h.split('.').all(|label| {
             !label.is_empty()

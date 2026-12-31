@@ -4,7 +4,7 @@
 # says what the commands, the states and the signs mean, and what may not be left out.
 # The commit below is the factory's whose programs played it last. A pull of another kit makes a
 # test red until they have played it again.
-# played by tehas-app/tehas-factory@13e1e8b9d73abbefcf9b67b88d87c1d9802d5f14
+# played by tehas-app/tehas-factory@36c454b80e75ac7c93d74cea309e3ed248fb21b0
 # Six parts with a tab between them. The last is "yes" where the factory's programs play the
 # line, or why they do not: "no: ..." or "later: ...".
 #
@@ -257,7 +257,7 @@ start	ahead	78	-	word=ahead written current / good*2	yes
 start	missing	78	-	word=missing current / good*2	yes
 start	time-broken	78	-	word=missing current / good*2	yes
 start	clock	waits	-	word=clock written current / good*2	yes
-start	full	1	-	word=good written current / good*2	yes
+start	full	opens	-	word=good written current / good*2	yes
 start	locked	1	-	word=good written current / good*2	yes
 start	refused	78	-	ends-1 / ends-1	yes
 start	no-home	78	-	word=good written current / good*2	yes
