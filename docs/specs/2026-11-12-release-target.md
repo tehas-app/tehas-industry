@@ -122,8 +122,9 @@ Obeya on or off (one code path, `queue::milestone::to_make` and
   one ends. When it has ended, the millwright's chat gets one note, with
   the tickets placed and each one left out with the reason, and each Obeya
   stream of the factory a `refill` event with the release's title and the
-  tickets placed. The Milestones view names those left out to people who
-  are signed in, until the next filling. When another release becomes the
+  tickets placed. The answer of the Milestones view has those left out for
+  people who are signed in, until the next filling; no page shows them yet.
+  When another release becomes the
   next one first, the rest of the filling is dropped, and the note says so.
 - **What a person took back stays.** A ticket of the backlog that a person
   took out of a milestone is placed in no release by a pass, at this
@@ -133,9 +134,13 @@ Obeya on or off (one code path, `queue::milestone::to_make` and
   that GitHub no longer names does. A ticket that was only filed in the
   backlog is free. What an applied plan of Auto release moved to the
   backlog is held out of the release that was planned, and is free for a
-  later one (`Releases.planned`).
+  later one (`Releases.planned`). An epic that is taken out of the release
+  before all its parts are in keeps them: none is moved after it, and those
+  that are in go back to it as strays do.
 - **A ticket that cannot be placed holds up no other.** After three passes
-  that failed on it, it is left out and named in the note. An outage of
+  that failed on it, it is left out and named in the note. A stray that
+  GitHub refused goes behind the others in the next pass
+  (`Releases.refused_strays`). An outage of
   GitHub ends the pass and counts against no ticket. When industry is not
   allowed to move any ticket at all, that is said once, and each pass tries
   again.

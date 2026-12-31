@@ -31,7 +31,7 @@ use crate::store::Store;
 mod filling;
 mod reach;
 
-pub use filling::{Event, Filling, Left, Planned, Waiting, Why};
+pub use filling::{Event, Filling, Left, Placed, Planned, Waiting, Why};
 use reach::{BumpState, By, Failed, Reach};
 
 /// Where a factory's milestones reach GitHub through tehas's ports: the
@@ -315,6 +315,10 @@ pub struct Releases {
     /// for every release but the one that was planned.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub planned: BTreeMap<u64, filling::Planned>,
+    /// The strays that the code host would not move, each with when it was tried last: the
+    /// others go before them.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub refused_strays: BTreeMap<u64, i64>,
     /// What is to be told of fillings, until a pass that went through hands it out.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unsaid: Vec<Refilled>,
@@ -1608,7 +1612,7 @@ impl Pass<'_> {
         }
         let backlog = slots.backlog.milestone();
         let kept = self.store.update_releases(factory, |r| {
-            r.forget_moved(&view, backlog);
+            r.forget_moved(&view, l.read_from, backlog);
             Ok(r.clone())
         })?;
         let filling = kept.filling.iter().flat_map(|f| &f.waiting);
@@ -1617,6 +1621,11 @@ impl Pass<'_> {
         // a part of an epic too.
         let mut strays = release::strays_except(&view, &slots, &skip);
         strays.retain(|w| !kept.stays.contains_key(&w.issue) && !filling.contains(&w.issue));
+        // One that was refused waits behind the others, the last tried last: they would
+        // have every place of each pass.
+        let mut refused = kept.refused_strays.clone();
+        refused.retain(|n, _| strays.iter().any(|w| w.issue == *n));
+        strays.sort_by_key(|w| refused.get(&w.issue).copied());
         // A few at a time, so a project made managed with hundreds of
         // tickets in no release does not spend the App's rate limit in
         // one pass. The rest wait for a sync that read these.
@@ -1629,6 +1638,15 @@ impl Pass<'_> {
                 r.slots_at = Some(r.slots_at.map_or(now, |t| t.max(now)));
                 Ok(())
             })?;
+        }
+        let keep_refused = |refused: &BTreeMap<u64, i64>| {
+            self.store.update_releases(factory, |r| {
+                r.refused_strays.clone_from(refused);
+                Ok(())
+            })
+        };
+        if refused != kept.refused_strays {
+            keep_refused(&refused)?;
         }
         for w in strays {
             let Some(m) = self.milestone(w.to) else {
@@ -1648,6 +1666,8 @@ impl Pass<'_> {
                 // One ticket's own: the others go on, and a later pass tries it again.
                 Err(e) => {
                     self.log(&e.said);
+                    refused.insert(w.issue, self.now);
+                    keep_refused(&refused)?;
                     skip.insert(w.issue);
                     was
                 }
@@ -1719,7 +1739,10 @@ impl Pass<'_> {
             .releases(&self.setup.factory)
             .ok()
             .and_then(|r| r.planned.get(&issue).cloned());
-        match self.gh.out_of_backlog(backlog, issue, m, planned).await? {
+        match (self.gh)
+            .out_of_backlog(backlog, issue, m, planned, None)
+            .await?
+        {
             reach::Turn::In { .. } => Ok(Ok(())),
             reach::Turn::Stays(why) => {
                 let there = why.stays();

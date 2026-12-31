@@ -682,17 +682,21 @@ impl Reach {
     /// Puts ticket `issue` of the backlog `from` in milestone `m`, as the App. Its moves
     /// and then the milestone it is in are read right before the write, through the same
     /// handle: one that a person took out of a milestone stays, and so does one that is
-    /// not in the backlog. The code host has no write that asks for the milestone as it
-    /// was, so what a person sets between that read and the write is written over.
+    /// not in the backlog. `epic`, where the ticket is a part of one, is read with it: one
+    /// that is not in `m` keeps the part out. The code host has no write that asks for the
+    /// milestone as it was, so what a person sets between that read and the write is
+    /// written over.
     pub(super) async fn out_of_backlog(
         &self,
         from: Version,
         issue: u64,
         m: u64,
         planned: Option<Planned>,
+        epic: Option<u64>,
     ) -> Result<Turn, Failed> {
         let what = format!("the milestone of #{issue}");
         let key = ticket_key(issue).ok_or_else(|| Failed::of(&what, Outcome::NotFound))?;
+        let epic = epic.and_then(ticket_key);
         self.write(&By::App, &what, move |h, a| {
             let stays = |why| Ok(Turn::Stays(why));
             let mut tickets = h.ticket_writes(a)?;
@@ -700,15 +704,29 @@ impl Reach {
                 Err(Outcome::NotFound) => return stays(Why::Gone),
                 got => got?,
             };
-            let read = tickets.several(std::slice::from_ref(&key)).pop();
-            let read = match read.map(|(_, got)| got) {
+            let to = TargetId::new(m.to_string());
+            let asked: Vec<TicketKey> = epic.iter().chain([&key]).cloned().collect();
+            let mut read = tickets.several(&asked);
+            let mut of = |key: &TicketKey| {
+                let at = read.iter().position(|(k, _)| k == key)?;
+                Some(read.swap_remove(at).1)
+            };
+            if let Some(epic) = &epic {
+                let stands = match of(epic) {
+                    None | Some(Err(Outcome::NotFound)) => None,
+                    Some(got) => got?.target,
+                };
+                if stands.is_none_or(|t| t.id != to) {
+                    return stays(Why::EpicOut);
+                }
+            }
+            let read = match of(&key) {
                 None | Some(Err(Outcome::NotFound)) => return stays(Why::Gone),
                 Some(got) => got?,
             };
             if read.state != TicketState::Open {
                 return stays(Why::Closed);
             }
-            let to = TargetId::new(m.to_string());
             let target = read.target.filter(|t| t.open != Some(false));
             if target.as_ref().is_some_and(|t| t.id == to) {
                 return Ok(Turn::In { now: false });
@@ -1305,6 +1323,7 @@ mod tests {
         let planned = |out_of| Planned {
             out_of,
             event: event.clone(),
+            kept_at: 0,
         };
         let word = |t: &Took<TicketEvent>, out_of| taken_back(t, Some(&planned(out_of)), 4);
         assert_eq!(word(&after, 4), Some(Why::Planned("jules".into())));
@@ -1324,7 +1343,11 @@ mod tests {
             t
         };
         let event = own_event(&plain(&before), &plain(&after), &to).expect("by its time");
-        let planned = Planned { out_of: 2, event };
+        let planned = Planned {
+            out_of: 2,
+            event,
+            kept_at: 0,
+        };
         let word = |t: &Took<TicketEvent>| taken_back(&plain(t), Some(&planned), 4);
         assert_eq!((word(&after), word(&again)), (None, hers));
         // Nothing new happened, or its time is not given.

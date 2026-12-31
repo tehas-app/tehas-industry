@@ -1110,7 +1110,7 @@ impl App {
         }
         let key = self.hold_person(person);
         let mut done: Vec<(u64, Version, u64)> = Vec::new();
-        let mut planned: BTreeMap<u64, Planned> = BTreeMap::new();
+        let mut planned = Vec::new();
         let mut failed = None;
         let mut signed_out = false;
         for w in writes {
@@ -1131,8 +1131,7 @@ impl App {
                     workshop_sync::milestones::place_planned(sites, key, w.issue, m.number)
                         .await
                         .map(|event| {
-                            let out_of = from.number;
-                            planned.extend(event.map(|event| (w.issue, Planned { out_of, event })));
+                            planned.extend(event.map(|event| (w.issue, from.number, event)));
                         })
                 }
                 None => workshop_sync::milestones::place(sites, key, w.issue, m.number).await,
@@ -1169,7 +1168,17 @@ impl App {
                 r.planned.remove(issue);
                 r.stays.remove(issue);
             }
-            r.planned.extend(planned);
+            // Behind the last move: a sync that began before this can lack that one.
+            let kept_at = net::now();
+            let of = |(issue, out_of, event)| {
+                let p = Planned {
+                    out_of,
+                    event,
+                    kept_at,
+                };
+                (issue, p)
+            };
+            r.planned.extend(planned.into_iter().map(of));
             Ok(())
         });
         if let Err(e) = kept {

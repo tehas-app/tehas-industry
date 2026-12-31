@@ -41,7 +41,7 @@ pub struct Filling {
     pub waiting: Vec<Waiting>,
     /// The tickets that are in the release.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub placed: Vec<u64>,
+    pub placed: Vec<Placed>,
     /// Those it would have taken and left out.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub left: Vec<Left>,
@@ -63,6 +63,15 @@ pub struct Waiting {
     /// The passes in which the code host would not place it.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub refused: u32,
+}
+
+/// A ticket that a filling put in the release.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Placed {
+    pub issue: u64,
+    /// The epic it is a part of.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub epic: Option<u64>,
 }
 
 #[expect(clippy::trivially_copy_pass_by_ref, reason = "serde gives a reference")]
@@ -109,6 +118,9 @@ pub struct Planned {
     /// The milestone it was planned out of, by number.
     pub out_of: u64,
     pub event: Event,
+    /// When this was kept, by our clock: a sync that began before it can have read the
+    /// ticket where the plan took it from.
+    pub kept_at: i64,
 }
 
 /// Why, in our own words: what the code host said is in the log alone.
@@ -133,6 +145,8 @@ pub enum Why {
     Unread,
     /// Another release became the next one first.
     Late,
+    /// Of an epic: it left the release before all its parts were in.
+    EpicOut,
 }
 
 impl Why {
@@ -165,6 +179,7 @@ impl Why {
             Why::Changed => "it changed while it was moved".into(),
             Why::Unread => "it could not be read whole".into(),
             Why::Late => "another release became the next one before its turn".into(),
+            Why::EpicOut => "it is not in the release any more, and its parts stay with it".into(),
         }
     }
 }
@@ -186,6 +201,14 @@ impl Filling {
         }
     }
 
+    /// The epic was taken out of the release after its turn: its parts that wait stay where
+    /// they are, and those that are in go back to it as strays do, so none is told as placed.
+    fn epic_out(&mut self, epic: u64) {
+        self.waiting.retain(|w| w.epic != Some(epic));
+        self.placed.retain(|p| p.epic != Some(epic));
+        self.leave(epic, Why::EpicOut);
+    }
+
     /// Every ticket still waiting left out: an epic stands for its parts.
     fn drop_all(&mut self, why: &Why) {
         while !self.waiting.is_empty() {
@@ -198,7 +221,7 @@ impl Filling {
         let says = !self.placed.is_empty() || !self.left.is_empty() || self.stuck.is_some();
         says.then(|| Refilled {
             release: self.release.clone(),
-            tickets: self.placed.clone(),
+            tickets: self.placed.iter().map(|p| p.issue).collect(),
             left: self.left.clone(),
             stuck: self.stuck.clone(),
         })
@@ -371,7 +394,9 @@ impl Pass<'_> {
             tried += 1;
             let mut stays = None;
             let planned = planned.get(&w.issue).cloned();
-            let turn = self.gh.out_of_backlog(f.from, w.issue, f.into, planned);
+            // An epic goes before its parts, so that of a part is in the release by now.
+            let with = w.epic.filter(|_| !w.is_epic());
+            let turn = (self.gh).out_of_backlog(f.from, w.issue, f.into, planned, with);
             match turn.await {
                 Ok(Turn::In { now }) => {
                     moved += usize::from(now);
@@ -379,7 +404,18 @@ impl Pass<'_> {
                     f.stuck = None;
                     f.waiting.remove(at);
                     if !w.is_epic() {
-                        f.placed.push(w.issue);
+                        f.placed.push(Placed {
+                            issue: w.issue,
+                            epic: w.epic,
+                        });
+                    }
+                }
+                Ok(Turn::Stays(Why::EpicOut)) => {
+                    if let Some(epic) = with {
+                        // Those of this epic that stand before it go too.
+                        let others = |w: &&Waiting| w.epic != Some(epic);
+                        at = f.waiting[..at].iter().filter(others).count();
+                        f.epic_out(epic);
                     }
                 }
                 Ok(Turn::Stays(why)) => {
@@ -460,8 +496,9 @@ impl Filling {
 }
 
 impl Releases {
-    /// Forgets why a ticket is in the backlog once it is not there any more.
-    pub(super) fn forget_moved(&mut self, view: &View, backlog: Version) {
+    /// Forgets why a ticket is in the backlog once it is not there any more, by the `view`
+    /// of a sync that began at `read_from`.
+    pub(super) fn forget_moved(&mut self, view: &View, read_from: i64, backlog: Version) {
         let there = |n: &u64| {
             let part = |e: &queue::Epic| e.parts.iter().any(|p| p.issue == *n);
             let open = view.loose.contains_key(n)
@@ -470,6 +507,7 @@ impl Releases {
             open && at.is_none_or(|v| v.milestone() == backlog.milestone())
         };
         self.stays.retain(|n, _| there(n));
-        self.planned.retain(|n, _| there(n));
+        self.planned
+            .retain(|n, p| read_from <= p.kept_at || there(n));
     }
 }

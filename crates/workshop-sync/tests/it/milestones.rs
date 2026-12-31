@@ -2797,6 +2797,123 @@ async fn a_part_that_a_person_took_back_does_not_follow_its_epic() {
     assert_eq!(s.releases("acme-web").unwrap().stays.len(), 0);
 }
 
+/// The harm: an outage cut the filling behind the epic and its first part, a person took the
+/// epic back, and the next pass went on with its parts. None goes in behind her, the one
+/// that is in goes back to its epic, and the note names none of them as placed.
+#[tokio::test]
+async fn the_parts_of_an_epic_that_a_person_took_back_halfway_stay_with_it() {
+    let d = dir("filling-epic-back");
+    // The epic alone, and whole as Obeya moves it.
+    for back in [vec![40u64], vec![40, 41, 42]] {
+        let s = Store::open(&d.path().join(format!("{}.db", back.len()))).unwrap();
+        let cut = |f: Faulty<FakeSite>| f.on(SET, Fault::Unreachable).after(2).times(1);
+        let r = due_a_refill(&s, cut).await;
+        r.epic(40, "epic: the board", Some(3), &[41, 42]);
+        open_tickets(&r, [41, 42], Some(3));
+        r.clear();
+        let l = an_epic("0.12.0", ["0.12.0", "0.12.0"], 2050);
+        let failed = keep_with(&r.sites(), &kept(), &s, 2100, Some(&l)).await;
+        assert!(failed.is_err(), "{failed:?}");
+        assert_eq!(by_app(&r), [(40, 4), (41, 4)]);
+        for n in &back {
+            place(&r.sites(), key(ALICE), *n, 3).await.unwrap();
+        }
+        r.clear();
+        let mut at = std::collections::BTreeMap::from([
+            (41u64, if back.len() == 1 { 4 } else { 3 }),
+            (42, 3),
+        ]);
+        let (mut wrote, mut got) = (Vec::new(), Vec::new());
+        for now in [2200, 2300, 2400] {
+            let part = |n: u64| if at[&n] == 4 { "0.11.0" } else { "0.12.0" };
+            let l = an_epic("0.12.0", [part(41), part(42)], now - 50);
+            let (_, told) = keep_with(&r.sites(), &kept(), &s, now, Some(&l))
+                .await
+                .unwrap();
+            got.extend(unnamed(told));
+            at.extend(by_app(&r));
+            wrote.extend(by_app(&r));
+            r.clear();
+        }
+        let home = if back.len() == 1 {
+            vec![(41, 3)]
+        } else {
+            vec![]
+        };
+        assert_eq!(wrote, home, "{back:?}");
+        assert_eq!(got, [told(&[], vec![left(40, Why::EpicOut)])], "{back:?}");
+    }
+}
+
+/// The harm: a plan is applied while a pass is under way whose sync read the queue before
+/// it, and that pass forgets it: the tickets count as taken back by a person for good.
+#[tokio::test]
+async fn a_sync_older_than_a_plan_does_not_forget_it() {
+    let d = dir("filling-plan-older-sync");
+    let s = store(&d);
+    let r = three(&s).await;
+    open_tickets(&r, [30], Some(3));
+    place(&r.sites(), key(ALICE), 30, 2).await.unwrap();
+    let event = place_planned(&r.sites(), key(ALICE), 30, 3).await.unwrap();
+    s.update_releases("acme-web", |k| {
+        let planned = Planned {
+            out_of: 2,
+            event: event.clone().expect("the event of the plan's move"),
+            kept_at: 1990,
+        };
+        k.planned.insert(30, planned);
+        Ok(())
+    })
+    .unwrap();
+    // A sync of the same second can have begun before it.
+    for (read_from, now, stands) in [(1950, 2000, true), (1990, 2100, true), (1991, 2200, false)] {
+        let l = lineup(&[(30, Some("0.10.0"))], read_from);
+        keep_with(&r.sites(), &kept(), &s, now, Some(&l))
+            .await
+            .unwrap();
+        let kept = s.releases("acme-web").unwrap().planned;
+        assert_eq!(kept.contains_key(&30), stands, "{read_from}: {kept:?}");
+    }
+}
+
+/// Strays that the code host refuses for good have not every place of each pass: more of
+/// them than there are places keep no other ticket out of the backlog.
+#[tokio::test]
+async fn strays_that_are_refused_let_the_others_go_first() {
+    let d = dir("strays-refused-many");
+    let s = store(&d);
+    let refused: Vec<u64> = (100..).take(queue::WRITES_PER_PASS + 5).collect();
+    let r = due_a_refill(&s, |f| {
+        refused.iter().fold(f, |f, n| {
+            let one = Item::Ticket(TicketKey::Number(NonZeroU64::new(*n).unwrap()));
+            f.on(SET, Fault::Refused(Refusal::Invalid)).only(one)
+        })
+    })
+    .await;
+    open_tickets(&r, refused.iter().copied().chain([200]), None);
+    r.clear();
+    let loose: Vec<(u64, Option<&str>)> = refused
+        .iter()
+        .map(|n| (*n, None))
+        .chain([(200, None)])
+        .collect();
+    for (now, went) in [(2100, false), (2500, true), (2900, true)] {
+        let l = lineup(&loose, now - 50);
+        keep_with(&r.sites(), &kept(), &s, now, Some(&l))
+            .await
+            .unwrap();
+        assert_eq!(by_app(&r).contains(&(200, 3)), went, "{now}");
+    }
+    let kept = s.releases("acme-web").unwrap().refused_strays;
+    assert_eq!(
+        kept.keys().copied().collect::<Vec<_>>(),
+        refused,
+        "each was tried"
+    );
+    // The one that was tried longest ago has the next turn, so none is left at the first.
+    assert_eq!(kept.values().min(), Some(&2500), "{kept:?}");
+}
+
 /// Parts that a person took back have none of the few places for strays that a pass has:
 /// more of them than there are places keep no other ticket out of the backlog.
 #[tokio::test]
@@ -2912,6 +3029,7 @@ async fn a_plan_keeps_a_ticket_out_of_its_own_release_alone() {
         let planned = |out_of| Planned {
             out_of,
             event: event.clone().expect("the event of the plan's move"),
+            kept_at: 2000,
         };
         if by_hand {
             // In the same second, as the world's clock stands still.
