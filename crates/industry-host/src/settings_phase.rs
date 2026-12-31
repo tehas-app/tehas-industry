@@ -73,6 +73,13 @@ fn by_ssh(url: &str) -> bool {
     url.starts_with("git@") || url.starts_with("ssh://")
 }
 
+/// Whether git reads `url` as a path that does not begin at the root. It is a path
+/// where no `://` stands in it and no `:` before its first `/`.
+fn in_a_folder(url: &str) -> bool {
+    let first = url.split('/').next().unwrap_or(url);
+    !(url.starts_with('/') || url.contains("://") || first.contains(':'))
+}
+
 fn key(l: &Layout) -> PathBuf {
     l.home().join(".ssh/settings")
 }
@@ -97,6 +104,16 @@ fn checkout<R: HostRunner, P: Prompt>(
     if ok(r, "test", &s(&["-d", &format!("{at}/.git")])) {
         say("the settings checkout: already there");
         return Ok(None);
+    }
+    if in_a_folder(&a.settings_url) {
+        // Not said back: `<token>@<host>/<owner>/<name>` is such a path to git.
+        return Err(
+            "settings_url, the address of the settings repository, is a path without its \
+             beginning, and industry does not know the folder that it is in: give it from the \
+             root, such as /srv/settings.git, in /etc/industry/init.toml or with init \
+             --preseed FILE"
+                .to_owned(),
+        );
     }
     let key_path = key(l).display().to_string();
     if by_ssh(&a.settings_url) {
@@ -131,7 +148,11 @@ fn checkout<R: HostRunner, P: Prompt>(
         }
     }
     let ssh = format!("core.sshCommand={}", ssh_command(l));
+    // Git asks first where it stands, and industry may not look into the folder
+    // that the person started `init` in, such as one in a home that is private.
     let reach = s(&git_argv(&[
+        "-C",
+        "/",
         "-c",
         &ssh,
         "ls-remote",
@@ -168,6 +189,8 @@ fn checkout<R: HostRunner, P: Prompt>(
         "clone the settings",
         USER,
         &s(&git_argv(&[
+            "-C",
+            "/",
             "clone",
             "--quiet",
             "--config",
