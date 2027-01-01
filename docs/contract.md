@@ -3275,8 +3275,7 @@ takes the sign-in alone (`sign_in_with(auth)`), with no `Gh`.
 `approvals`, and `scripts/factory`'s sweep, `park-evidence` and `chain`,
 read and write through tehas's ports (I4 slice 16) as the operator's `gh`
 login (`Actor::Operator`, on github-client's `GhLogin`, which asks
-`gh auth token` once and builds slice 12's operator site), on
-`MW_GITHUB_API`'s root in tests. `overlap` reads the issue's blueprint,
+`gh auth token` once and builds slice 12's operator site). `overlap` reads the issue's blueprint,
 `Board::open_work` of the open issues carrying `tehas:running` or
 `tehas:ready` and `Board::open_changes` with each one's files; `stuck`
 and `titles` read `Board::open_changes` with the issues each closes,

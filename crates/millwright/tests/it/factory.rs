@@ -18,7 +18,6 @@ use tehas_ports::fake::{BoardOp, Fault, Op, World};
 use testing::{TestDir, write_exe};
 
 use crate::seam;
-use crate::unreached::NOWHERE;
 
 const SSH: &str = r#"#!/usr/bin/env bash
 printf '%s\n' "$*" >>"$STUB/ssh.log"
@@ -233,7 +232,6 @@ impl F {
             .env("HOME", self.dir.join("local"))
             .env("PATH", self.path())
             .env("STUB", &*self.dir)
-            .env("MW_GITHUB_API", NOWHERE)
             .env("MW_FACTORY", "")
             .env("MW_FACTORY_FILE", self.dir.join("other/t1.env"))
             .current_dir(&*self.dir);

@@ -133,10 +133,6 @@ fn run_with(dir: &Path, path: &str, args: &[&str]) -> Output {
         .env("HOME", dir)
         .env("PATH", path)
         .env("MW_FACTORY_FILE", dir.join("local.env"))
-        .env(
-            "MW_GITHUB_API",
-            std::fs::read_to_string(dir.join("api")).unwrap(),
-        )
         .output()
         .unwrap()
 }

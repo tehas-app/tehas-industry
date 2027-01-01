@@ -60,7 +60,7 @@ const WAYS: [Way; 2] = [Way::Script, Way::Binary];
 
 struct Rig {
     dir: TestDir,
-    fake: Fake,
+    _fake: Fake,
     way: Way,
     settings: Vec<(&'static str, String)>,
 }
@@ -82,7 +82,7 @@ impl Rig {
         ];
         Rig {
             dir,
-            fake,
+            _fake: fake,
             way,
             settings,
         }
@@ -129,8 +129,7 @@ impl Rig {
                 c
             }
         };
-        cmd.env("MW_GITHUB_API", &self.fake.url)
-            .env_remove("MW_FACTORY_FILE")
+        cmd.env_remove("MW_FACTORY_FILE")
             .env_remove("MW_CONFIG_DIR")
             .env_remove("MW_SETTINGS_DIR")
             .env("HOME", self.dir.join("home"))

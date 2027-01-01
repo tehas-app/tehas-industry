@@ -154,7 +154,7 @@ struct Mem {
     dir: TestDir,
     db: PathBuf,
     /// A GitHub that answers no request: no verb but `ask` reads it.
-    fake: Fake,
+    _fake: Fake,
     /// What it says of a number: missing is an open issue.
     github: Arc<Mutex<HashMap<u64, Node>>>,
     /// While set, it answers nothing it can read.
@@ -184,7 +184,7 @@ impl Mem {
         Mem {
             dir,
             db,
-            fake,
+            _fake: fake,
             github: Arc::default(),
             down: Arc::new(AtomicBool::new(false)),
             asked: Arc::default(),
@@ -217,7 +217,6 @@ impl Mem {
                     std::env::var("PATH").unwrap_or_default()
                 ),
             ),
-            ("MW_GITHUB_API", self.fake.url.clone()),
             ("MW_REPO", "o/r".to_owned()),
             ("HOME", self.dir.display().to_string()),
             ("MW_FACTORY", f.name.to_owned()),

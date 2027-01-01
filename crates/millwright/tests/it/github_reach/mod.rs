@@ -1,6 +1,5 @@
-//! A fake GitHub for the tests that run `industry-millwright`: a server the
-//! binary reaches through `MW_GITHUB_API`, and a `gh` on its PATH that gives
-//! the ambient token and nothing else.
+//! A fake GitHub for the tests that run `industry-millwright`: a server,
+//! and a `gh` on its PATH that gives the ambient token and nothing else.
 
 use std::path::Path;
 
