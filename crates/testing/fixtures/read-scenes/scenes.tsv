@@ -4,7 +4,7 @@
 # says what the commands, the states and the signs mean, and what may not be left out.
 # The commit below is the factory's whose programs played it last. A pull of another kit makes a
 # test red until they have played it again.
-# played by tehas-app/tehas-factory@36c454b80e75ac7c93d74cea309e3ed248fb21b0
+# played by tehas-app/tehas-factory@455b059e1813f737b00427fdebaf6ec204f5a150
 # Six parts with a tab between them. The last is "yes" where the factory's programs play the
 # line, or why they do not: "no: ..." or "later: ...".
 #

@@ -296,14 +296,22 @@ pub(crate) fn timed(seconds: u32, program: impl AsRef<std::ffi::OsStr>) -> Comma
 /// it, with its exit status: 127 for one that could not be started. Its own end
 /// ends the wait, whatever it left running.
 pub(crate) fn output(cmd: &mut Command) -> (i32, String) {
+    let (rc, said, _) = output_and_end(cmd);
+    (rc, said)
+}
+
+/// [`output`], and whether the output ended with the command. Where it did not, an
+/// empty answer is no proof that there was nothing to say.
+pub(crate) fn output_and_end(cmd: &mut Command) -> (i32, String, bool) {
     match call::out_until_its_end(cmd) {
-        Ok((rc, said)) => (
+        Ok((rc, said, whole)) => (
             rc,
             String::from_utf8_lossy(&said)
                 .trim_end_matches('\n')
                 .to_string(),
+            whole,
         ),
-        Err(_) => (127, String::new()),
+        Err(_) => (127, String::new(), false),
     }
 }
 

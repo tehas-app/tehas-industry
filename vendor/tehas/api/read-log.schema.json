@@ -51,6 +51,10 @@
     "text": {
       "description": "The masked text. Empty when bytes is 0.",
       "type": "string"
+    },
+    "unfinished": {
+      "description": "True when the last line of a log that is still written had no end yet. It is not in the text nor in size; a later read has it. Left out otherwise.",
+      "type": "boolean"
     }
   }
 }
