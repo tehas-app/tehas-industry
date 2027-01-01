@@ -2388,7 +2388,11 @@ fn the_wires_faults_are_named_errors() {
     ]);
     assert_eq!(g.request(item("1")), Err(Error::Timeout(WSent::Maybe)));
     assert_eq!(g.request(item("2")), Err(Error::TooLarge));
+    let told = g.records()[1].decision;
+    assert_eq!(told, Decision::Failed(Fault::TooLarge));
     assert_eq!(g.request(item("3")), Err(Error::Unavailable(WSent::No)));
+    // An answer past the cap that the wire hands over all the same is
+    // recorded as one that the wire refused itself.
     let limits = Limits {
         answer: 4,
         ..Limits::default()
@@ -2397,6 +2401,7 @@ fn the_wires_faults_are_named_errors() {
     g.begin(reads(), soon(), None).unwrap();
     g.wire_mut().script.push_back(Ok(ok(b"12345")));
     assert_eq!(g.request(item("1")), Err(Error::TooLarge));
+    assert_eq!(g.records()[0].decision, told);
 }
 
 /// The gate checks the answer for the token of every hop of the request,

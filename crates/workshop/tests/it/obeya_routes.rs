@@ -1105,6 +1105,10 @@ struct Runs {
     status: Mutex<Value>,
     /// What is in doubt of each ticket's runs.
     doubts: Mutex<Vec<factory_read::Doubt>>,
+    /// How many logs each run left that its list does not have.
+    left_out: Mutex<BTreeMap<String, u64>>,
+    /// Why the factory gives no run in full, where it gives none.
+    refuses: Mutex<Option<String>>,
 }
 
 /// 406's console: colour, a progress line, and secrets.
@@ -1136,6 +1140,8 @@ impl Default for Runs {
             reads: Mutex::default(),
             later: Mutex::default(),
             doubts: Mutex::default(),
+            left_out: Mutex::default(),
+            refuses: Mutex::default(),
             status: Mutex::new(
                 json!({"api": 1, "status": "pass", "time": "2026-11-21T09:30:00Z",
                 "cycles": [{"issue": 406, "running": true, "step": "implement",
@@ -1230,12 +1236,16 @@ impl workshop::Consoles for Runs {
 
     fn session<'a>(&'a self, id: &'a str) -> Fut<'a, factory_api::mcp::SessionDetail> {
         Box::pin(async move {
+            if let Some(why) = self.refuses.lock().unwrap().clone() {
+                return Err(why);
+            }
             let logs = if self.logs.lock().unwrap().contains_key(id) {
                 json!([{"file": "console", "bytes": 1}])
             } else {
                 json!([])
             };
-            typed(json!({"id": id, "logs": logs}))
+            let left = self.left_out.lock().unwrap().get(id).copied();
+            typed(json!({"id": id, "logs": logs, "logsLeftOut": left}))
         })
     }
 
@@ -7742,6 +7752,48 @@ async fn a_session_console_hides_secrets_and_escapes() {
     );
     assert!(!body.to_string().contains("ghp_"));
     assert!(!body.to_string().contains("eyJ"));
+}
+
+/// Harm: a person reads that the ticket has no run with a console, and the factory has
+/// one that it cannot give, or cannot give now.
+#[tokio::test]
+async fn a_console_that_the_factory_does_not_give_is_not_said_to_be_none() {
+    let r = rig().await;
+    let session = r.session().await;
+    for s in r.runs.sessions.lock().unwrap().get_mut(&406).unwrap() {
+        s["ended"] = json!("2026-11-21T10:00:00Z");
+    }
+    let look = || r.obeya(&session, "GET", "ticket/406/session", None);
+
+    let busy = "factory_session: 503 busy";
+    *r.runs.refuses.lock().unwrap() = Some(busy.to_owned());
+    let (status, body) = look().await;
+    assert_eq!(status, 502, "{body}");
+    assert_eq!(body["title"], "The console could not be read.");
+    *r.runs.refuses.lock().unwrap() = None;
+
+    // The list has no console, and a log is left out of it.
+    r.runs.logs.lock().unwrap().remove("work-406-2");
+    let left_out = |n| {
+        let mut left = r.runs.left_out.lock().unwrap();
+        left.insert("work-406-2".to_owned(), n);
+    };
+    left_out(1);
+    let (status, body) = look().await;
+    assert_eq!(status, 502, "{body}");
+    assert_eq!(
+        body["title"],
+        "The console could not be read. It is not shown because the factory left out a log \
+         of this run that it cannot give, and that may be the console."
+    );
+    left_out(0);
+    assert_eq!(look().await, (200, json!({"run": null})));
+
+    // One that is in the list is shown, whatever else is left out.
+    left_out(1);
+    r.runs.console("the end\n");
+    let (status, body) = look().await;
+    assert_eq!((status, &body["text"]), (200, &json!("the end\n")));
 }
 
 #[tokio::test]

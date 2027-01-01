@@ -58,7 +58,7 @@ fn update_seconds(value: Option<&str>) -> Result<u64, String> {
         return Ok(UPDATE.default);
     }
     tehas_core::settings::rules::check(UPDATE.name, v)
-        .map_err(|why| format!("{} is not valid: {why}", UPDATE.name))?;
+        .map_err(|why| tehas_core::settings::invalid(UPDATE.name, &why))?;
     Ok(v.parse().unwrap_or(UPDATE.default))
 }
 

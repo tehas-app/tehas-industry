@@ -155,11 +155,11 @@
           "type": "string"
         },
         "logs": {
-          "description": "The logs it left. Empty when it left none.",
+          "description": "The logs it left that /v1/runs/{id}/logs/{file} serves. Empty when there is none.",
           "items": {
             "properties": {
               "bytes": {
-                "description": "The size of the log's file in bytes. The size of the masked log is another: /v1/runs/{id}/logs/{file} gives it.",
+                "description": "The size of the masked log in bytes, the size that /v1/runs/{id}/logs/{file} gives.",
                 "type": "integer",
                 "minimum": 0
               },
@@ -184,6 +184,10 @@
             ]
           },
           "type": "array"
+        },
+        "logsLeftOut": {
+          "description": "The logs it left that are not in logs, because /v1/runs/{id}/logs/{file} does not serve them: one is too large, or its file is gone. Left out when none.",
+          "type": "integer"
         },
         "oomKills": {
           "description": "Processes killed for memory.",

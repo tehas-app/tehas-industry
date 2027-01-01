@@ -466,5 +466,15 @@ field requires.industry
 # Whether a search read all the logs asked for.
 tool factory_search answer whole
 
+# Whether the last line of a log that is still written was left out.
+tool factory_log answer unfinished
+field read-log.unfinished
+
 # The older name of providerOutage, which v2.4.0-alpha.3 had. Deprecated: it goes in 3.0.
 field read-stop.provider
+
+# With the masked sizes of the logs of a run.
+field read-run.run.logsLeftOut
+tool factory_session answer session.logsLeftOut
+# The question of pi-rukas 3.4 before a cycle merges.
+flag gh issue list --label

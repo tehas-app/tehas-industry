@@ -2,9 +2,10 @@
 //! host that develops tehas. It changes nothing when the checkout has local
 //! changes, is not on the default branch of origin, or cannot be fast-forwarded.
 
-use super::{output, say, tell, timed, Host, Mode, Plan};
+use super::{output, output_and_end, say, tell, timed, Host, Mode, Plan};
 use crate::store::merged;
 use std::process::{Command, Stdio};
+use tehas_core::call;
 use tehas_core::git_call::{self, At};
 use tehas_core::plugin::hosts::shipped;
 use tehas_core::release;
@@ -47,6 +48,16 @@ fn asked(checkout: &str, words: &[&str]) -> String {
         said
     } else {
         String::new()
+    }
+}
+
+/// What git status printed. Err, as the end of a sentence: it failed, or its output did not
+/// end with it, for no words of such an answer are no proof that nothing was changed.
+fn changes(status: &mut Command) -> Result<String, String> {
+    match output_and_end(status) {
+        (0, said, true) => Ok(said),
+        (0, _, false) => Err(format!("gave no answer ({})", call::HELD)),
+        _ => Err("failed".to_string()),
     }
 }
 
@@ -125,13 +136,15 @@ pub(crate) fn pull(host: &Host, plan: &mut Plan) -> u8 {
         return 1;
     }
 
-    let (rc, changes) = output(git(checkout).args(["status", "--porcelain"]));
-    if rc != 0 {
-        tell(&format!(
-            "checkout: git status failed in {checkout}; nothing was changed"
-        ));
-        return 1;
-    }
+    let changes = match changes(git(checkout).args(["status", "--porcelain"])) {
+        Ok(changes) => changes,
+        Err(why) => {
+            tell(&format!(
+                "checkout: git status {why} in {checkout}; nothing was changed"
+            ));
+            return 1;
+        }
+    };
     if !changes.is_empty() {
         tell(&format!(
             "checkout: {checkout} has local changes; nothing was changed"
@@ -323,6 +336,15 @@ mod tests {
         let mut plan = Plan::default();
         assert_eq!(pull(&host(&d.0), &mut plan), 1);
         assert_eq!(head(&checkout), before);
+    }
+
+    #[test]
+    fn a_status_whose_output_did_not_end_is_no_clean_checkout() {
+        let asked = |script: &str| changes(Command::new("sh").args(["-c", script]));
+        assert_eq!(asked(":"), Ok(String::new()));
+        assert_eq!(asked("echo ' M a'"), Ok(" M a".into()));
+        assert_eq!(asked("exit 128"), Err("failed".into()));
+        assert!(asked("sleep 60 &").is_err_and(|why| why.contains(call::HELD)));
     }
 
     #[test]
