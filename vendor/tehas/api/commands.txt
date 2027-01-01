@@ -112,7 +112,7 @@ gh api graphql --hostname -F -f
 gh issue comment --body-file
 gh issue create --body-file --label --title
 gh issue edit --add-label --body-file --remove-label
-gh issue list --json --limit --search --state
+gh issue list --json --label --limit --search --state
 gh issue view --json
 gh label create --color --description --force
 gh label list --json --limit

@@ -379,18 +379,57 @@ pub fn place_program(
         )
         .map_err(|e| format!("{}: {e}", at.display()))?;
     }
-    if dir.exists() {
-        std::fs::remove_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    }
-    if let Some(p) = dir.parent() {
-        files::make_open_folders(p).map_err(|e| format!("{}: {e}", p.display()))?;
-    }
-    std::fs::rename(&fresh, &dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    put_in_place(&fresh, &dir, members.keys(), to_disk)?;
     say(&format!(
         "{}: the pinned adapter program, hashed where it runs",
         dir.display()
     ));
     Ok(true)
+}
+
+/// The folder `fresh`, which holds `members`, put at `dir`: all of it on the disk
+/// before it takes its place, and its name after. `to_disk` writes out one file or folder.
+fn put_in_place<'a>(
+    fresh: &Path,
+    dir: &Path,
+    members: impl Iterator<Item = &'a String>,
+    to_disk: impl Fn(&Path) -> std::io::Result<()>,
+) -> Result<(), String> {
+    write_out(fresh, members, &to_disk)?;
+    if dir.exists() {
+        std::fs::remove_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    let parent = dir.parent().unwrap_or(dir);
+    files::make_open_folders(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    std::fs::rename(fresh, dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    write_names(dir, &to_disk)
+}
+
+fn to_disk(at: &Path) -> std::io::Result<()> {
+    std::fs::File::open(at)?.sync_all()
+}
+
+/// Each of `members` in `dir`, then the folders they are in, written out by `to_disk`.
+fn write_out<'a>(
+    dir: &Path,
+    members: impl Iterator<Item = &'a String>,
+    to_disk: &impl Fn(&Path) -> std::io::Result<()>,
+) -> Result<(), String> {
+    let written = |at: &Path| to_disk(at).map_err(|e| format!("{}: {e}", at.display()));
+    let mut folders = BTreeSet::from([dir.to_owned()]);
+    for member in members {
+        written(&dir.join(member))?;
+        let inside = Path::new(member).ancestors().skip(1);
+        folders.extend(inside.map(|f| dir.join(f)));
+    }
+    folders.iter().rev().try_for_each(|f| written(f))
+}
+
+/// The folders above `dir` written out by `to_disk`, up to the one that industry's own
+/// is in: a run that stands the first adapter makes them too.
+fn write_names(dir: &Path, to_disk: &impl Fn(&Path) -> std::io::Result<()>) -> Result<(), String> {
+    let mut above = dir.ancestors().skip(1).take(3);
+    above.try_for_each(|at| to_disk(at).map_err(|e| format!("{}: {e}", at.display())))
 }
 
 /// The pinned members from the files this host keeps, read whole: the
@@ -630,12 +669,36 @@ pub fn settings_repo(url: &str) -> Result<String, String> {
 /// make: the old program cannot know the new release's pin, and would
 /// take the folder the units run on. True when a folder was taken away.
 pub fn take_installer_folder_away(l: &Layout, own_tag: &str, pin: &Pin) -> bool {
+    installer_folder_away(l, own_tag, pin, &to_disk)
+}
+
+fn installer_folder_away(
+    l: &Layout,
+    own_tag: &str,
+    pin: &Pin,
+    to_disk: &impl Fn(&Path) -> std::io::Result<()>,
+) -> bool {
     let installer = program_dir(l, own_tag);
     let home = program_dir(l, &pin.tag);
-    if installer == home || !folder_holds(&home, pin) || !folder_endures(&home, pin) {
+    if installer == home || !installer.exists() || !stands_for_good(&home, pin, to_disk) {
         return false;
     }
     std::fs::remove_dir_all(&installer).is_ok()
+}
+
+/// Whether the folder of the pin stands, answers the pin, ends its members runnable and
+/// is on the disk. What it reads like comes from memory, so it is written out here,
+/// whoever put it there: with its source gone, a power cut would else leave the host
+/// no adapter program at all. Where it cannot be written out, the source stays.
+fn stands_for_good(
+    home: &Path,
+    pin: &Pin,
+    to_disk: &impl Fn(&Path) -> std::io::Result<()>,
+) -> bool {
+    folder_holds(home, pin)
+        && folder_endures(home, pin)
+        && write_out(home, pin.files.keys(), to_disk).is_ok()
+        && write_names(home, to_disk).is_ok()
 }
 
 /// The sweep the upgrade may not make, made by the one who knows both
@@ -648,12 +711,18 @@ pub fn take_installer_folder_away(l: &Layout, own_tag: &str, pin: &Pin) -> bool 
 /// check fails may put that release back, so it stays until the upgrade has
 /// settled. True when a source was taken away.
 pub fn sweep_sources(l: &Layout, pin: &Pin, own_tag: Option<&str>) -> bool {
-    let mut swept = own_tag.is_some_and(|tag| take_installer_folder_away(l, tag, pin));
+    sweep(l, pin, own_tag, &to_disk)
+}
+
+fn sweep(
+    l: &Layout,
+    pin: &Pin,
+    own_tag: Option<&str>,
+    to_disk: &impl Fn(&Path) -> std::io::Result<()>,
+) -> bool {
+    let mut swept = own_tag.is_some_and(|tag| installer_folder_away(l, tag, pin, to_disk));
     let home = program_dir(l, &pin.tag);
-    if folder_holds(&home, pin)
-        && folder_endures(&home, pin)
-        && matches!(flat_members(l, pin), Some(Ok(_)))
-    {
+    if matches!(flat_members(l, pin), Some(Ok(_))) && stands_for_good(&home, pin, to_disk) {
         swept |= std::fs::remove_file(l.bin().join(ADAPTER_FILES)).is_ok();
     }
     swept
@@ -1233,4 +1302,106 @@ fn systemctl(verb: &str, flags: &[&str], unit: &str) -> Vec<String> {
         .into_iter()
         .map(str::to_owned)
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ADAPTER_FILES, parse_pin, program_dir, put_in_place, sha256_hex, sweep};
+    use provision::layout::Layout;
+    use std::cell::RefCell;
+
+    #[test]
+    fn a_placed_folder_is_on_the_disk_before_it_takes_its_place_and_its_name_after() {
+        let d = testing::TestDir::new("industry-adapter-to-disk");
+        let (fresh, dir) = (
+            d.join("lib/own/adapter/v1.new"),
+            d.join("lib/own/adapter/v1"),
+        );
+        let members = ["program".to_owned(), "kit/bin/tool".to_owned()];
+        std::fs::create_dir_all(fresh.join("kit/bin")).unwrap();
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("old"), "old").unwrap();
+        for m in &members {
+            std::fs::write(fresh.join(m), "new").unwrap();
+        }
+        // What was written out, and whether the old folder still stood then.
+        let out = RefCell::new(Vec::new());
+        put_in_place(&fresh, &dir, members.iter(), |at| {
+            let at = at
+                .strip_prefix(d.join("lib"))
+                .unwrap()
+                .display()
+                .to_string();
+            out.borrow_mut().push((at, dir.join("old").exists()));
+            Ok(())
+        })
+        .unwrap();
+        let before = ["program", "kit/bin/tool", "kit/bin", "kit", ""];
+        let before = before.map(|f| {
+            format!("own/adapter/v1.new/{f}")
+                .trim_end_matches('/')
+                .to_owned()
+        });
+        let after = ["own/adapter", "own", ""].map(|f| (f.to_owned(), false));
+        let mut want: Vec<(String, bool)> = before.map(|f| (f, true)).to_vec();
+        want.extend(after);
+        assert_eq!(out.into_inner(), want);
+        assert_eq!(std::fs::read(dir.join("kit/bin/tool")).unwrap(), b"new");
+
+        // A folder that cannot be written out does not take the place of one that stands.
+        std::fs::create_dir_all(&fresh).unwrap();
+        let none = std::iter::empty();
+        let full = |_: &std::path::Path| Err(std::io::Error::other("no room"));
+        put_in_place(&fresh, &dir, none, full).unwrap_err();
+        assert!(dir.join("program").exists());
+    }
+
+    /// A folder that a run before left whole in memory alone is written out before its
+    /// source goes, and where that fails the source stays.
+    #[test]
+    fn a_source_goes_only_behind_a_folder_that_is_on_the_disk() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = testing::TestDir::new("industry-adapter-sweep");
+        let l = Layout::under(&d);
+        let sum = sha256_hex(b"it");
+        let pin = parse_pin(&format!("tag v2\nfile {sum} libexec/tehas-adapter\n")).unwrap();
+        let member = pin.files.keys().next().unwrap().clone();
+        let (home, installer) = (program_dir(&l, "v2"), program_dir(&l, "v1"));
+        let flat = l.bin().join(ADAPTER_FILES);
+        for folder in [&home, &installer] {
+            let at = folder.join(&member);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(&at, "it").unwrap();
+            std::fs::set_permissions(&at, PermissionsExt::from_mode(0o755)).unwrap();
+        }
+        let mut tar = tar::Builder::new(Vec::new());
+        let mut header = tar::Header::new_ustar();
+        header.set_size(2);
+        header.set_mode(0o755);
+        tar.append_data(&mut header, &member, &b"it"[..]).unwrap();
+        std::fs::create_dir_all(l.bin()).unwrap();
+        std::fs::write(&flat, tar.into_inner().unwrap()).unwrap();
+
+        let full = |_: &std::path::Path| Err(std::io::Error::other("no room"));
+        assert!(!sweep(&l, &pin, Some("v1"), &full));
+        assert!(installer.exists() && flat.exists(), "a source went");
+
+        // What was written out while each source was still there.
+        let out = RefCell::new([Vec::new(), Vec::new()]);
+        let note = |at: &std::path::Path| {
+            for (i, source) in [&installer, &flat].into_iter().enumerate() {
+                if source.exists() {
+                    out.borrow_mut()[i].push(at.to_owned());
+                }
+            }
+            Ok(())
+        };
+        assert!(sweep(&l, &pin, Some("v1"), &note));
+        assert!(!installer.exists() && !flat.exists(), "a source stayed");
+        let above = home.ancestors().take(4).map(|f| f.to_owned());
+        for want in above.chain([home.join(&member)]) {
+            let out = out.borrow();
+            assert!(out.iter().all(|o| o.contains(&want)), "{want:?}: {out:#?}");
+        }
+    }
 }

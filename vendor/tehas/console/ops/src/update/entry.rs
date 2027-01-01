@@ -184,19 +184,20 @@ fn unpack(
     if !listing.ok {
         return Err(refused(format!(
             "the host's tar cannot read it as a package: {}",
-            listing.err.trim()
+            listing.without_command().told()
         )));
     }
     let mut names: Vec<String> = Vec::new();
     let mut total: u64 = 0;
-    for line in String::from_utf8_lossy(&listing.out).lines() {
+    for (nth, line) in String::from_utf8_lossy(&listing.out).lines().enumerate() {
         let fields: Vec<&str> = line.split_whitespace().collect();
         // `perms owner/group size date time name`, a link adding
         // `-> target` and a hard link `link to <name>`: at least six
         // fields stand before a listing names anything.
         if fields.len() < 6 {
             return Err(refused(format!(
-                "its listing holds an entry no path is named in: {line}"
+                "entry {} of its listing names no path",
+                nth + 1
             )));
         }
         let kind = fields[0].chars().next().unwrap_or_default();
@@ -221,7 +222,8 @@ fn unpack(
         }
         if name.is_empty() || name == "." {
             return Err(refused(format!(
-                "its listing holds an entry no path is named in: {line}"
+                "entry {} of its listing names no path",
+                nth + 1
             )));
         }
         let climbs = name.starts_with('/') || name.split('/').any(|part| part == "..");
@@ -294,7 +296,7 @@ fn unpack(
         if !read.ok {
             return Err(refused(format!(
                 "the file {name} could not be read out of it: {}",
-                read.err.trim()
+                read.without_command().told()
             )));
         }
         let bound = tehas_core::plugin::dist::read_max(name);
@@ -403,6 +405,27 @@ mod tests {
     /// bytes under it.
     fn tampered_files() -> Vec<(String, Vec<u8>)> {
         vec![(DIST_FILE.to_string(), TAMPERED_BYTES.to_vec())]
+    }
+
+    /// A listing's own line is another program's word: a refusal says which one it was.
+    #[test]
+    fn an_entry_that_names_no_path_is_told_by_its_number() {
+        use tehas_core::plugin::exec::fake::{ok, Fake};
+        let good = "drwxr-xr-x a/b 0 2026-10-01 00:00 dist/";
+        for line in [
+            "madeUp01 of five words only",
+            "-rw-r--r-- a/b 0 2026-10-01 00:00 -> madeUp01",
+        ] {
+            let mut run = Fake::new();
+            run.on("-tzvf", ok(&format!("{good}\n{line}\n")));
+            let why = unpack(Path::new("/nonexistent"), "a.tgz", &mut run).unwrap_err();
+            assert_eq!(why.len(), 1, "{why:?}");
+            assert!(
+                why[0].contains("entry 2 of its listing names no path"),
+                "{why:?}"
+            );
+            assert!(!why[0].contains("madeUp01"), "{why:?}");
+        }
     }
 
     /// A place of the laws' own to pack in, cut by the process id and a

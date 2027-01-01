@@ -1188,7 +1188,7 @@ EOF
     esac
   done <<<"$out"
   [ "$removed" = 0 ] ||
-    echo "bootstrap: removed the drop ins tehas-adapter.conf and the adapter socket file adapter-sock.env of the instance $3 from ~/.config/systemd/user and ~/.config/tehas of $user; a daemon-reload of $user's user manager and a restart of its dispatcher, cycles, MCP server and plugin gate are $user's to do"
+    echo "bootstrap: removed the drop ins tehas-adapter.conf and the adapter socket file adapter-sock.env of the instance $3 from ~/.config/systemd/user and ~/.config/tehas of $user; a daemon-reload of $user's user manager and a restart of its dispatcher, cycles, MCP server and plugin gate are $user's to do; a login shell of $user that is open keeps the old socket directory until its next login"
 }
 
 # The one login user the rule of <id> names, or nothing.
@@ -2225,7 +2225,7 @@ rukas_head() {
   console=$(console_of)
   [ -x "$console" ] || { echo "after install.sh: no console names the commit"; return 2; }
   target=$("$console" rukas target "${PI_RUKAS_FOLLOW:-}" "${PI_RUKAS_REPO:-}") ||
-    { echo "no pi-rukas commit for PI_RUKAS_FOLLOW=${PI_RUKAS_FOLLOW:-} in ${PI_RUKAS_REPO:-}"; return 1; }
+    { echo "no pi-rukas commit answers to PI_RUKAS_FOLLOW in the repository of PI_RUKAS_REPO"; return 1; }
   printf '%s\n' "${target%% *}"
 }
 
@@ -2549,6 +2549,11 @@ install_cbm() {
     env CBM_DOWNLOAD_URL="https://github.com/DeusData/codebase-memory-mcp/releases/download/v$CBM_VERSION" \
     bash "$dl/cbm-install.sh" --skip-config >/dev/null
 }
+# git's words in $why name the repository, and its address may hold a password or, alone
+# before the @, a token: the console takes it out.
+rukas_reason() {
+  why=$(PI_RUKAS_REPO=$PI_RUKAS_REPO "$(console_of)" rukas reason <<<"$why") || why="its reason is not shown"
+}
 install_rukas() {
   local dir=$TEHAS_HOME/repos/pi-rukas agent=$HOME/.pi/agent log=$TEHAS_HOME/tmp/pi-rukas-install.log why role skill link
   local loads=$agent/extensions/pi-rukas
@@ -2558,16 +2563,16 @@ install_rukas() {
   if [ -d "$dir/.git" ]; then
     # A clone made before the repository changed still points at the old one.
     why=$(rukas_git remote set-url origin "$PI_RUKAS_REPO" 2>&1) ||
-      die "cannot point the pi-rukas clone in $dir at $PI_RUKAS_REPO: ${why:-git gave no reason}"
+      { rukas_reason; die "cannot point the pi-rukas clone in $dir at the repository of PI_RUKAS_REPO: ${why:-git gave no reason}"; }
     # --force: upstream re-points a release tag now and then, and git refuses
     # one that would move a tag the clone already has. The clone is only a copy
     # of upstream, so its tags follow upstream. Git's own words are the report.
     again "the pi-rukas tags" with_why rukas_git fetch --tags --force origin ||
-      die "git fetch --tags --force failed for the pi-rukas clone in $dir: ${why:-git gave no reason}"
+      { rukas_reason; die "git fetch --tags --force failed for the pi-rukas clone in $dir: ${why:-git gave no reason}"; }
   else
     mkdir -p "$TEHAS_HOME/repos"
     why=$(git clone --tags "$PI_RUKAS_REPO" "$dir" 2>&1) ||
-      die "git clone failed for $PI_RUKAS_REPO in $dir: ${why:-git gave no reason}"
+      { rukas_reason; die "git clone failed for the repository of PI_RUKAS_REPO in $dir: ${why:-git gave no reason}"; }
   fi
   # A release's pin may be on no tag or branch upstream any more.
   # It asks upstream only when the clone does not hold the commit already.

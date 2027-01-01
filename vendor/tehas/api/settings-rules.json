@@ -165,7 +165,7 @@
       "rule": "plugin-off",
       "when": "given",
       "default": "",
-      "reason": "\"Floorplan\" is no plugin name: 1 to 12 characters of a-z and 0-9, a letter first"
+      "reason": "word 1 is no plugin name: 1 to 12 characters of a-z and 0-9, a letter first"
     },
     {
       "name": "TEHAS_PLUGIN_GRANTS_<NAME>",
@@ -708,7 +708,7 @@
       "rule": "issue-types",
       "when": "given",
       "default": null,
-      "reason": "expected kind=Type pairs, such as improvement=Improvement, not improvement"
+      "reason": "expected kind=Type pairs, such as improvement=Improvement: pair 1 is none"
     },
     {
       "name": "TEHAS_CLEAN_DIRS",

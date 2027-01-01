@@ -2079,6 +2079,9 @@ impl<W: Wire, K: Keys> Gate<W, K> {
                 continue;
             }
             if incoming.body.len() > self.limits.answer as usize {
+                if let Some(r) = self.records.last_mut() {
+                    r.decision = Decision::Failed(Fault::TooLarge);
+                }
                 return Err(Error::TooLarge);
             }
             if self.holds_secret(&incoming, &carried) {
@@ -2747,6 +2750,77 @@ mod tests {
         }
     }
 
+    struct AnswerWire {
+        body: Vec<u8>,
+    }
+
+    impl Wire for AnswerWire {
+        fn send(&mut self, _: &Outgoing<'_>) -> Result<wire::Incoming, Fault> {
+            Ok(wire::Incoming {
+                status: 200,
+                headers: Vec::new(),
+                body: self.body.clone(),
+                peer: Some("192.0.2.10".parse().unwrap()),
+            })
+        }
+
+        fn upstream(&self) -> bool {
+            false
+        }
+    }
+
+    fn answer_gate(body: Vec<u8>, cap: u32) -> Gate<AnswerWire, NoKeys> {
+        let origin = grant::Origin::new(
+            "api",
+            "https://api.example.com",
+            false,
+            &["GET"],
+            Body::None,
+        )
+        .unwrap();
+        let route = Route {
+            origin: "api".to_string(),
+            method: "GET".to_string(),
+            path: "/answer".to_string(),
+            vars: vec![],
+            query: vec![],
+            body: None,
+            write: false,
+            idempotent: true,
+            persisted: None,
+        };
+        let grant = Grant::new(vec![origin], &[], &[]).unwrap();
+        let limits = Limits {
+            answer: cap,
+            ..Limits::default()
+        };
+        let mut gate = Gate::new("p", "i", None, grant, limits, AnswerWire { body }, NoKeys);
+        gate.begin(
+            Call {
+                method: "m".to_string(),
+                credential: Credential::None,
+                routes: vec![route],
+                writes: 0,
+            },
+            Instant::now() + std::time::Duration::from_secs(30),
+            None,
+        )
+        .unwrap();
+        gate
+    }
+
+    fn answer_request() -> Outbound {
+        Outbound {
+            origin: "api".to_string(),
+            method: "GET".to_string(),
+            path: "/answer".to_string(),
+            args: vec![],
+            query: vec![],
+            headers: vec![],
+            body: None,
+        }
+    }
+
     /// A file tail under the fixture root: a GET read whose last segment
     /// the adapter fills with text, `write` held by the route.
     fn tail_route(write: bool) -> Route {
@@ -3005,6 +3079,31 @@ mod tests {
         g.call = Some(in_flight(4, 0));
         g.end();
         assert_eq!(g.left(), u32::MAX);
+    }
+
+    #[test]
+    fn an_answer_past_the_cap_is_recorded_as_too_large() {
+        let mut gate = answer_gate(vec![b'x'; 4], 3);
+        assert_eq!(gate.request(answer_request()), Err(Error::TooLarge));
+        let record = &gate.records()[0];
+        assert_eq!(record.decision, Decision::Failed(Fault::TooLarge));
+        assert_eq!(record.status, Some(200));
+        assert_eq!(record.peer, Some("192.0.2.10".parse().unwrap()));
+        assert_eq!(record.sent, 0);
+        assert_eq!(record.got, 4);
+    }
+
+    #[test]
+    fn an_answer_of_exactly_the_cap_is_answered() {
+        let mut gate = answer_gate(vec![b'x'; 3], 3);
+        let answer = gate.request(answer_request()).unwrap();
+        assert_eq!(answer.body, vec![b'x'; 3]);
+        let record = &gate.records()[0];
+        assert_eq!(record.decision, Decision::Answered);
+        assert_eq!(record.status, Some(200));
+        assert_eq!(record.peer, Some("192.0.2.10".parse().unwrap()));
+        assert_eq!(record.sent, 0);
+        assert_eq!(record.got, 3);
     }
 
     /// A full own record holds no write of a call whose method is no

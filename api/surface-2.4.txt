@@ -265,6 +265,7 @@ factory-api field mcp::SessionDetail::failed_step
 factory-api field mcp::SessionDetail::failure_kind
 factory-api field mcp::SessionDetail::how
 factory-api field mcp::SessionDetail::logs
+factory-api field mcp::SessionDetail::logs_left_out
 factory-api field mcp::SessionDetail::outcome
 factory-api field mcp::SessionDetail::park_reason
 factory-api field mcp::SessionDetail::roles

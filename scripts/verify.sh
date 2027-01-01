@@ -19,7 +19,7 @@
 #                        signed v2.0.0 release on the settings of
 #                        deploy/README.md, "Obeya from 2.0", and
 #                        this tree after the signed v2.1.0 release and
-#                        after the signed v2.2.3 and v2.3.1 ones, with a
+#                        after the signed v2.2.3 and v2.3.6 ones, with a
 #                        way back to each, on their settings, secrets and state
 #                        (cargo xtask hop)
 #   scripts/verify.sh --changed
@@ -50,7 +50,11 @@
 # so does a standard the script can neither fetch nor find in its cache
 # (~/.cache/tehas-standard), or one that does not end within
 # INDUSTRY_VERIFY_ARCH_SECONDS (120 when unset): a check that could not look
-# never passes. A cached standard that stood in for one out of reach passes,
+# never passes. That limit must be a whole number of seconds from 1 to 99999,
+# in ASCII digits, and set but empty is no limit; the script's output must
+# hold its own heading, '## Architecture test', as a whole line: else the
+# step fails, so an emptied script or a limit such as --help, 0 or infinity
+# never reads ok. A cached standard that stood in for one out of reach passes,
 # with the script's warning as a note under the step.
 #
 # The steps run by cost, the cheapest first. The tests run under cargo
@@ -66,7 +70,7 @@
 # gate, are left to that job where one is named, and are passed over in the light
 # check, which says how many. Cargo fetches the crates the first time it builds,
 # and the hop steps
-# download the v2.0.0, v2.1.0, v2.2.3 and v2.3.1 releases the first time they run,
+# download the v2.0.0, v2.1.0, v2.2.3 and v2.3.6 releases the first time they run,
 # keeping them in ~/.cache/tehas-industry-hop by tag: without the network and with
 # nothing kept, a step fails and says why. Prints one line per step, "ok" for one
 # that ran whole, "skip" for one that did not, and under it what it left out.
@@ -281,15 +285,22 @@ reaches() { # package
 # untracked file counts and the checkout's index is untouched. It runs in
 # every mode; a run that could not look, without a merge base, a script or
 # the standard, fails. The script fetches the standard with no time limit of
-# its own, so the step gives it INDUSTRY_VERIFY_ARCH_SECONDS (120 when unset)
-# and then stops it: a fetch that hangs ends red, and says so, never green.
+# its own, so the step gives it INDUSTRY_VERIFY_ARCH_SECONDS (120 when unset),
+# which must be a whole number of seconds from 1 to 99999 (its digits ASCII
+# in every locale, so a class lists them rather than a range), and then stops
+# it: a fetch that hangs ends red, and says so, never green. A limit set but
+# empty is no number, never the 120 of an unset one. The script prints its
+# own heading, a whole line, on every run that ends 0; an exit 0 without it
+# (an emptied script, or a word timeout took as its own) is no pass.
 # A standard it could not reach, where a cached one stood in, is still a
 # pass, and its warning is printed under the step as a note. The gate keeps
 # no pass from one run to the next, so a cached standard's pass is never kept.
 architecture_step() { # name
-  local out rc=1 idx=$tmp/architecture-index secs=${INDUSTRY_VERIFY_ARCH_SECONDS:-120}
+  local out rc=1 idx=$tmp/architecture-index secs=${INDUSTRY_VERIFY_ARCH_SECONDS-120}
   runs "$1" || return 0
-  if [ -z "$merge_base" ]; then
+  if ! [[ $secs =~ ^[123456789][0123456789]{0,4}$ ]]; then
+    out="INDUSTRY_VERIFY_ARCH_SECONDS is '$secs', not a whole number of seconds from 1 to 99999, so the architecture test was not run"
+  elif [ -z "$merge_base" ]; then
     out="no merge base of HEAD with $base here: fetch it, or name a base that is here in INDUSTRY_VERIFY_BASE"
   elif ! cp -p "$(git rev-parse --git-path index)" "$idx" 2>/dev/null || ! GIT_INDEX_FILE=$idx git add -A 2>/dev/null; then
     out="git could not copy the index and add the changes to it, so there is nothing to check"
@@ -298,6 +309,10 @@ architecture_step() { # name
     out=$(GIT_INDEX_FILE=$idx timeout -k 5 "$secs" python3 -I scripts/architecture.py --base "$merge_base" 2>&1) || rc=$?
     if [ "$rc" = 124 ] || [ "$rc" = 137 ]; then
       out+=$'\n'"the architecture test did not end within $secs s and was stopped: the fetch of the standard may hang; a check that could not look never passes"
+    fi
+    if [ "$rc" = 0 ] && ! grep -qx '## Architecture test' <<<"$out"; then
+      rc=1
+      out+=$'\n'"scripts/architecture.py ended 0 but printed no line '## Architecture test', its own heading, so it did not check this tree"
     fi
     # The script's word for a repository that names no standard: no pass.
     if [ "$rc" = 0 ] && grep -q '^Skipped: ' <<<"$out"; then

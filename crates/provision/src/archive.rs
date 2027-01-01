@@ -55,7 +55,7 @@ pub use watch::ROOM_LEFT;
 /// so none of them names a place before the first line. tehas still reads the
 /// older cursor of two numbers, and compares it by the time of the end and
 /// then the issue: this one is before every line that ended after 1970 began.
-/// Read at each tehas from [`factory_api::LOWEST`] to v2.4.0-alpha.5.
+/// Read at each tehas from [`factory_api::LOWEST`] to v2.4.0-beta.1.
 ///
 /// It is the one cursor of two numbers here. [`Cursor::parse`] refuses it, as
 /// it does any other, so it is never read from a cursor file or written to

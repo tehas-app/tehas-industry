@@ -44,6 +44,8 @@ servers = []
 # each cycle's build, 4 unless set) in its factory.toml: industry makes its
 # size from them (crates/settings/src/lib.rs). After the settings pull,
 # `industry factory grow` gives a running machine a larger size.
+# A named size has at least 11 GiB: with less, tehas's own defaults leave a
+# container too little, and `industry factory create` stops at `tehas setup`.
 [size.small]
 cpus = 4
 memory_gib = 16

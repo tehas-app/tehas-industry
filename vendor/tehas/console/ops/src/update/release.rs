@@ -417,7 +417,7 @@ fn follow_refusal(follow: &str, target: &str) -> Option<String> {
 /// The instance's own `PI_RUKAS_FOLLOW` line, when `instance.env` sets one:
 /// the instance is authoritative over the line of versions.env and over the
 /// pin a release carries (src/settings/load.rs).
-fn instance_follow() -> Option<String> {
+pub(super) fn instance_follow() -> Option<String> {
     let file = kept::INSTANCE_ENV.within(Path::new(&instance_dir()));
     let text = fs::read_to_string(file).ok()?;
     tehas_core::env_file::value(&text, "PI_RUKAS_FOLLOW")
@@ -2242,8 +2242,11 @@ mod tests {
             ("v2.3.0", "release:2", Some("release:1.0")),
             ("v2.4.0-alpha.1", "release:1.0", Some("release:2.2")),
             ("v2.4.0", "release:0", Some("release:2.2")),
-            ("v2.4.0", "release:4", Some("release:3.0")),
+            ("v2.4.0", "release:4", Some("release:3.4")),
             ("v2.4.0", "release:2", None),
+            // A host that named the line of the first alphas keeps it.
+            ("v2.4.0", "release:3.0", None),
+            ("v2.4.0", "release:3", None),
             ("v2.4.0", "branch:main", None),
         ] {
             let said = follow_refusal(follow, target);

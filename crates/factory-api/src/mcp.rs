@@ -857,6 +857,9 @@ pub struct SessionDetail {
     pub roles: Vec<SessionRole>,
     #[serde(default, deserialize_with = "items_or_default")]
     pub logs: Vec<SessionLog>,
+    /// How many logs the run left that are not in `logs`: which ones is not said.
+    #[serde(default, deserialize_with = "readable")]
+    pub logs_left_out: Option<u64>,
 }
 
 impl SessionDetail {

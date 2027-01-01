@@ -10,7 +10,7 @@
 //! pull 90 s past its own `timeout` of 4 h (`GUEST_KILL_AFTER` and
 //! `GUEST_MARGIN`), where it waited with no bound of its own: those lines
 //! go through `run_env_within` ([`PULL`]). adopt's move of the state, which
-//! had no bound, ends at 7200 s (`INSTALL_BOUND`) through
+//! had no bound, ends at 10800 s (`INSTALL_BOUND`) through
 //! `run_last_error_within`. And the copy of the cycles goes to a folder of
 //! the run's own beside them, and from there into them ([`pull_cycles`]). And
 //! an archive asks the host's Incus client first ([`VERSION`]). And since
@@ -498,12 +498,12 @@ fn an_adopt_asks_and_says_as_at_a5044f55() {
                 )
             ),
             ("ask", CYCLES),
-            ("run_last_error_within 7200s", &pipe()),
+            ("run_last_error_within 10800s", &pipe()),
             ("ask", &store_check()),
             ("ask", &source_store()),
             (
-                "run_env_within 7200s",
-                &limited(TREE, "./bootstrap.sh user", 7200)
+                "run_env_within 10800s",
+                &limited(TREE, "./bootstrap.sh user", 10_800)
             ),
             ("run_env_within 1800s", &docs),
             (
