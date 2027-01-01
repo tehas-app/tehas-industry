@@ -172,8 +172,8 @@ Rust, and when you touch one that holds logic, consider moving it into Rust.
 follows (`std6` since 2.6; `std5` since 2.3; `std4` since 2.1; `v3` since the
 2.1 beta; `v2` since 2.0.0-alpha.1; see `docs/plans/2026-11-21-coding-standard-v2.md`): the
 architecture method (tehas-standard's
-`std6/coding.md`). std6 is about where knowledge lives and who owns what a
-program holds while it runs, not the code style, which stays as "Style"
+`std6/coding.md`). std6 is about where knowledge lives, how a view gets onto
+a page and who owns what a program holds while it runs, not the code style, which stays as "Style"
 says. It keeps the rules v3 adds for what a
 browser runs, and it is "v3 with stronger proof: property tests for every
 model (R13), the Rust proofs before a release candidate as well as a
@@ -185,7 +185,9 @@ final, and decisions with weight made in proved Rust". The rules in short:
   knowing the supplier;
 - R3 a pure core, effects at the edge;
 - R4 typed seams, no `serde_json::Value` across one;
-- R5 deep modules, no pass-throughs or god crates;
+- R5 deep modules, no pass-throughs or god crates; width counts what crosses
+  the interface: data shapes, callbacks, what a caller must keep alive or
+  close, and the order of calls;
 - R6 failures, retries, time limits and the GitHub budget in the adapter;
 - R7 tests at the interface, on the ports' fakes;
 - R8 dependencies point inward;
@@ -212,7 +214,9 @@ final, and decisions with weight made in proved Rust". The rules in short:
 - R18 an operation states its contract: what must hold before, which kind
   of success, what each failure leaves, and what happens to work in flight;
 - R19 fail fast on a broken invariant: no fallback, invented default or
-  older code path for a state the code's own invariants rule out.
+  older code path for a state the code's own invariants rule out; the work
+  stops and it is reported once, and a fallback kept for a known defect
+  names its defect and issue.
 
 R17 and R19 keep two lists in `docs/architecture.md`: the authority of each
 changing fact that crosses a seam, and every fallback still kept.
