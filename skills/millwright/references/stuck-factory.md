@@ -54,7 +54,11 @@ factory from starting. Every issue in line waits on something.
 On a stuck report, in that factory's pass:
 
 1. Read what each issue in line waits on. `factory blockers` says when the
-   factory is paused, which a person ends. It names each issue that only a person can free and that holds others, and for issues that wait
+   factory is paused, which a person ends, and quotes what the factory says holds
+   its starts. For a drain that line names `tehas limit clear`, the command that
+   ends it, and a person gives it. Issues that wait behind one that goes first and
+   does not start are free once that one starts: read why in `factory decisions`.
+   An issue that names too much gets a `[paths: ...]` list of its own. It names each issue that only a person can free and that holds others, and for issues that wait
    on each other a circle and the one link to cut. A person cuts that link, and
    a person removes a link that stays: ask, do not cut. The links it says a
    later sync takes back need nothing. An issue it names for its stopped pull

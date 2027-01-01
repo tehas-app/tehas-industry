@@ -305,6 +305,7 @@ factory-api field mcp::StatusDemand::waiting
 factory-api field mcp::StatusLines::cycles
 factory-api field mcp::StatusLines::demand
 factory-api field mcp::StatusLines::generated_at
+factory-api field mcp::StatusLines::hold
 factory-api field mcp::StatusLines::limit
 factory-api field mcp::StatusLines::output
 factory-api field mcp::StatusLines::paused

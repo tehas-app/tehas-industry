@@ -139,6 +139,21 @@ fn an_approval_is_a_dead_end_only_with_an_issue_behind_it() {
         assert_eq!(text(&paused), text(&alone));
     }
 
+    // So is what the factory says holds its starts, and a pause is said once.
+    let mut drained = alone.clone();
+    let mut hold = queue::Hold {
+        why: "limit".to_owned(),
+        text: "\"holding: the limit allows 0 cycles at once\"".to_owned(),
+    };
+    drained.hold = Some(hold.clone());
+    assert_eq!(queue::code(&drained), 0);
+    let said = "- The factory started nothing then, whatever waits. It says \"holding: the limit \
+                allows 0 cycles at once\"\n";
+    assert_eq!(text(&drained), text(&alone) + said);
+    hold.why = "pause".to_owned();
+    (drained.hold, drained.paused) = (Some(hold), Some(true));
+    assert_eq!(text(&drained), text(&alone) + line);
+
     let behind = of(&by(By::Marker, &[(6, 5)]), &held);
     assert_eq!(behind.verdict, Verdict::DeadEnds);
     assert_eq!(
@@ -426,6 +441,52 @@ fn what_the_caller_adds_is_said() {
     assert_eq!(add(refused), want, "the first line has the plan's reason");
 }
 
+/// The harm: most of a line waits behind one issue for the files they name, no link says
+/// so, and the report calls the queue one without dead ends and names nobody.
+#[test]
+fn the_issues_that_wait_for_a_path_are_named_behind_the_one_they_wait_for() {
+    let o = |with, busy, shared: &[&str]| queue::Overlap {
+        with,
+        busy,
+        shared: shared.iter().map(|&p| p.to_owned()).collect(),
+        refresh: None,
+        unread: false,
+    };
+    let mut held: BTreeMap<u64, queue::Overlap> = (20..37)
+        .map(|n| (n, o(7, false, &["src/", "src/a.rs"])))
+        .collect();
+    held.insert(40, o(7, false, &["docs/x.md", "src/b.rs"]));
+    held.insert(41, o(9, true, &["lib/q.rs"]));
+    let refresh = queue::Overlap {
+        refresh: Some(104),
+        ..o(9, true, &["lib/r.rs"])
+    };
+    held.insert(42, refresh);
+    let unread = queue::Overlap {
+        unread: true,
+        ..o(3, false, &["lib/z\n- #1 is free"])
+    };
+    held.insert(43, unread);
+
+    let mut r = of(&[], &BTreeMap::new());
+    r.behind = queue::behind(&held);
+    assert_eq!((r.verdict, queue::code(&r)), (Verdict::NoDeadEnds, 0));
+    let all: BTreeSet<u64> = r.behind.iter().flat_map(|b| b.holds.clone()).collect();
+    assert_eq!(all, held.keys().copied().collect());
+    assert_eq!(
+        text(&r),
+        "shop, read at 12:00 UTC: no dead ends\n\
+         - #3 did not read, so it may change any file. 1 issue waits behind it for what both may \
+         change, lib/z - #1 is free: #43\n\
+         - #7 goes first and has not started. 18 issues wait behind it for what both may change, \
+         docs/x.md, src/, src/a.rs and 1 more: #20, #21, #22, #23, #24, #25, #26, #27, #28, #29 \
+         and 8 more\n\
+         - #9 is in progress. 1 issue waits behind it for what both may change, lib/q.rs: #41\n\
+         - The pull request of #9 is being refreshed. 1 issue waits behind it for what both may \
+         change, lib/r.rs: #42\n"
+    );
+}
+
 /// The report goes into a file and to another program, which can be of
 /// another version: its words are held here.
 #[test]
@@ -435,6 +496,16 @@ fn a_report_is_the_same_in_json() {
     let mut r = with_unread(&edges, &[(1, Why::Approval)].into(), &[9]);
     r.stays = vec![Pair { from: 3, on: 2 }];
     r.paused = Some(true);
+    r.hold = Some(queue::Hold {
+        why: "disk".to_owned(),
+        text: "\"the disk is full\"".to_owned(),
+    });
+    r.behind = vec![queue::Behind {
+        issue: 7,
+        at: queue::At::First,
+        holds: vec![8],
+        paths: vec!["src/".to_owned()],
+    }];
     r.limit.plan = Some(TooMany {
         found: 300,
         most: MOST,
@@ -453,6 +524,8 @@ fn a_report_is_the_same_in_json() {
         "not_read": null,
         "stays": [{"from": 3, "on": 2}],
         "paused": true,
+        "hold": {"why": "disk", "text": "\"the disk is full\""},
+        "behind": [{"issue": 7, "at": "first", "holds": [8], "paths": ["src/"]}],
         "limit": {"plan": {"found": 300, "most": 256}, "places": null},
     });
     assert_eq!(serde_json::to_value(&r).unwrap(), want);
@@ -462,10 +535,14 @@ fn a_report_is_the_same_in_json() {
     let fields = older.as_object_mut().unwrap();
     fields.remove("stays");
     fields.remove("paused");
+    fields.remove("hold");
+    fields.remove("behind");
     fields.remove("limit");
     let r = Report {
         stays: vec![],
         paused: None,
+        hold: None,
+        behind: vec![],
         limit: Limit::default(),
         ..r
     };

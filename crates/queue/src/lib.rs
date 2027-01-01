@@ -142,7 +142,8 @@ pub use pick::{
 pub use plan::{Ask, Pair, Plan, Root, Until, Why, plan};
 pub use pull::{Mark, STATE_LABELS, STATE_MARKS, bare, issue_of, mark, mark_of, wanted, wanted_of};
 pub use report::{
-    Circle, Limit, Report, Verdict, held_without_edge, person_at, report, started, text,
+    At, Behind, Circle, Hold, Limit, Report, Verdict, behind, held_without_edge, person_at, report,
+    started, text,
 };
 pub use stall::{Decided, SYNCS, Said, Seen, Stall, Stalls};
 pub use told::Told;

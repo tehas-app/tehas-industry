@@ -43,6 +43,7 @@ use tehas_ports::{
 use crate::factory_words;
 use crate::holders::{self, Holders, Judged};
 use crate::ports::Orders;
+use crate::standing;
 use crate::tickets::{LabelEvent, Read};
 use crate::watch::SiteOf;
 use crate::whose_text::{self, Epics, NO_EPIC, NO_LIST};
@@ -1203,6 +1204,8 @@ pub struct SyncReport {
     pub runs_whole: bool,
     /// Whether the factory is paused, by its status; none where that does not say.
     pub paused: Option<bool>,
+    /// What the factory says holds its starts.
+    pub hold: Option<queue::Hold>,
     /// Each open issue's creation, in seconds since the epoch.
     pub created: BTreeMap<u64, i64>,
     /// Each open ticket as read, by number: a ticket page paints first from
@@ -1816,6 +1819,11 @@ pub async fn sync(
         running: runs.count,
         runs_whole: runs.is_whole,
         paused: status.lines().ok().and_then(|l| l.paused),
+        hold: status
+            .lines()
+            .ok()
+            .and_then(|l| l.hold)
+            .and_then(standing::hold),
         created,
         open,
         unread,

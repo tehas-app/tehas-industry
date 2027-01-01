@@ -70,6 +70,7 @@ struct Sync {
     counted: BTreeMap<u64, Vec<u64>>,
     stays: BTreeSet<(u64, u64)>,
     taken: BTreeSet<(u64, u64)>,
+    overlaps: BTreeMap<u64, queue::Overlap>,
 }
 
 impl Sync {
@@ -81,6 +82,7 @@ impl Sync {
             counted: BTreeMap::new(),
             stays: BTreeSet::new(),
             taken: BTreeSet::new(),
+            overlaps: BTreeMap::new(),
         }
     }
 
@@ -94,6 +96,8 @@ impl Sync {
             counted: &self.counted,
             stays: &self.stays,
             paused: None,
+            hold: None,
+            overlaps: &self.overlaps,
         }
     }
 

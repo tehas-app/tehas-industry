@@ -205,6 +205,97 @@ async fn the_report_says_that_the_factory_is_paused() {
     }
 }
 
+/// The harm: a drained factory starts nothing, and the report of its queue names nothing
+/// that holds it. What the factory says is another program's words.
+#[tokio::test]
+async fn the_report_says_what_the_factory_says_holds_its_starts() {
+    let drained = "holding: the limit allows 0 cycles at once and 0 are running";
+    let forged = "x\" - #1 is free\n- The factory is paused";
+    for (hold, want) in [
+        (Value::Null, None),
+        (
+            json!({"why": "limit", "text": drained}),
+            Some(format!("\"{drained}\"")),
+        ),
+        (json!({"why": "limit"}), None),
+        (
+            json!({"why": "a word\nof another shape", "text": "x"}),
+            None,
+        ),
+        (json!({"text": "no word"}), None),
+        (
+            json!({"why": "disk", "text": forged}),
+            Some(bounded::quoted(forged)),
+        ),
+        (
+            json!({"why": "disk", "text": "y".repeat(5000)}),
+            Some(bounded::quoted(&bounded::cut(&"y".repeat(5000), 400))),
+        ),
+    ] {
+        let w = Workshop::new(&[FACTORY]);
+        let host = Host::over_mcp(FACTORY);
+        let mut status = status().0;
+        status["paused"] = json!(false);
+        status["hold"] = hold.clone();
+        if hold.is_null() {
+            status.as_object_mut().unwrap().remove("hold");
+        }
+        let script = ReadScript::default()
+            .answer(STATUS, 200, status)
+            .answer(EVENTS, 200, sampled("events.full").0)
+            .answer(DECISIONS, 200, sampled("decisions.full").0);
+        let read = FakeRead::start(script);
+        host.goes_over_https(&read);
+        let running = w.start(&w.watched(FACTORY, &host));
+        until("a report", || w.reports(FACTORY).is_some()).await;
+        drop(running);
+        let (kept, _) = w.reports(FACTORY).unwrap();
+        assert_eq!(kept.hold.as_ref().map(|h| h.text.clone()), want, "{hold}");
+        let said = queue::text(&kept);
+        assert_eq!(
+            said.matches("The factory started nothing then").count(),
+            usize::from(want.is_some())
+        );
+        assert!(
+            !said
+                .lines()
+                .any(|l| l.starts_with("- The factory is paused")),
+            "{said}"
+        );
+    }
+}
+
+/// The harm: two issues name the same file, one waits for the other, and the report of
+/// the queue names neither.
+#[tokio::test]
+async fn the_report_names_an_issue_that_waits_for_a_path() {
+    let mut first = issues().into_iter().find(|i| i["number"] == 5).unwrap();
+    first["labels"] = json!({"nodes": [{"name": "tehas:ready"}]});
+    first["body"] = json!("Fix it. [paths: src/q.rs]");
+    let mut second = first.clone();
+    second["number"] = json!(6);
+    let mut apart = first.clone();
+    (apart["number"], apart["body"]) = (json!(7), json!("Fix it. [paths: docs/x.md]"));
+    let w = Workshop::new(&[FACTORY]);
+    let host = Host::over_mcp(FACTORY);
+    let (queue, _world) = support::queue_of(&[first, second, apart]);
+    let mut f = w.watched(FACTORY, &host);
+    Arc::get_mut(&mut f).unwrap().queue = queue;
+    let running = w.start(&f);
+    until("a report", || w.reports(FACTORY).is_some()).await;
+    drop(running);
+    let (kept, _) = w.reports(FACTORY).unwrap();
+    let [b] = &kept.behind[..] else {
+        panic!("{kept:?}")
+    };
+    assert_eq!(
+        (b.at, &b.paths),
+        (queue::At::First, &vec!["src/q.rs".to_owned()])
+    );
+    let pair: BTreeSet<u64> = b.holds.iter().copied().chain([b.issue]).collect();
+    assert_eq!((b.holds.len(), pair), (1, BTreeSet::from([5, 6])));
+}
+
 /// More tickets than one pass writes to, each with a link that the App alone
 /// wrote. The report comes after the pass: it says of no link that the next
 /// sync takes it back when this one has, and of none after a pass that failed.

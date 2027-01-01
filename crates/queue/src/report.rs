@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::clock;
 use crate::graph::{By, TooMany};
-use crate::pick::{State, Unnamed, View};
+use crate::pick::{Overlap, State, Unnamed, View};
 use crate::plan::{Ask, Pair, Plan, Root, Until, Why};
 
 /// The issues of `view` that something else than an edge holds, each with
@@ -75,6 +75,12 @@ pub fn started(view: &View) -> BTreeSet<u64> {
 /// How many issues a line names of those it counts.
 const NAMED: usize = 10;
 
+/// How many paths a line names of those where issues meet.
+const PATHS: usize = 3;
+
+/// The most paths a [`Behind`] keeps.
+const KEPT_PATHS: usize = 20;
+
 /// How many places a ticket's page names where a person frees it.
 const PLACES: usize = 3;
 
@@ -99,6 +105,72 @@ pub struct Circle {
     /// All that wait on it and are not in the cycle that the ask names,
     /// sorted.
     pub holds: Vec<u64>,
+}
+
+/// What the factory says holds every start of its own, such as a limit of 0
+/// cycles or a full disk.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Hold {
+    /// The factory's word for it. The list is open.
+    pub why: String,
+    /// Its line on it, for a person, in quotes already.
+    pub text: String,
+}
+
+/// What the issue is at that others wait behind for a path ([`Behind`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum At {
+    /// It runs or is being planned.
+    Work,
+    /// A refresh of its pull request is asked for or runs.
+    Refresh,
+    /// It goes first in the start order, and has not started.
+    First,
+    /// It did not read, so it may change any path.
+    Unread,
+}
+
+/// The issues that could start and are kept out of the start order, since they
+/// name a path that another one may change too. No link says it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Behind {
+    /// The issue they wait behind.
+    pub issue: u64,
+    pub at: At,
+    /// Sorted.
+    pub holds: Vec<u64>,
+    /// Where they meet it, sorted, the first [`KEPT_PATHS`].
+    pub paths: Vec<String>,
+}
+
+/// The overlap holds of a sync, one entry for each issue that others wait
+/// behind and what it is at, by its number.
+pub fn behind(held: &BTreeMap<u64, Overlap>) -> Vec<Behind> {
+    let mut by: BTreeMap<(u64, At), Behind> = BTreeMap::new();
+    for (&issue, o) in held {
+        let at = match (o.unread, o.refresh, o.busy) {
+            (true, _, _) => At::Unread,
+            (_, Some(_), _) => At::Refresh,
+            (_, _, true) => At::Work,
+            _ => At::First,
+        };
+        let b = by.entry((o.with, at)).or_insert_with(|| Behind {
+            issue: o.with,
+            at,
+            holds: Vec::new(),
+            paths: Vec::new(),
+        });
+        b.holds.push(issue);
+        b.paths.extend(o.shared.iter().cloned());
+    }
+    let mut all: Vec<Behind> = by.into_values().collect();
+    for b in &mut all {
+        b.paths.sort();
+        b.paths.dedup();
+        b.paths.truncate(KEPT_PATHS);
+    }
+    all
 }
 
 /// The graphs that have more issues than they take. Each says nothing then.
@@ -138,6 +210,14 @@ pub struct Report {
     /// starts nothing, whatever the verdict. None where that is not known.
     #[serde(default)]
     pub paused: Option<bool>,
+    /// What the factory said holds its starts then, from the caller. None where it
+    /// named nothing. It changes no verdict.
+    #[serde(default)]
+    pub hold: Option<Hold>,
+    /// The issues that wait behind another one for a path, from the caller
+    /// ([`behind`]). They change no verdict: no person has to free them.
+    #[serde(default)]
+    pub behind: Vec<Behind>,
     /// Which graphs are over their limit, from the caller.
     #[serde(default)]
     pub limit: Limit,
@@ -145,7 +225,8 @@ pub struct Report {
 
 /// The report on `factory`, whose queue was read at `read_at`. `plan` is what
 /// [`crate::plan`] gave, or why there is none, and `unread` the open issues
-/// whose read failed ([`View::unread`]). The caller sets `stays`, `paused` and `limit`.
+/// whose read failed ([`View::unread`]). The caller sets `stays`, `paused`, `hold`,
+/// `behind` and `limit`.
 pub fn report(
     factory: &str,
     read_at: i64,
@@ -190,6 +271,8 @@ pub fn report(
         not_read,
         stays: Vec::new(),
         paused: None,
+        hold: None,
+        behind: Vec::new(),
         limit: Limit::default(),
     }
 }
@@ -211,8 +294,17 @@ pub fn text(report: &Report) -> String {
             "- The factory is paused: it starts nothing until a person resumes it".to_owned(),
         );
     }
+    // A pause is said above.
+    let hold = report.hold.iter().filter(|h| h.why != "pause");
+    lines.extend(hold.map(|h| {
+        format!(
+            "- The factory started nothing then, whatever waits. It says {}",
+            one_line(&h.text)
+        )
+    }));
     lines.extend(report.roots.iter().map(|r| bullet(&root_line(r))));
     lines.extend(report.cycles.iter().map(|c| bullet(&cycle_line(c))));
+    lines.extend(report.behind.iter().map(|b| bullet(&behind_line(b))));
     lines.extend(report.take_back.iter().map(|p| {
         format!(
             "- A later sync takes back the link that says #{} waits on #{}",
@@ -287,6 +379,28 @@ pub(crate) fn limit_line(limit: &Limit) -> Option<String> {
         .map(|_| "what others wait on keeps its own place in the order");
     let not_done: Vec<&str> = plan.into_iter().chain(places).collect();
     Some(format!("{many}: {}", not_done.join(", and ")))
+}
+
+/// The line for the issues that wait behind another one for a path.
+fn behind_line(b: &Behind) -> String {
+    let n = b.issue;
+    let what = match b.at {
+        At::Work => format!("#{n} is in progress"),
+        At::Refresh => format!("The pull request of #{n} is being refreshed"),
+        At::First => format!("#{n} goes first and has not started"),
+        At::Unread => format!("#{n} did not read, so it may change any file"),
+    };
+    let named: Vec<String> = b.paths.iter().take(PATHS).map(|p| one_line(p)).collect();
+    let more = match b.paths.len().saturating_sub(PATHS) {
+        0 => String::new(),
+        more => format!(" and {more} more"),
+    };
+    let wait = match b.holds.len() {
+        1 => "1 issue waits".to_owned(),
+        count => format!("{count} issues wait"),
+    };
+    let (who, paths) = (first(&b.holds), named.join(", "));
+    format!("{what}. {wait} behind it for what both may change, {paths}{more}: {who}")
 }
 
 /// The line for a held issue, without what marks it in a list.

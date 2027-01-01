@@ -48,6 +48,23 @@
     }
   ],
   "paused": false,
+  "hold": {
+    "why": "limit",
+    "text": "\"holding: the limit allows 0 cycles at once and 0 are running\""
+  },
+  "behind": [
+    {
+      "issue": 10,
+      "at": "first",
+      "holds": [
+        11,
+        12
+      ],
+      "paths": [
+        "src/"
+      ]
+    }
+  ],
   "limit": {
     "plan": null,
     "places": null
