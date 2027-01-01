@@ -830,17 +830,52 @@ fn a_host_that_begins_with_obeya_keeps_its_first_key() {
     assert!(!has_mark(&w));
 }
 
+/// Where the host cannot keep that the key is being made anew, the run ends
+/// before it is, with nothing changed, and says why; the next run with room
+/// makes it.
+#[test]
+fn a_host_that_cannot_keep_that_the_key_is_made_anew_changes_nothing() {
+    let w = obeya_world();
+    let mut state = earlier_with(&w, OfNow::Nothing);
+    let key = key_now(&w);
+    let record = w.l.root.join("etc/industry/obeya-key");
+    std::fs::create_dir_all(record.join("full")).unwrap();
+    let did = go(&mut state, &w, &Ends::No);
+    let why = did.done.unwrap_err();
+    assert!(why.contains("cannot keep that it is"), "{why}");
+    assert_eq!((did.made, key_now(&w), has_mark(&w)), (0, key, false));
+    assert_eq!(
+        (state.obeya.starts, state.obeya.key.as_deref()),
+        (0, Some(OLD))
+    );
+    holds_for_the_key(&state, &w, "no room");
+    std::fs::remove_dir_all(&record).unwrap();
+    goes(&mut state, &w, "with room again");
+    is_done(&state, &w, "with room again");
+}
+
 /// Where the host cannot keep that Obeya is being given its key, Obeya is left
 /// as it is and the run says so.
 #[test]
 fn a_host_that_cannot_keep_which_key_obeya_has_leaves_it_alone() {
     let w = obeya_world();
     let mut state = earlier(&w, true);
+    // The key is made anew while Obeya is stopped; then it runs, and the
+    // record has no room.
+    state.obeya.runs = false;
+    assert_eq!(go(&mut state, &w, &Ends::No).made, 1);
+    state.obeya.runs = true;
+    let starts = state.obeya.starts;
     let record = w.l.root.join("etc/industry/obeya-key");
+    std::fs::remove_file(&record).unwrap();
     std::fs::create_dir_all(record.join("full")).unwrap();
-    let why = go(&mut state, &w, &Ends::No).done.unwrap_err();
+    let did = go(&mut state, &w, &Ends::No);
+    let why = did.done.unwrap_err();
     assert!(why.contains(EARLIER), "{why}");
-    assert_eq!((state.obeya.starts, has_mark(&w)), (0, true));
+    assert_eq!(
+        (did.made, state.obeya.starts, has_mark(&w)),
+        (0, starts, true)
+    );
     std::fs::remove_dir_all(&record).unwrap();
     goes(&mut state, &w, "with room again");
     is_done(&state, &w, "with room again");
