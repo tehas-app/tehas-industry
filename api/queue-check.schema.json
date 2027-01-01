@@ -17,6 +17,7 @@
     "not_read",
     "stays",
     "paused",
+    "hold",
     "limit"
   ],
   "properties": {
@@ -71,6 +72,28 @@
         "null"
       ],
       "description": "Whether the factory was paused when the queue was read. A paused factory starts nothing, whatever the verdict. null where the queue was not read, or the factory did not say."
+    },
+    "hold": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": false,
+      "required": [
+        "why",
+        "text"
+      ],
+      "properties": {
+        "why": {
+          "type": "string",
+          "description": "The factory's word for it, such as limit, disk or count. An open list."
+        },
+        "text": {
+          "type": "string",
+          "description": "The factory's own line on it, for a person, in quotation marks."
+        }
+      },
+      "description": "What the factory said holds every start of its own when the queue was read, whatever the verdict: a limit, as tehas drain sets one, a full disk, or that all its cycles are taken. null where it named nothing, and where the queue was not read."
     },
     "unread": {
       "type": "array",

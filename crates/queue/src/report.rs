@@ -101,6 +101,16 @@ pub struct Circle {
     pub holds: Vec<u64>,
 }
 
+/// What the factory says holds every start of its own, such as a limit of 0
+/// cycles or a full disk.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Hold {
+    /// The factory's word for it. The list is open.
+    pub why: String,
+    /// Its line on it, for a person, in quotes already.
+    pub text: String,
+}
+
 /// The graphs that have more issues than they take. Each says nothing then.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Limit {
@@ -138,6 +148,10 @@ pub struct Report {
     /// starts nothing, whatever the verdict. None where that is not known.
     #[serde(default)]
     pub paused: Option<bool>,
+    /// What the factory said holds its starts then, from the caller. None where it
+    /// named nothing. It changes no verdict.
+    #[serde(default)]
+    pub hold: Option<Hold>,
     /// Which graphs are over their limit, from the caller.
     #[serde(default)]
     pub limit: Limit,
@@ -145,7 +159,8 @@ pub struct Report {
 
 /// The report on `factory`, whose queue was read at `read_at`. `plan` is what
 /// [`crate::plan`] gave, or why there is none, and `unread` the open issues
-/// whose read failed ([`View::unread`]). The caller sets `stays`, `paused` and `limit`.
+/// whose read failed ([`View::unread`]). The caller sets `stays`, `paused`, `hold`
+/// and `limit`.
 pub fn report(
     factory: &str,
     read_at: i64,
@@ -190,6 +205,7 @@ pub fn report(
         not_read,
         stays: Vec::new(),
         paused: None,
+        hold: None,
         limit: Limit::default(),
     }
 }
@@ -211,6 +227,14 @@ pub fn text(report: &Report) -> String {
             "- The factory is paused: it starts nothing until a person resumes it".to_owned(),
         );
     }
+    // A pause is said above.
+    let hold = report.hold.iter().filter(|h| h.why != "pause");
+    lines.extend(hold.map(|h| {
+        format!(
+            "- The factory started nothing then, whatever waits. It says {}",
+            one_line(&h.text)
+        )
+    }));
     lines.extend(report.roots.iter().map(|r| bullet(&root_line(r))));
     lines.extend(report.cycles.iter().map(|c| bullet(&cycle_line(c))));
     lines.extend(report.take_back.iter().map(|p| {

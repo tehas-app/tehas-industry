@@ -139,6 +139,21 @@ fn an_approval_is_a_dead_end_only_with_an_issue_behind_it() {
         assert_eq!(text(&paused), text(&alone));
     }
 
+    // So is what the factory says holds its starts, and a pause is said once.
+    let mut drained = alone.clone();
+    let mut hold = queue::Hold {
+        why: "limit".to_owned(),
+        text: "\"holding: the limit allows 0 cycles at once\"".to_owned(),
+    };
+    drained.hold = Some(hold.clone());
+    assert_eq!(queue::code(&drained), 0);
+    let said = "- The factory started nothing then, whatever waits. It says \"holding: the limit \
+                allows 0 cycles at once\"\n";
+    assert_eq!(text(&drained), text(&alone) + said);
+    hold.why = "pause".to_owned();
+    (drained.hold, drained.paused) = (Some(hold), Some(true));
+    assert_eq!(text(&drained), text(&alone) + line);
+
     let behind = of(&by(By::Marker, &[(6, 5)]), &held);
     assert_eq!(behind.verdict, Verdict::DeadEnds);
     assert_eq!(
@@ -435,6 +450,10 @@ fn a_report_is_the_same_in_json() {
     let mut r = with_unread(&edges, &[(1, Why::Approval)].into(), &[9]);
     r.stays = vec![Pair { from: 3, on: 2 }];
     r.paused = Some(true);
+    r.hold = Some(queue::Hold {
+        why: "disk".to_owned(),
+        text: "\"the disk is full\"".to_owned(),
+    });
     r.limit.plan = Some(TooMany {
         found: 300,
         most: MOST,
@@ -453,6 +472,7 @@ fn a_report_is_the_same_in_json() {
         "not_read": null,
         "stays": [{"from": 3, "on": 2}],
         "paused": true,
+        "hold": {"why": "disk", "text": "\"the disk is full\""},
         "limit": {"plan": {"found": 300, "most": 256}, "places": null},
     });
     assert_eq!(serde_json::to_value(&r).unwrap(), want);
@@ -462,10 +482,12 @@ fn a_report_is_the_same_in_json() {
     let fields = older.as_object_mut().unwrap();
     fields.remove("stays");
     fields.remove("paused");
+    fields.remove("hold");
     fields.remove("limit");
     let r = Report {
         stays: vec![],
         paused: None,
+        hold: None,
         limit: Limit::default(),
         ..r
     };

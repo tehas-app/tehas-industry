@@ -314,6 +314,7 @@ pub async fn keep_queue(app: Arc<impl Hub>, store: Arc<Store>, f: Arc<Watched>, 
                 work,
                 counted,
                 paused,
+                hold,
                 read_at,
             }) => {
                 if let Some(said) = queue.worked() {
@@ -375,6 +376,7 @@ pub async fn keep_queue(app: Arc<impl Hub>, store: Arc<Store>, f: Arc<Watched>, 
                     counted: &counted,
                     stays: &refused.stays(now),
                     paused,
+                    hold: hold.as_ref(),
                 };
                 standing::report(&f.name, read_at, &seen)
             }
@@ -581,6 +583,7 @@ pub async fn queue_pass(app: &dyn Hub, store: &Store, f: &Watched) -> Result<Pas
         work: r.work,
         counted,
         paused: r.paused,
+        hold: r.hold,
         read_at,
     })
 }
@@ -602,6 +605,8 @@ pub struct Pass {
     pub counted: BTreeMap<u64, Vec<u64>>,
     /// Whether the factory is paused, by its status; none where that does not say.
     pub paused: Option<bool>,
+    /// What the factory says holds its starts.
+    pub hold: Option<queue::Hold>,
     /// When it was read, in seconds since the epoch.
     pub read_at: i64,
 }

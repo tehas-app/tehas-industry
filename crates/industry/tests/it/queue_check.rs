@@ -53,6 +53,10 @@ fn report() -> Report {
     let mut report = queue::report("shop", NOW - 60, &[9].into(), plan);
     report.stays = vec![queue::Pair { from: 8, on: 7 }];
     report.paused = Some(false);
+    report.hold = Some(queue::Hold {
+        why: "limit".to_owned(),
+        text: "\"holding: the limit allows 0 cycles at once and 0 are running\"".to_owned(),
+    });
     report
 }
 
@@ -71,6 +75,7 @@ async fn the_report_of_the_last_sync_is_printed_as_it_was_kept() {
         "#4",
         "A later sync takes back the link that says #6 waits on #5",
         "1 open issue did not read: #9",
+        "It says \"holding: the limit allows 0 cycles at once and 0 are running\"",
     ] {
         assert!(said.contains(line), "{line}: {said}");
     }

@@ -205,6 +205,66 @@ async fn the_report_says_that_the_factory_is_paused() {
     }
 }
 
+/// The harm: a drained factory starts nothing, and the report of its queue names nothing
+/// that holds it. What the factory says is another program's words.
+#[tokio::test]
+async fn the_report_says_what_the_factory_says_holds_its_starts() {
+    let drained = "holding: the limit allows 0 cycles at once and 0 are running";
+    let forged = "x\" - #1 is free\n- The factory is paused";
+    for (hold, want) in [
+        (Value::Null, None),
+        (
+            json!({"why": "limit", "text": drained}),
+            Some(format!("\"{drained}\"")),
+        ),
+        (json!({"why": "limit"}), None),
+        (
+            json!({"why": "a word\nof another shape", "text": "x"}),
+            None,
+        ),
+        (json!({"text": "no word"}), None),
+        (
+            json!({"why": "disk", "text": forged}),
+            Some(bounded::quoted(forged)),
+        ),
+        (
+            json!({"why": "disk", "text": "y".repeat(5000)}),
+            Some(bounded::quoted(&bounded::cut(&"y".repeat(5000), 400))),
+        ),
+    ] {
+        let w = Workshop::new(&[FACTORY]);
+        let host = Host::over_mcp(FACTORY);
+        let mut status = status().0;
+        status["paused"] = json!(false);
+        status["hold"] = hold.clone();
+        if hold.is_null() {
+            status.as_object_mut().unwrap().remove("hold");
+        }
+        let script = ReadScript::default()
+            .answer(STATUS, 200, status)
+            .answer(EVENTS, 200, sampled("events.full").0)
+            .answer(DECISIONS, 200, sampled("decisions.full").0);
+        let read = FakeRead::start(script);
+        host.goes_over_https(&read);
+        let running = w.start(&w.watched(FACTORY, &host));
+        until("a report", || w.reports(FACTORY).is_some()).await;
+        drop(running);
+        let (kept, _) = w.reports(FACTORY).unwrap();
+        assert_eq!(kept.hold.as_ref().map(|h| h.text.clone()), want, "{hold}");
+        let said = queue::text(&kept);
+        assert_eq!(
+            said.matches("The factory started nothing then").count(),
+            usize::from(want.is_some())
+        );
+        assert!(
+            !said
+                .lines()
+                .any(|l| l.starts_with("- The factory is paused")),
+            "{said}"
+        );
+    }
+}
+
 /// More tickets than one pass writes to, each with a link that the App alone
 /// wrote. The report comes after the pass: it says of no link that the next
 /// sync takes it back when this one has, and of none after a pass that failed.

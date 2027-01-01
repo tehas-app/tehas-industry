@@ -499,6 +499,10 @@ pub struct StatusLines {
     pub stale: Option<bool>,
     #[serde(default, deserialize_with = "readable")]
     pub paused: Option<bool>,
+    /// Why the dispatcher starts nothing. None when nothing holds it, and
+    /// when its last report is missing or old.
+    #[serde(default, deserialize_with = "readable")]
+    pub hold: Option<crate::Hold>,
     #[serde(default, deserialize_with = "object_or_default")]
     pub limit: Map<String, Value>,
     #[serde(default, deserialize_with = "object_or_default")]

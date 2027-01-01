@@ -94,6 +94,7 @@ impl Sync {
             counted: &self.counted,
             stays: &self.stays,
             paused: None,
+            hold: None,
         }
     }
 

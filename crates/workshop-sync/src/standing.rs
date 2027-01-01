@@ -37,6 +37,23 @@ pub struct Seen<'a> {
     pub stays: &'a BTreeSet<(u64, u64)>,
     /// Whether the factory is paused, by its status; none where that does not say.
     pub paused: Option<bool>,
+    /// What the factory says holds its starts ([`hold`]).
+    pub hold: Option<&'a queue::Hold>,
+}
+
+/// The most characters of the factory's line on its hold. tehas cuts it there too.
+const HOLD_TEXT: usize = 400;
+
+/// The hold of the factory's status as the report says it. None where its reason is
+/// no plain word.
+pub fn hold(said: factory_api::Hold) -> Option<queue::Hold> {
+    let factory_api::Hold { why, text } = said;
+    let plain = |c: char| c.is_ascii_lowercase() || c == '-';
+    let is_word = !why.is_empty() && why.len() <= 40 && why.chars().all(plain);
+    is_word.then(|| queue::Hold {
+        text: bounded::quoted(&bounded::cut(&text, HOLD_TEXT)),
+        why,
+    })
 }
 
 /// What the marker that holds each of the `open` tickets names, for those
@@ -122,6 +139,7 @@ pub fn report(factory: &str, read_at: i64, s: &Seen<'_>) -> queue::Report {
         .filter(|p| s.stays.contains(&(p.from, p.on)))
         .collect();
     report.paused = s.paused;
+    report.hold = s.hold.cloned();
     report.limit = Limit {
         plan: over,
         places: queue::over(s.view),
