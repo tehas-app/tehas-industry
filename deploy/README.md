@@ -402,7 +402,8 @@ settings name no `[workshop]` says no lists and asks nothing of any
 container.
 `industry queue check <factory> --repo DIR` says what holds that factory's
 queue: that the factory is paused; what the factory itself says holds its
-starts, such as the limit of 0 cycles that `tehas drain` sets; each issue that
+starts, such as the limit of 0 cycles that `tehas drain` sets; the issues
+that wait behind another one because both may change the same files; each issue that
 only a person can free and that holds others, with those; for issues that wait on each other, a circle and
 the one link that a person has to cut; and the links that the workshop takes
 back by itself. An issue that waits for a person and holds no other is no dead

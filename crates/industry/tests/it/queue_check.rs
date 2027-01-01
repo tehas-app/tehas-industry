@@ -57,6 +57,12 @@ fn report() -> Report {
         why: "limit".to_owned(),
         text: "\"holding: the limit allows 0 cycles at once and 0 are running\"".to_owned(),
     });
+    report.behind = vec![queue::Behind {
+        issue: 10,
+        at: queue::At::First,
+        holds: vec![11, 12],
+        paths: vec!["src/".to_owned()],
+    }];
     report
 }
 
@@ -75,6 +81,7 @@ async fn the_report_of_the_last_sync_is_printed_as_it_was_kept() {
         "#4",
         "A later sync takes back the link that says #6 waits on #5",
         "1 open issue did not read: #9",
+        "#10 goes first and has not started. 2 issues wait behind it",
         "It says \"holding: the limit allows 0 cycles at once and 0 are running\"",
     ] {
         assert!(said.contains(line), "{line}: {said}");

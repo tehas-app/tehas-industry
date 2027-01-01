@@ -39,6 +39,8 @@ pub struct Seen<'a> {
     pub paused: Option<bool>,
     /// What the factory says holds its starts ([`hold`]).
     pub hold: Option<&'a queue::Hold>,
+    /// The issues that the overlap hold keeps out of the start order.
+    pub overlaps: &'a BTreeMap<u64, queue::Overlap>,
 }
 
 /// The most characters of the factory's line on its hold. tehas cuts it there too.
@@ -140,6 +142,7 @@ pub fn report(factory: &str, read_at: i64, s: &Seen<'_>) -> queue::Report {
         .collect();
     report.paused = s.paused;
     report.hold = s.hold.cloned();
+    report.behind = queue::behind(s.overlaps);
     report.limit = Limit {
         plan: over,
         places: queue::over(s.view),
