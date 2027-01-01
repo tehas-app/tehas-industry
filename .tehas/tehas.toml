@@ -15,8 +15,8 @@ typescript = "7.x"
 # each file's sha256 (coding standard v2.1 section 4.3). Written by
 # tehas-standard's tools/dot_tehas.py; never edited by hand.
 profiles = []
-synced = "2027-01-01"
+synced = "2027-01-01.2"
 
 [sha256]
 "scripts/architecture.py" = "313c783b700560b8fcce44395218120d99f1f2a42d515738b2db5486d5c04a0b"
-"scripts/architecture_test.py" = "405e2aa54ef1fcd1ece76c27ef4e6b17bbad05e869574896a5e6a102f3a9771b"
+"scripts/architecture_test.py" = "3426822bcf7f6561a6e85fdec626210848057dfbf23437794665d6f7d97aa3e1"

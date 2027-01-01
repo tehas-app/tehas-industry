@@ -1429,6 +1429,7 @@ class Versions(unittest.TestCase):
 
     def test_std6_knows_r1_to_r19_only(self):
         r = v3_repo("std6.0", checks=RS_ESCAPE + check("ownership", "R17", "NEVER", ["**/*.rs"])
+                    + check("contracts", "R18", "NEVER", ["**/*.rs"])
                     + check("fallbacks", "R19", "NEVER", ["**/*.rs"]))
         code, out = r.run()
         self.assertEqual(code, 0, out)
@@ -1436,6 +1437,25 @@ class Versions(unittest.TestCase):
         code, out = r.run()
         self.assertEqual(code, 2, out)
         self.assertIn("R20", out)
+
+    def test_a_minor_of_std6_is_enforced_as_std6(self):
+        r = v3_repo("std6.1")
+        code, out = r.run()
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("Skipped", out)
+        r.write("architecture.toml", config())
+        code, out = r.run()
+        self.assertEqual(code, 1, out)
+        self.assertIn("rs-escape (R12): required at std6.1, since it holds Rust", out)
+
+    def test_with_a_base_at_std6_writing_std5_fails(self):
+        r = v3_repo("std6.0")
+        r.commit()
+        r.write("tehas.toml", pointer("std5.9"))
+        r.write("AGENTS.md", agents("std5.9"))
+        code, out = r.run("--base", "main")
+        self.assertEqual(code, 2, out)
+        self.assertIn("the standard goes down from std6.0 at main to std5.9", out)
 
     def test_std7_is_refused_by_name(self):
         for version in ("std7", "std7.1", "std10"):
