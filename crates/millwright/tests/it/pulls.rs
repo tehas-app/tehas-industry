@@ -643,7 +643,6 @@ fn a_bad_call_exits_64() {
         vec!["stuck", "--repo", "o/r", "--login", BOT, "12"],
     ] {
         let o = unreached::command(&dir)
-            .env(millwright::API_SETTING, &fake.url)
             .args(&args)
             .stdin(Stdio::null())
             .output()

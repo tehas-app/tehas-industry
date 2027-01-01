@@ -902,7 +902,7 @@ use crate::file_issue::logged;
 /// a GitHub that logs and fails every request.
 struct Skill {
     dir: TestDir,
-    fake: Fake,
+    _fake: Fake,
 }
 
 impl Skill {
@@ -925,7 +925,7 @@ impl Skill {
             "MW_INDUSTRY=i1\nMW_FACTORY=f1\nMW_ADAPTER=tehas\nMW_REPO=o/r\n",
         )
         .unwrap();
-        Skill { dir, fake }
+        Skill { dir, _fake: fake }
     }
 
     fn command(&self, factory: &str, path: String) -> Command {
@@ -933,7 +933,6 @@ impl Skill {
         c.env_clear()
             .env("HOME", self.dir.join("home"))
             .env("MW_FACTORY", factory)
-            .env("MW_GITHUB_API", &self.fake.url)
             .env("PATH", path);
         c
     }

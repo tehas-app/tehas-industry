@@ -143,11 +143,7 @@ fn script(dir: &Path, name: &str, env: &[(&str, &str)], args: &[&str]) -> Output
         .env("MW_MEMORY", dir.join("m.db"))
         .env("MW_FACTORY_CMD", dir.join("stub/factory"))
         .env("MW_FACTORY", "f1")
-        .env("GIT_CEILING_DIRECTORIES", dir)
-        .env(
-            "MW_GITHUB_API",
-            std::fs::read_to_string(dir.join("api")).unwrap_or_default(),
-        );
+        .env("GIT_CEILING_DIRECTORIES", dir);
     for (k, v) in env {
         if v.is_empty() {
             c.env_remove(k);

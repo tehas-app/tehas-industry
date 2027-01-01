@@ -29,11 +29,6 @@ pub const BATCH: Actor = Actor::Ours(Scope::Agent);
 /// Who the skill's verbs read as: the operator, the person's own account.
 pub const OPERATOR: Actor = Actor::Operator;
 
-/// The retired setting that once pointed the skill's verbs at a test's
-/// stand-in for the code host. The sites come from the rows file now; the
-/// name stands until the sweep leaves it out with its unit.
-pub const API_SETTING: &str = "MW_GITHUB_API";
-
 /// The rows file the hidden `--adapter-rows` gave at the start, when a
 /// test's host named one: the sites then open over that file
 /// and the folder it stands in, the seam's own naming giving every other

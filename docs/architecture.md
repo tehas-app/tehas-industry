@@ -1254,7 +1254,6 @@ dashboard until tehas 3.0, #2104). Paths are under `crates/`.
 | workshop/src/web.rs:3463 | `port_step(...).unwrap_or_default()`: a label to remove that is no known mark, a fault of our own queue rules, becomes no step, and the labels stay on without a word | #3661 |
 | workshop-sync/src/holders.rs:118 | an issue number defaults to 0 when the key is not a number, and "#0" is written | #3662 |
 | workshop/src/web/obeya.rs:2583-2585 | an error reading the queue from our own store drops the stream's event with no log | #1234 |
-| millwright/src/site.rs:32-35, millwright/src/sweep.rs:362-371 | `MW_GITHUB_API`, a retired test setting, still passed to each factory's environment "until the sweep leaves it out" | #3681 |
 | port-site/src/entry.rs:499-529 (`web_host`, `label`, `settle_seconds`) | the shipped entry is compiled in (`include_str!`, entry.rs:112-114); if it does not parse, an empty web host, a made-up label and a default settle time are used instead of stopping | #3663 |
 | industry-host/src/check.rs:90-92 | the same compiled-in entry not reading gives the firewall check no hosts to name; the other callers pass the error on (provision/src/releases.rs:1717, provision/src/create.rs:873) | #3663 |
 | industry/src/main.rs:2391; workshop/src/inside/door.rs:327; workshop/src/web/obeya.rs:139; workshop/src/web.rs:4153, :4179 | serializing our own types with the error dropped: an empty line, an empty body or a dropped event. industry/src/main.rs:2606 uses `expect` for the same case | #3664 |
