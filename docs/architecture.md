@@ -163,6 +163,46 @@ or the wrong one.
 | Markdown to HTML on the server, the one renderer | the Interface's `interface_site::markdown`, which `site::markdown` passes on (tehas-app/tehas-interface#22; site's own before) | workshop web.rs and workshop-sync ticket_chat.rs; no page script renders Markdown, which the Interface's tests hold |
 | Trait vocabulary | millwright::mem (`trait_ok`, `SHAPES`) | skills/millwright/scripts/mw-env.sh:61-75 (traits in bash) |
 
+### Changing facts and their authorities (std6 R17)
+
+A first draft for coding standard std6 R17 (tehas-standard
+`std6/coding.md` §11, `std6/repository.md` §2.1), written at ce24ee6 and
+not yet reviewed. The tables above name who owns a piece of knowledge
+written in code; this one names who owns a fact that changes while the
+programs run and that crosses a seam. The authority decides each change
+to the fact and creates and retires it. Many facts here are a factory's:
+industry keeps a view derived from them and decides no change of its
+own. A "second decider" is a place found where another module also
+decides a change of the same fact, or keeps a flag that says the same
+thing and can disagree with it. Each is a finding for review, not yet
+a decision; this draft fixes none of them.
+
+| Changing fact | Authority | Read, or kept as a derived view, by | Second decider |
+| --- | --- | --- | --- |
+| A factory's limit (cycles, plan, until, reason) | the factory, via `tehas limit`, `limit set` and `limit clear` (factory-api/src/factory.rs:203-219). Industry's own limits are decided in one place, the loop: `control::limit_to_send` (industry-loop/src/control/mod.rs:212), sent by `tick` (industry-loop/src/tick.rs:1027-1031); one loop runs, held by `loop.lock` (industry-loop/src/lib.rs:59) | the loop's `Memory` (tick.rs:95-119); whose limit it is, read from its reason (control/mod.rs:163-181, provision/src/lifecycle.rs:544-546); the events' witness (wire/src/events/witness.rs:323) | none found |
+| A factory drained, held or under an upgrade | the factory's limit, set by provision's lifecycle (`drain`, `drain_then`, `undrain`, lifecycle.rs:460, :516, :974), serialised by `change_lock` and `drain_lock` (lifecycle.rs:3538-3616) | the loop, which sends no limit to a factory whose upgrade mark is on or does not read (tick.rs:366-391); the loop's snapshot reads the hold note (industry/src/main.rs:3120-3130) | **second decider:** the same state is also written as two machine notes, the upgrade mark `user.industry.drain` (provision/src/lifecycle.rs:87-122) and the hold note `user.industry.hold` (provision/src/hold.rs:68-96). A `tehas limit clear` run on the factory itself leaves both notes on, so the loop and the status keep saying held while the factory is not (unverified by a run) |
+| The disk guard's hold (every factory at 0) | provision's disk guard, `disk::hold` (provision/src/disk.rs:1165-1214), kept in `disk.json` | the loop (`hold_beside`, main.rs:3054; tick.rs:358), the decision as `DiskHold` (decision/src/lib.rs:67, :88), the status view (wire/src/status.rs:518-523) | none found |
+| A pool's decision state (held for priority, stuck) | `decision::decide` (decision/src/lib.rs:290; its state at :139-160) | the loop keeps it in `Saved.pools` and `Memory` (tick.rs:138-143, :302) | none found |
+| Whether industry manages a factory | the factory's `tehas api` answer, under the one rule `Api::check_manageable` (factory-api) | the loop, `Memory.managed` (tick.rs:482-493) | **second decider:** the same answer is read and cached three ways that can disagree for a while: the loop keeps its last answer when a read fails (tick.rs:482-493), the disk guard decides again each turn (provision/src/disk.rs:747), and the workshop's sync caches it for `FEATURES_EVERY` (workshop-sync/src/watch.rs:114-135) |
+| What a factory runs and reports (cycles running, sandboxes, installed tag, refresh hold) | the factory, via `tehas status --json` and `tehas api --json` | the loop's `Saved` (tick.rs:305-333); the workshop's board, `Board.status` from the gate's `industry status` (workshop-sync/src/watch.rs:860-876) and `Synced.running` (workshop-sync/src/board.rs:423-424) | none found: two derived views, each refreshed from the factory |
+| The factory's start order (`tehas order --only`) | the factory. Industry's automatic setter is the workshop's sync, `open_work::send_order` (workshop-sync/src/open_work.rs:1376), through the gate | the factory's dispatcher | **second decider:** the gate's verbs `factory order <p> --issues ... --only` and `factory order <p> clear` (industry/src/gate.rs:229-231) set the same order directly, and the next sync replaces it |
+| The administrator's queue order (pins, epics, the rest) | the workshop's store, key `order` (workshop-sync/src/store.rs:399, :685-703), changed only through `queue::apply`, `settle` and `put_back` (queue/src/order.rs:78, :176, :209) | the pages; written from workshop/src/web.rs and web/obeya.rs and the sync (workshop-sync/src/board.rs:284-286), serialised on `Tab.moves` (board.rs:451; the web writers' use of it unverified) | none found |
+| A ticket's state (queued, running, held, waits) | github.com's labels, comments and history, read by one rule, `queue::ticket` (queue/src/ticket.rs:425) | the store's `tickets` and `ticket_history`, written only by `tickets::record` (workshop-sync/src/tickets.rs:240-293) | none found |
+| A person's hold on a ticket | github.com's comments, under `queue::ticket::hold_live` | the store: `tickets.state` with `holds` (store.rs:1080-1099) and `read_holds` (store.rs:1006); millwright reads github.com itself (millwright/src/hold.rs:23) | **second decider (parallel flag):** `read_holds` is written apart from `tickets.state` and `holds` (workshop-sync/src/tickets.rs:264-274), so a read whose history is cut can leave the two saying different things (unverified by a test) |
+| Blocked, and what a ticket waits on | the factory: tehas's dispatcher holds on its marker and links (queue/src/blocked.rs:10-13) | queue/src/blocked.rs, a mirror | **second decider (reading):** millwright's epic chain takes the newest marker by any account, the queue only the accounts tehas counts (queue/src/blocked.rs:6-8) |
+| Refresh asks and their outcomes, the refresh hold | the loop, `control::refresh::decide`, `settle` and `hold` (industry-loop/src/control/refresh.rs:513, :598, :663), kept in `Saved.refreshes` (tick.rs:328). The factory runs the refresh | the workshop's start hold through `View::refreshing` (workshop-sync/src/open_work.rs:792, :1510-1517) | none found |
+| A millwright session's beat | workshop-sessions `Keeper::write_beat` (workshop-sessions/src/session.rs:812-831) | the loop, which reads the file over the machine port (industry-loop/src/liveness.rs:381); the path rule is written twice (session.rs:753-755, liveness.rs:56-58) | none found |
+| Liveness verdicts and alerts | the loop, `liveness::verdicts` and `step` (industry-loop/src/liveness.rs:132, :244), kept in `liveness.json` | the workshop through status, with its own `liveness-noted` mark (workshop-sync/src/watch.rs:831-848) | none found |
+| A millwright session (shift, unsettled messages, waits, merge guard holds counted) | workshop-sessions `Keeper` through the `Keep` port (workshop-sessions/src/session.rs:431-494, :629-721); the merge guard's hold itself is pi-rukas's | the store, which implements `Keep` (workshop-sync/src/store.rs:37, :92-104) | none found |
+| A person's sign-in on the web | workshop-auth `Auth` (workshop-auth/src/auth.rs:350-359) | the workshop's gates | **second decider (unverified):** a sign-in through the Interface's program is kept in another store, workshop's `People` (below); a refusal by the code host ends the sign-in only in the store it came from (workshop/src/web.rs:3285-3290), so the same person's sign-in in the other store may live on until its own end |
+| A handle of the Interface's program | workshop `People` (workshop/src/people.rs:105-133; `end`, `end_refused`, `sweep` at :234, :250, :272); idle expiry is the Interface program's (people.rs:15-16) | the calls on `ui.sock` | see the row above |
+| Token usage totals, a budget spent | the records: the gateway (gateway/src/records.rs, gateway/src/live.rs). The totals store `usage.db`: industry-loop/src/usage_db.rs, one writer (:528). A budget spent: the loop (`spent_totals`, `Ledger`, tick.rs:2020-2067) | the workshop's board, usage and live copies (workshop-sync/src/watch.rs:887-945) | none found |
+| A gap in the gateway's records that holds the budgets | the gateway's `gaps.jsonl` (gateway/src/gaps.rs:320, :349) | the loop | **second copy, on purpose:** the loop keeps its own copy in `Saved.gaps` (tick.rs:339-343) so a gap the file lost still holds the budgets, and `gaps::reconcile` writes such a gap back (gaps.rs:337-344; #2211, closed). Two holders of one fact: review whether that is one authority |
+| Milestone slots and pending releases | workshop-sync's milestones pass (workshop-sync/src/milestones.rs:274-316), kept in the store's `Releases` (store.rs:846-858) | the board's `view.releases` | **second decider:** workshop/src/web/obeya.rs:1163-1170 writes `view.releases` in the board's synced view itself, which otherwise only `board::synced` sets (workshop-sync/src/board.rs:287). Also, millwright's tracking issue (millwright/src/release.rs:1-12) records what is in a release; no code found that ties it to the milestones (unverified whether it is the same fact) |
+| Obeya's annex key, made anew or started with | service-containers/src/annex_key.rs (`make_anew` :87; the record `obeya-key`, :135-163) | `create` and `doctor` | **parallel flag:** "made anew" is said both by `KEY_MARK` in Caddy's word file (service-containers/src/names.rs:490-499) and by the `ANEW` record, and `looks` takes either (annex_key.rs:188) |
+| What Caddy last started with | service-containers/src/names.rs (`started_with` :1278, written after a restart :1409, removed by `forget_start` :1284) | `mark_the_key` (names.rs:522-525) | none found |
+| Who holds a lock | each lock's own module: the loop's `loop.lock` (industry-loop/src/lib.rs:59), a factory's change and drain (provision/src/lifecycle.rs:3538-3616), the archive (provision/src/archive.rs:1087), the gaps file (gateway/src/gaps.rs), all on `files::lock_as` (files/src/lock.rs:38). The cleaner's lock is the factory's; exit 3 says it is held (provision/src/disk.rs:989-1019) | the commands that wait on them | none found |
+
 ## Outside systems
 
 | System | Names industry uses for it | Where |
@@ -1180,6 +1220,52 @@ step takes it:
 - ~~`MW_PASS_MINUTES` (internal) overrides `[workshop] pass_minutes` (public), settings/src/lib.rs:130,1038-1067.~~ Settled at this pull request (tehas-5b 2026-11-26): no contradiction, the keys are internal, the file's name public, the internal key wins, and the contract says so.
 - The gateway's records path has two sources: industry-loop/src/usage.rs:929 and deploy/system/industry-gateway.service.
 - ~~A real person's login is the fake's filer of a made issue (github-client/src/fake.rs:1176) and a test's sample text (workshop-sync/src/flow.rs:467-470)~~ Fixed at #1812 (IND-B83 g, beta.1): the fake's own `LOGIN` and a test `PERSON` const name the made-up people; the wider sweep of the remaining test data goes as IND-B83 i.
+
+## Risks and technical debt
+
+arc42 section 11. It stands before "Grades", which this page keeps last so
+a grader can cut it. The architecture test's counts above zero are under
+"Floors" and "Departures" above.
+
+### Fallbacks kept for a known defect (std6 R19)
+
+A first draft for coding standard std6 R19 (tehas-standard
+`std6/coding.md` §11, `std6/repository.md` §2.1), written at ce24ee6 and
+not yet reviewed. Each row is a candidate: a place that answers a
+condition the code's own invariants rule out with a default, a silent
+drop or an older path kept beside the new one. A person decides for each
+whether it goes, becomes a stop that is reported once, or stays with its
+defect and issue. Left out: the expected failures R4 and R6 cover (input
+that does not parse, a supplier or factory that does not answer) and the
+compatibility cases the contract and the specs name (the 1.x and 2.1
+upgrade paths, the factory's older answer shapes, the factory's legacy
+dashboard until tehas 3.0, #2104). Paths are under `crates/`.
+
+| Where | What it hides | Issue |
+| --- | --- | --- |
+| workshop/src/main.rs:808, :816 | `workshop.url` and `client_id` default to `""`, after the start has already refused settings without them (main.rs:569-578, :802) | no issue yet |
+| workshop/src/main.rs:1336 | the usage factory defaults to `""` where the comment above it says `Loaded` refused settings without one | no issue yet |
+| millwright/src/tickets.rs:601, :666, :671; millwright/src/records/store.rs:36 | an older read path: rows of `author_kind = 'legacy'` matched by name. Nothing writes that kind (`kind_word`, tickets.rs:234-241; the column's default is `'unknown'`, :69), and since schema 3 an older index is emptied, not brought over (tickets.rs:26). docs/contract.md still describes schema 2's carry of `legacy` rows "for one release" | no issue yet |
+| workshop/src/web.rs:1613-1626, :2150-2182, :4514-4595 (`dispatch`) | the old dispatcher's arms kept beside the route tables: a path the tables do not take keeps the old answer, so two roads must agree | #2090 and #2146 (closed), #2163 (open, follow-ups); no issue names the old arms' removal |
+| workshop-sync/src/store.rs:358, with the `Deserialize` at :335-349 | a stored press row that does not parse reads as `Pending`: a corrupt row of the store's own, or one in an older shape, shows as a press still waiting | no issue yet |
+| workshop-sync/src/store.rs:1237 | a stored `Cut` the store wrote that does not parse is dropped, and an older cut or none is taken | no issue yet |
+| workshop/src/web.rs:6138 | `port_step(...).unwrap_or_default()`: a label to remove that is no known mark, a fault of our own queue rules, becomes no step, and the labels stay on without a word | no issue yet |
+| workshop-sync/src/holders.rs:118 | an issue number defaults to 0 when the key is not a number, and "#0" is written | no issue yet |
+| workshop/src/web/obeya.rs:2556-2558 | an error reading the queue from our own store drops the stream's event with no log | no issue yet |
+| millwright/src/site.rs:31-34, millwright/src/sweep.rs:352-361 | `MW_GITHUB_API`, a retired test setting, still passed to each factory's environment "until the sweep leaves it out" | no issue yet |
+| port-site/src/entry.rs:499-529 (`web_host`, `label`, `settle_seconds`) | the shipped entry is compiled in (`include_str!`, entry.rs:112-114); if it does not parse, an empty web host, a made-up label and a default settle time are used instead of stopping | no issue yet |
+| industry-host/src/check.rs:91-93 | the same compiled-in entry not reading gives the firewall check no hosts to name; the other callers pass the error on (provision/src/releases.rs:1651, provision/src/create.rs:867) | no issue yet |
+| industry/src/main.rs:2350; workshop/src/inside/door.rs:328; workshop/src/web/obeya.rs:138; workshop/src/web.rs:6923, :6949 | serializing our own types with the error dropped: an empty line, an empty body or a dropped event. industry/src/main.rs:2565 uses `expect` for the same case | no issue yet |
+| industry/src/host/attended.rs:48 | a panic in the watcher thread reads as "the command goes on" | no issue yet |
+| bounded/src/lib.rs:741, :767, :774-776, :798-806 | a poisoned buffer or a reader thread that panicked gives empty output and no last line; the same file reports the panic at :609 | no issue yet |
+| gateway/src/adapter/mint.rs:520, :535, :555, :948, :1337, :1346 | a poisoned lock reads as "nothing kept", "forget nothing" or "refused"; the same file unwraps at :971, :1073, :1083 | no issue yet |
+| gateway/src/proxy.rs:484, gateway/src/proxy/relay.rs:418 | `let _ = self.records.send(...)`: if the records writer task has ended (it can stop at gateway/src/records.rs:310), usage records are dropped while the proxy goes on, with no gap recorded | no issue yet |
+| settings/src/bridge.rs:92-94 (`fixed_addresses`) | `unwrap_or(top)` and the like for a case the fixed `/24` rules out; the invented address could be the bridge's own | no issue yet |
+| industry/src/main.rs:1053-1055 | the loop's own `loop.json` not reading gives no held gaps, and the command goes on | no issue yet |
+| workshop/src/web.rs:3347-3377, :3496-3511; workshop/src/web/view_lists.rs:671, :677; port-site/src/sites.rs:357; millwright/src/site.rs:45 | `let _ = ... .set(...)` on a `OnceLock`: a second set, a wiring fault, is dropped and the first value holds, with no sign. port-site's doc says so on purpose (#2926, closed) | no issue yet |
+| workshop/src/web.rs:211, workshop-auth/src/auth.rs:404, workshop-sync/src/store.rs:554, :561, industry-loop/src/status.rs:131, :140, industry-loop/src/reviews.rs:404, :413, and about 20 more | a poisoned lock is taken over (`into_inner`), hiding an earlier panic. The store's sites say why (SQLite rolls back) and web.rs:209 says each value is whole between statements: a deliberate rule, to review as one | no issue yet |
+| workshop-sync/src/activity.rs:105; millwright/src/mem/strays.rs:62 | values read from our own SQLite default to 0 (a negative issue number, a count that does not parse) | no issue yet |
+| provision/src/layout/units.rs:195-199 | an older path kept for the release before this one, "Dropped in the next release"; whether the supported upgrade from the previous release covers it is for review | no issue yet |
 
 ## Grades
 
