@@ -721,7 +721,7 @@ It ends when a program of anybody else is to use these calls.
 ### Written departure: where a patch's tag stands
 
 The standard has a candidate and a final tagged on the default branch, patches
-too (std5 `repository.md`, section 7, "Where a tag stands").
+too (std6 `repository.md`, section 7, "Where a tag stands").
 
 Here a patch of an older minor may be tagged on that minor's branch, named
 `vX.Y`, once the default branch holds a tag of a later minor, an alpha too. A
@@ -743,7 +743,7 @@ What ends the departure: an edition of the standard that allows this place.
 
 The standard asks that a release workflow whose output a host trusts makes
 provenance of SLSA v1.1 Build Level 2 or better for it: signed, from a hosted
-build platform (std5 repository.md, section 8).
+build platform (std6 repository.md, section 8).
 
 No release carries provenance yet. In its place, each package that a host
 installs is signed, and the host checks the signature with the public key it
@@ -766,7 +766,7 @@ tehas-app/tehas-factory#5950.
 ### Written departure: what the job `types` leaves out
 
 The standard has every module that a person writes checked by the one pinned
-checker of its language in a CI job named `types` (std5 `coding.md`, R12, and
+checker of its language in a CI job named `types` (std6 `coding.md`, R12, and
 `repository.md`, section 3). It checks the Python and the
 shell scripts here, and leaves out two languages:
 
@@ -791,12 +791,12 @@ are the standard's to give.
 
 ### Written departure: the jobs `jigs` and `types` use the network
 
-The standard has the jobs of a pull request run with no network (std5
+The standard has the jobs of a pull request run with no network (std6
 `repository.md`, section 3). These two download their programs on each run:
 `jigs` the pinned `tehas-jig`, and `types` pip, mypy with what it needs, and
 shellcheck. Each download is held to its sha256 before it runs. `jigs` also
 fetches the standard's latest stamp, since this repository follows the line
-`std5`, and that one has no sum. None of it needs a token. Decided by the
+`std6`, and that one has no sum. None of it needs a token. Decided by the
 programme manager of 2.4 on the advice of its lane, 28 December 2026.
 
 It ends for the programs once the runners bring them at the pinned versions.

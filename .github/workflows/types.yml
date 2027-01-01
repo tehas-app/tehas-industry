@@ -1,4 +1,4 @@
-# The pinned strict checker of each language that people write here (std5
+# The pinned strict checker of each language that people write here (std6
 # coding.md, rule R12, and repository.md, section 3), on every pull request
 # and on main:
 #
@@ -24,7 +24,7 @@ name: types
 on:
   pull_request:
   push:
-    branches: [main, v2.4, v2.5]
+    branches: [main, v2.4, v2.5, v2.6]
 permissions:
   contents: read
 concurrency:
