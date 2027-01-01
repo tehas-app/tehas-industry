@@ -5404,7 +5404,7 @@ fn a_setup_past_its_bound_puts_the_previous_files_back() {
         .lose_answer(MachineOp::Exec, Times::Nth(at), LostAs::NoAnswer);
     let e = run_create(&fake, &d, &d.release()).unwrap_err();
     assert!(
-        e.starts_with("tehas setup: incus: no answer in 7200s"),
+        e.starts_with("tehas setup: incus: no answer in 10800s"),
         "{e}"
     );
     assert!(e.contains("previous files are back"), "{e}");

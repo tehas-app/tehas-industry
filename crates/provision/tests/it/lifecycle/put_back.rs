@@ -137,9 +137,9 @@ async fn a_hang_in_a_step_of_an_upgrade_is_told_of_when_the_time_is_over() {
         );
         assert_eq!(
             runs(&f)[nth].within,
-            provision::Bound::Within(Duration::from_secs(7200))
+            provision::Bound::Within(Duration::from_secs(10_800))
         );
-        assert!(e.contains("no answer in 7200s"), "{e}");
+        assert!(e.contains("no answer in 10800s"), "{e}");
         // While it may be at work no undrain is offered.
         assert!(
             e.contains("; the factory stays drained until an upgrade succeeds;"),

@@ -1,0 +1,3 @@
+### Changes
+
+- `sudo industry factory upgrade` and `sudo industry factory create` give a factory's update, its setup and its `bootstrap.sh` three hours each, where they gave two, and so does `sudo industry factory adopt` for `bootstrap.sh`. tehas gives the build of its sandbox image two hours from v2.4.0-alpha.8 on, and the download and the install go before it in the same run, so industry would have ended the update of a host with a slow disk while tehas still waited. The move of a factory's state in `sudo industry factory adopt` has three hours too. A run that hangs is ended an hour later than before.
