@@ -1268,7 +1268,6 @@ dashboard until tehas 3.0, #2104). Paths are under `crates/`.
 | workshop-sync/src/activity.rs:105; millwright/src/mem/strays.rs:62 | values read from our own SQLite default to 0 (a negative issue number, a count that does not parse) | #3668 |
 | provision/src/lifecycle.rs:94-98 (`upgrade_drained`) | an upgrade mark that does not read counts as not the upgrade's, so the drain is kept as a person's; `undrain_asked` (:716-736) stops on the same read error instead, two rules for one read | #3670 |
 | workshop-sync/src/watch.rs:133-136 (`features`) | a failed read of whether industry manages a factory returns the last answer however old it is: the workshop's side of the second decider in R17's table | #3671 |
-| service-containers/src/annex_key.rs:105 | `let _ = write(l, ANEW)`: a failure to write its own record is dropped; the comment at :103-104 says a later step fails instead | #3680 |
 | provision/src/layout/units.rs:228-232 | an older path kept for the release before this one, "Dropped in the next release", a comment there since before 2.0; whether the supported upgrade from the previous release covers it is for review | #3669 |
 
 ## Grades

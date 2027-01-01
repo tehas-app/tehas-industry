@@ -100,9 +100,14 @@ pub(crate) fn make_anew(
         ));
         return Ok(had.to_owned());
     };
-    // Before the secrets have it. Where this cannot be kept, neither can what
-    // [`put`] says there, and that fails the run.
-    let _ = write(l, ANEW);
+    // Before the secrets have it: where this cannot be kept, the run ends
+    // here, with nothing changed.
+    write(l, ANEW).map_err(|e| {
+        Stop::Failed(format!(
+            "{ANNEX_OBEYA_KEY} is to be made anew, and the host cannot keep that it is, so it \
+             stays as it is: {e}"
+        ))
+    })?;
     renew(ANNEX_OBEYA_KEY, say).map_err(Stop::Failed)?;
     *on_the_way = true;
     let now = of(&keys.read()?);
