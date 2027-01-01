@@ -1,4 +1,4 @@
-# The generated files are the ones the jigs write (std5 repository.md,
+# The generated files are the ones the jigs write (std6 repository.md,
 # sections 3 and 10): the pinned tehas-jig's `check`, on every pull request
 # and on main. It fails on a generated file or region that is missing, old or
 # edited by hand, and on an old .tehas/jigs/lock.toml. A person runs the same
@@ -6,7 +6,7 @@
 #
 # It uses the network twice. The first step downloads the program. `check`
 # then reads the standard's jigs that .tehas/jigs/jigs.toml names, as
-# .tehas/tehas.toml follows the line std5: git fetches the tag std5 of
+# .tehas/tehas.toml follows the line std6: git fetches the tag std6 of
 # github.com/tehas-app/tehas-standard, one commit deep and with no token, into
 # ~/.cache/tehas-standard. So a new stamp of the standard can turn this job red
 # with no change here: `tehas-jig apply` is the cure, and a red that comes from
@@ -16,7 +16,7 @@ name: jigs
 on:
   pull_request:
   push:
-    branches: [main, v2.4, v2.5]
+    branches: [main, v2.4, v2.5, v2.6]
 permissions:
   contents: read
 concurrency:
@@ -38,7 +38,7 @@ jobs:
         env:
           # A new version: its release on tehas-app/tehas-jig, and the sum in
           # the .sha256 file published beside the program. The oldest one that
-          # may be used stands in the standard's std5/jigs/program.toml.
+          # may be used stands in the standard's std6/jigs/program.toml.
           JIG_VERSION: 0.4.0
           JIG_SHA256: f8f8e6741c7d93c88c8725f1448809479262e2f9101f9ea963d5e4cdfe4c2b55
         run: |

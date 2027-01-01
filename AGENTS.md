@@ -1,7 +1,7 @@
 # AGENTS.md
 
-This repository follows tehas-standard std5 (`.tehas/tehas.toml`):
-https://github.com/tehas-app/tehas-standard/tree/std5/std5
+This repository follows tehas-standard std6 (`.tehas/tehas.toml`):
+https://github.com/tehas-app/tehas-standard/tree/std6/std6
 
 Rules for agents working in this repository.
 
@@ -169,11 +169,12 @@ Rust, and when you touch one that holds logic, consider moving it into Rust.
 ## Coding standard
 
 `.tehas/tehas.toml`'s `[standard] version` says which standard this repository
-follows (`std5` since 2.3; `std4` since 2.1; `v3` since the 2.1 beta; `v2`
-since 2.0.0-alpha.1; see `docs/plans/2026-11-21-coding-standard-v2.md`): the
+follows (`std6` since 2.6; `std5` since 2.3; `std4` since 2.1; `v3` since the
+2.1 beta; `v2` since 2.0.0-alpha.1; see `docs/plans/2026-11-21-coding-standard-v2.md`): the
 architecture method (tehas-standard's
-`std5/coding.md`). std5 is about where knowledge lives, not the code
-style, which stays as "Style" says. It keeps the rules v3 adds for what a
+`std6/coding.md`). std6 is about where knowledge lives and who owns what a
+program holds while it runs, not the code style, which stays as "Style"
+says. It keeps the rules v3 adds for what a
 browser runs, and it is "v3 with stronger proof: property tests for every
 model (R13), the Rust proofs before a release candidate as well as a
 final, and decisions with weight made in proved Rust". The rules in short:
@@ -204,7 +205,17 @@ final, and decisions with weight made in proved Rust". The rules in short:
   `prototype/oracle/`);
 - R16 a front end searches the existing code first, uses what the browser
   offers natively, and reviews Modern Web Guidance 1.x for the features
-  it touches.
+  it touches (a MUST from std6);
+- R17 one authority for each changing fact: the module that decides each
+  change to it, keeps its invariants and owns its lifetime; others keep
+  derived views only;
+- R18 an operation states its contract: what must hold before, which kind
+  of success, what each failure leaves, and what happens to work in flight;
+- R19 fail fast on a broken invariant: no fallback, invented default or
+  older code path for a state the code's own invariants rule out.
+
+R17 and R19 keep two lists in `docs/architecture.md`: the authority of each
+changing fact that crosses a seam, and every fallback still kept.
 
 The architecture test, `python3 -I scripts/architecture.py`, holds the
 counts in `.tehas/architecture.toml`, with its own tests in
@@ -213,14 +224,14 @@ tehas repository: a change to it is made in all of them together, never in
 this copy alone. A count may not rise, the pull request that lowers one
 lowers its `max`, and a `max` above 0 says `why`. Without `--force` it
 enforces at `v2` and above and skips at `v1`; on a pull request run it with
-`--base origin/<base>`. The pointer follows the `std5` line: each run
+`--base origin/<base>`. The pointer follows the `std6` line: each run
 resolves the line's latest stamp, and the check libraries and the toolchain
 pins are read from it. Following is not conformance. The map of who knows
 what, the contract and the grades are in `docs/architecture.md`. Review
 every pull request into the branch, and every one from `v2` on, against
 the questions in `docs/architecture-review.md`, and answer them in the
 pull request. The script counts known patterns only: a reviewer also holds
-the change against the standard's rules R1 to R16.
+the change against the standard's rules R1 to R19.
 
 ## The gate
 

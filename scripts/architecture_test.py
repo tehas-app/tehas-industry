@@ -371,11 +371,11 @@ class Standard(unittest.TestCase):
         self.assertEqual(code, 1)
 
     def test_a_later_standard_needs_a_later_script(self):
-        # std5 is this script's own; the first later one is std6
-        code, out = self.breaking("std6").run()
+        # std6 is this script's own; the first later one is std7
+        code, out = self.breaking("std7").run()
         self.assertEqual(code, 2)
-        self.assertIn("standard std6 is newer than this script; this script is tehas-standard std5, "
-                      "take the script of std6 for std6", out)
+        self.assertIn("standard std7 is newer than this script; this script is tehas-standard std6, "
+                      "take the script of std7 for std7", out)
 
     def test_another_value_is_refused(self):
         code, out = self.breaking("strict").run()
@@ -591,10 +591,10 @@ class Standard(unittest.TestCase):
         self.assertIn("the version must be a string", out)
 
     def test_a_minor_needs_a_later_script(self):
-        # v2.1, v3.1, std4.1 and std5.1 are this script's to enforce; a minor of std6 is not
-        code, out = self.breaking("std6.1").run()
+        # v2.1, v3.1, std4.1, std5.1 and std6.1 are this script's to enforce; a minor of std7 is not
+        code, out = self.breaking("std7.1").run()
         self.assertEqual(code, 2)
-        self.assertIn("standard std6.1 is newer than this script", out)
+        self.assertIn("standard std7.1 is newer than this script", out)
 
     def test_a_file_that_is_not_utf8_is_refused(self):
         r = self.breaking(None)
@@ -1094,7 +1094,7 @@ class FollowUps(unittest.TestCase):
             text = f.read()
         after = text.split('"""', 2)[2]
         self.assertEqual(after.split("\n")[1], f"# tehas-standard {architecture.SCRIPT}")
-        self.assertEqual(after.split("\n")[1], "# tehas-standard std5")
+        self.assertEqual(after.split("\n")[1], "# tehas-standard std6")
 
     def test_6_the_skip_hint_can_be_followed_as_written(self):
         r = base_repo(standard=None)
@@ -1153,11 +1153,11 @@ class FollowUps(unittest.TestCase):
         self.assertEqual(code, 2, out)
 
     def test_7_a_later_standard_at_the_base_is_no_repair(self):
-        r = self.repo_at({"tehas.toml": pointer("std6")})
+        r = self.repo_at({"tehas.toml": pointer("std7")})
         self.head(r, {"tehas.toml": pointer("v2")})
         code, out = r.run("--base", "main")
         self.assertEqual(code, 2, out)
-        self.assertIn("main:tehas.toml: standard std6 is newer than this script", out)
+        self.assertIn("main:tehas.toml: standard std7 is newer than this script", out)
 
     def test_7_a_malformed_head_file_is_still_refused(self):
         r = self.repo_at({"tehas.toml": pointer("v2")})
@@ -1289,7 +1289,7 @@ WEB_CHECKS = RS_ESCAPE + "".join(check(cid, rule, "NEVER", ["**/*.js"]) for cid,
 
 
 class Versions(unittest.TestCase):
-    """The std5 script knows v1, v2, v3, std4 and std5 and their minors, and
+    """The std6 script knows v1, v2, v3, std4, std5 and std6 and their minors, and
     enforces from v2 on, in order (architecture-script.md items 1, 2, 9)."""
 
     def test_v3_is_enforced_not_skipped(self):
@@ -1413,12 +1413,36 @@ class Versions(unittest.TestCase):
         self.assertEqual(code, 1, out)
         self.assertIn("routes (R1): 2 places, 1 allowed", out)
 
-    def test_std6_is_refused_by_name(self):
-        for version in ("std6", "std6.1", "std10"):
+    def test_std6_holds_a_repository_as_std5_does(self):
+        # std6 adds no mechanical check: R17 to R19 are asked in review
+        r = v3_repo("std6.0", checks=WEB_CHECKS)
+        r.write("web/page.js", "export const x = 1;\n")
+        code, out = r.run()
+        self.assertEqual(code, 1, out)
+        three = (("kit-dom-outside-render", "R11"), ("model-imports", "R13"), ("model-property-test", "R13"))
+        for cid, rule in three:
+            self.assertIn(f"{cid} ({rule}): required at std6.0", out)
+        r.write("architecture.toml", config() + WEB_CHECKS
+                + "".join(check(cid, rule, "NEVER", ["**/*.js"]) for cid, rule in three))
+        code, out = r.run()
+        self.assertEqual(code, 0, out)
+
+    def test_std6_knows_r1_to_r19_only(self):
+        r = v3_repo("std6.0", checks=RS_ESCAPE + check("ownership", "R17", "NEVER", ["**/*.rs"])
+                    + check("fallbacks", "R19", "NEVER", ["**/*.rs"]))
+        code, out = r.run()
+        self.assertEqual(code, 0, out)
+        r = v3_repo("std6.0", checks=RS_ESCAPE + check("later", "R20", "NEVER", ["**/*.rs"]))
+        code, out = r.run()
+        self.assertEqual(code, 2, out)
+        self.assertIn("R20", out)
+
+    def test_std7_is_refused_by_name(self):
+        for version in ("std7", "std7.1", "std10"):
             with self.subTest(version=version):
                 code, out = v3_repo(version).run()
                 self.assertEqual(code, 2, out)
-                self.assertIn(f"this script is tehas-standard std5, take the script of {version} for {version}", out)
+                self.assertIn(f"this script is tehas-standard std6, take the script of {version} for {version}", out)
 
     def test_shapes_that_are_no_version_are_refused(self):
         for version in ("v1.1", "v2.0", "v2.01", "v3.", "V3", "v3.1.2"):
@@ -1950,8 +1974,8 @@ class Published(unittest.TestCase):
         with open(os.path.join(here, "architecture.py.sha256"), encoding="utf-8") as f:
             published = f.read().split()[0]
         self.assertEqual(hashlib.sha256(data).hexdigest(), published)
-        self.assertIn(b"\n# tehas-standard std5\n", data)
-        changed = data.replace(b"# tehas-standard std5\n", b"# tehas-standard std5 \n", 1)
+        self.assertIn(b"\n# tehas-standard std6\n", data)
+        changed = data.replace(b"# tehas-standard std6\n", b"# tehas-standard std6 \n", 1)
         self.assertNotEqual(hashlib.sha256(changed).hexdigest(), published)
 
 

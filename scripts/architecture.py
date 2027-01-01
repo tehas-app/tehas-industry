@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 # Copyright 2026 Jani Tarvainen
 # SPDX-License-Identifier: Apache-2.0
-"""The architecture test: the mechanical checks of tehas-standard v2, v3, std4 and std5.
+"""The architecture test: the mechanical checks of tehas-standard v2, v3, std4, std5 and std6.
 
     scripts/architecture.py [--config FILE] [--base REF] [--summary FILE] [--root DIR] [--force]
 
 The rules are tehas-standard's coding standard
 (https://github.com/tehas-app/tehas-standard: `v2/coding.md` sections 4
-and 5, `v3/coding.md`, `std4/coding.md` and `std5/coding.md` sections 4
-and 5, `std5/architecture-script.md`). This
+and 5, `v3/coding.md`, `std4/coding.md`, `std5/coding.md` and
+`std6/coding.md` sections 4 and 5, `std6/architecture-script.md`). This
 script is one file, the same in every repository that follows v2 or later:
 tehas-standard's `tools/architecture.py`, copied byte for byte to
 `scripts/architecture.py`, its sha256 the one in
@@ -86,29 +86,33 @@ and a symlink are refused. `[platform]` names the toolchains, each at a
 major the standard allows; the other tables of `tehas.toml` have other
 owners. Both files are read once.
 
-The versions this script knows are the majors `v1`, `v2`, `v3`, `std4`
-and `std5`, and every minor of v2, v3, std4 and std5: `vN.M` or `stdN.M`, M
-a whole number with no leading zero, from 1 for v2 (`v2.1`) and from 0 for
-the living lines v3, std4 and std5, whose first stamps are `v3.0`, `std4.0`
-and `std5.0`
+The versions this script knows are the majors `v1`, `v2`, `v3`, `std4`,
+`std5` and `std6`, and every minor of v2, v3, std4, std5 and std6: `vN.M`
+or `stdN.M`, M a whole number with no leading zero, from 1 for v2 (`v2.1`)
+and from 0 for the living lines v3, std4, std5 and std6, whose first
+stamps are `v3.0`, `std4.0`, `std5.0` and `std6.0`
 (`v3.12`; not `v2.0`, `v3.01` or `v3.1.2`). v1 has no minors. From std4
 a major is named `stdN`, never `vN`, so a version of the standard is not
 read as a product's release: `v4` is refused, naming `std4`. `std2` and
 `std3` are read as `v2` and `v3`, the same lines, and `AGENTS.md` may
 name either spelling. They are ordered by number (`v2.9` < `v2.10` <
-`v3` < `std4` < `std5`). A later major (`std6`, `std6.1`) is refused by
-name: this script is tehas-standard std5, and std6 brings its own. std4
+`v3` < `std4` < `std5` < `std6`). A later major (`std7`, `std7.1`) is
+refused by name: this script is tehas-standard std6, and std7 brings its
+own. std4
 adds no mechanical check: its rules run in the release gate and in
 review, so a repository at std4 is checked as one at v3. std5 requires
 three more checks where they apply (std5/coding.md R11, R13):
-`kit-dom-outside-render`, `model-imports` and `model-property-test`. A minor is enforced as its major, with what each
+`kit-dom-outside-render`, `model-imports` and `model-property-test`. std6
+adds no mechanical check: R17 to R19 are asked in review (std6/coding.md
+§11), so a repository at std6 is checked as one at std5, with R1 to R19
+to file its checks under. A minor is enforced as its major, with what each
 version up to it adds (`REQUIRED`); a minor that adds a check comes with
 the script of its tag, which the `architecture` job holds by its sha256.
 The checks run at `v2` and every later version, in order:
 
 - from v2, a check's `rule` is one of its version's rules: R1 to R10 at
-  v2 and its minors, R1 to R14 at v3 and std4, R1 to R16 at std5, and their
-  minors. A rule the version
+  v2 and its minors, R1 to R14 at v3 and std4, R1 to R16 at std5, R1 to R19
+  at std6, and their minors. A rule the version
   does not have is refused by name.
 - from v3, `architecture.toml` holds R11 to R14's checks where they apply
   (`REQUIRED`), each a `[[check]]` under its rule, at any `max` with a
@@ -196,7 +200,7 @@ Exit codes: 0 every check holds or the test is skipped, 1 a check fails, 2 the c
 the repository cannot be read. Needs python3 (3.11 or later) and git. No
 network.
 """
-# tehas-standard std5
+# tehas-standard std6
 
 import argparse
 import datetime
@@ -243,11 +247,11 @@ PROFILE = re.compile(r"[a-z][a-z0-9-]*")
 SHA256 = re.compile(r"[0-9a-f]{64}")
 STANDARD_KEYS = {"url", "version", "stamp"}
 STANDARD_URL = "https://github.com/tehas-app/tehas-standard"  # the standard this script checks
-PLATFORM_ALLOWED = {"rust": {"1.x"}, "typescript": {"7.x"}}  # each toolchain's majors at v2 to std5
-SCRIPT = "std5"  # this script's tag: the highest major it knows
-STANDARDS = ("v1", "v2", "v3", "std4", "std5")  # the majors it knows, in order
-MINORED = ("v2", "v3", "std4", "std5")  # the majors whose minors (v2.1, v3.1, std4.1, std5.1, ...) it knows
-RULES = {"v2": 10, "v3": 14, "std4": 14, "std5": 16}  # the last rule of each major: R1 to R10, R1 to R14 (std4 changes R13, adds no rule), R1 to R16 (std5 files R15 and R16's checks under them)
+PLATFORM_ALLOWED = {"rust": {"1.x"}, "typescript": {"7.x"}}  # each toolchain's majors at v2 to std6
+SCRIPT = "std6"  # this script's tag: the highest major it knows
+STANDARDS = ("v1", "v2", "v3", "std4", "std5", "std6")  # the majors it knows, in order
+MINORED = ("v2", "v3", "std4", "std5", "std6")  # the majors whose minors (v2.1, v3.1, std4.1, std5.1, std6.1, ...) it knows
+RULES = {"v2": 10, "v3": 14, "std4": 14, "std5": 16, "std6": 19}  # the last rule of each major: R1 to R10, R1 to R14 (std4 changes R13, adds no rule), R1 to R16 (std5 files R15 and R16's checks under them), R1 to R19 (std6: R17 to R19 asked in review, no check required)
 ENFORCED = "v2"  # the lowest standard whose checks run; every later one runs them too
 VERSION = re.compile(r"(v|std)([1-9][0-9]*)(?:\.(0|[1-9][0-9]*))?")  # vN before std4, stdN from it
 STD_FROM = 4  # majors from here are named stdN, never vN, so a version of the

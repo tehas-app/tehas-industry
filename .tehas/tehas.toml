@@ -2,7 +2,7 @@
 # owner; [standard] and [platform] are scripts/architecture.py's for now.
 [standard]
 url = "https://github.com/tehas-app/tehas-standard"
-version = "std5"
+version = "std6"
 
 # The toolchains this repository builds or checks with, at the majors the
 # standard allows. List only the ones the repository uses.
@@ -15,8 +15,8 @@ typescript = "7.x"
 # each file's sha256 (coding standard v2.1 section 4.3). Written by
 # tehas-standard's tools/dot_tehas.py; never edited by hand.
 profiles = []
-synced = "2026-12-27"
+synced = "2027-01-01"
 
 [sha256]
-"scripts/architecture.py" = "6816c03fc9972e86697abf1122885b9ccdd03a4021c399f2ded8a6b793841526"
-"scripts/architecture_test.py" = "3d13988e82ec1aa22cf459a91ffed3d43a755f6db473dbf4bb5ac709cf3d1754"
+"scripts/architecture.py" = "313c783b700560b8fcce44395218120d99f1f2a42d515738b2db5486d5c04a0b"
+"scripts/architecture_test.py" = "405e2aa54ef1fcd1ece76c27ef4e6b17bbad05e869574896a5e6a102f3a9771b"
