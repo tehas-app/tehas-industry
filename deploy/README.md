@@ -13,6 +13,7 @@ service. Where it does, `industry doctor` names each service and the file that
 takes them.
 
 ```
+sudo apt-get update
 sudo apt-get install -y curl minisign
 root=https://idfq4.upcloudobjects.com/tehas-releases/tehas-industry
 tag=$(curl -fsS "$root/latest")
