@@ -217,6 +217,44 @@ async fn a_command_that_does_not_answer_well_changes_nothing() {
     }
 }
 
+/// The command path is shut while the renewal is due, and the port shows a certificate
+/// that is good in all but that no command named it. It is not taken, the renewal
+/// stops, and it says why.
+#[tokio::test]
+async fn nothing_is_taken_from_the_network_while_the_command_path_is_shut() {
+    for (lie, why) in [
+        (Lie::NotRun, Unasked::NotRun),
+        (Lie::TimedOut, Unasked::Slow),
+    ] {
+        let (bench, _) = with_a_strange_one().await;
+        bench.world().state().shows = Some(1);
+        bench.world().state().lies = vec![("", lie)];
+        let keys = world::names_in(&bench.keys());
+        let told = left_alone(&bench, &format!("{why:?}")).await;
+        assert_eq!(told, [Fault::Unasked(why)]);
+        assert!(told[0].to_string().starts_with("the factory's command "));
+        assert_eq!(world::names_in(&bench.keys()), keys, "{why:?}");
+        assert!(bench.world().state().sent.is_empty(), "{why:?}");
+    }
+}
+
+/// It is shut behind the good read, as the new certificate is asked for.
+#[tokio::test]
+async fn a_certificate_that_no_command_gives_is_taken_from_nowhere() {
+    let bench = Bench::new().await;
+    bench.all_due();
+    let before = bench.pins();
+    bench.world().state().lies = vec![("read-cert make", Lie::NotRun)];
+    let passed = bench.host().pass(&bench.asked()).await;
+    assert_eq!(passed.faults, [Fault::Unasked(Unasked::NotRun)]);
+    assert_eq!(bench.pins(), before);
+    bench.readers_read("no new certificate").await;
+    bench.world().state().lies.clear();
+    assert_eq!(bench.host().pass(&bench.asked()).await.faults, []);
+    assert_ne!(bench.pins(), before);
+    bench.is_settled("the command path is open again").await;
+}
+
 /// What each exit of the factory's commands means, by its contract. Whether the machine
 /// runs is asked after the two alone that the host's own way there gives too.
 #[tokio::test]

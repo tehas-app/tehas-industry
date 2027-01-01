@@ -48,6 +48,28 @@ async fn what_is_due_is_renewed_and_the_old_is_removed() {
     assert_eq!(again, only(&[Did::Compared], &[]));
 }
 
+/// Each reader's new key may read what that reader asks for, and nothing else.
+#[tokio::test]
+async fn a_new_key_has_its_readers_rights_alone() {
+    let bench = Bench::new().await;
+    bench.all_due();
+    for key in &mut bench.world().state().keys {
+        key.rights = "status".to_owned();
+    }
+    assert_eq!(bench.host().pass(&bench.asked()).await.faults, []);
+    let road = bench.road();
+    for (reader, rights) in [
+        (Reader::Watch, "status,events"),
+        (Reader::Console, "status,runs,logs"),
+        (Reader::Session, "status,events,runs"),
+    ] {
+        let id = road.keys.of(reader).as_str();
+        let state = bench.world().state();
+        let key = state.keys.iter().find(|k| k.id == id).unwrap();
+        assert_eq!(key.rights, rights, "{reader:?}");
+    }
+}
+
 /// Seven days left are due, whatever the whole life was; before that, a third.
 #[tokio::test]
 async fn a_certificate_is_due_at_a_third_of_its_life_or_at_seven_days() {
