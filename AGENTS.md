@@ -300,6 +300,11 @@ timeout waits it once: give it a bound of its own where the code takes one,
 or wait several questions out at once. A change that goes over the budget
 says so in its pull request.
 
+Working by hand, run only the tests of what you change between edits, and
+open the pull request with those runs quoted: the CI run on it is the gate,
+so do not run the whole gate yourself first (tehas-standard std6,
+repository.md §8).
+
 The pages, their scripts and their styles are the Interface's
 (tehas-app/tehas-interface), pinned by one tag in `Cargo.toml`. Change and
 test them there, try them here, then move the pin: `docs/pages.md` has the
