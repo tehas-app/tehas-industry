@@ -3894,6 +3894,15 @@ pub(crate) fn before_next(e: &str, more: &str) -> String {
     format!("{e}{more}{next}")
 }
 
+/// `e`, after which nothing was put back, with `next` as the command that comes
+/// next, where it names none.
+fn with_next(e: String, next: &str) -> String {
+    if outside_quotes(&e).contains(NEXT) {
+        return e;
+    }
+    format!("{e}; what was done till then stays as it is{NEXT}{next}")
+}
+
 /// `e`, which ended a create or an upgrade. Where a step may still be at work in
 /// the machine, or the time after an interrupt is over and nothing more was
 /// done, a person first sees that step end, and only then goes on: with what `e`
@@ -6680,8 +6689,8 @@ fn hold_address<R: Runner>(
     };
     if let Err(why) = hold() {
         say(&format!(
-            "{why}. The factory works on, and its reads go as before; they cannot go over HTTPS \
-             until that is done"
+            "{why}. That can wait: the factory works on, and its reads go as before; they cannot go \
+             over HTTPS until it is done"
         ));
     }
 }
@@ -7264,7 +7273,14 @@ pub fn install<R: Runner>(
                         }
                     }
                 } else {
-                    release_install(runner, &m, dir, &f.tag, upstream.as_ref(), say)?;
+                    release_install(runner, &m, dir, &f.tag, upstream.as_ref(), say).map_err(
+                        // With the client's files on first, what puts them back
+                        // names the command.
+                        |e| match first {
+                            true => e,
+                            false => with_next(e, &create_again(runner, name)),
+                        },
+                    )?;
                 }
                 let ids = ids(runner, &m)?;
                 // Until the end of this push the factory keeps the plugins it
