@@ -31,7 +31,7 @@ workshop-auth = { path = "../workshop-auth" }
 workshop-sessions = { path = "../workshop-sessions" }
 
 [dev-dependencies]
-testing = { path = "../testing", features = ["read"] }
+testing = { path = "../testing", features = ["read", "schema"] }
 tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
