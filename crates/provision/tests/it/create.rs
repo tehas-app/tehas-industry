@@ -9631,6 +9631,10 @@ async fn a_create_touches_the_network_of_no_factory_that_works() {
             line.contains("it is not drained") && line.contains("factory drain acme-web")
         });
         assert_eq!(told, !held, "{case}: {said:#?}");
+        let waits = said
+            .iter()
+            .any(|line| line.contains("undrain acme-web. That can wait: "));
+        assert_eq!(waits, !held, "{case}: {said:#?}");
     }
 }
 

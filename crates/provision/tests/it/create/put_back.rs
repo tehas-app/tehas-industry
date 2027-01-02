@@ -991,6 +991,32 @@ fn the_first_step_on_files_of_each_road_waits_for_no_setup_at_work() {
     }
 }
 
+/// The disk is full at each push of a create in turn: the last line names the
+/// command that comes next, once, and that command ends the create.
+#[test]
+fn a_create_that_a_full_disk_stops_names_what_comes_next() {
+    let d = Dirs::new();
+    let next = ". Next: sudo industry factory create acme-web";
+    let mut stopped = 0;
+    loop {
+        let fake = running_factory();
+        let full = MachineFault::Refused(Refusal::Invalid, Said::new("the disk is full"));
+        fake.port.fail(MachineOp::Push, Times::Nth(stopped), full);
+        let Err(e) = run_create(&fake, &d, &d.release()) else {
+            break;
+        };
+        assert!(e.contains("the disk is full"), "push {stopped}: {e}");
+        assert!(e.ends_with(next), "push {stopped}: {e}");
+        assert_eq!(e.matches(". Next: ").count(), 1, "push {stopped}: {e}");
+        run_create(&fake, &d, &d.release()).unwrap_or_else(|e| panic!("push {stopped}: {e}"));
+        stopped += 1;
+    }
+    assert!(
+        stopped > 1,
+        "the release and a file of the factory: {stopped}"
+    );
+}
+
 /// The timers that a create may have started are told of from the beginning of
 /// `tehas setup` on, also when a step after it fails; before it none is
 /// started, an interrupt right before it included.
