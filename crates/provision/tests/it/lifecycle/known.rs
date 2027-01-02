@@ -603,7 +603,7 @@ async fn a_new_factory_at_an_older_release_with_a_question_of_its_own_is_refused
 #[tokio::test(start_paused = true)]
 async fn a_way_back_is_not_cut_off() {
     let more = one_more_question();
-    let kit = "v2.4.0-beta.1";
+    let kit = "v2.4.0-rc.1";
     for (to, lists, says) in [
         ("v2.3.2", LISTS, None),
         ("v2.3.9", more.as_str(), Some("NewQuestion among them")),
