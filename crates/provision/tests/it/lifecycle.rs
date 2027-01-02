@@ -7,8 +7,10 @@ use crate::common;
 mod cut_back;
 mod keys;
 mod known;
+mod machine_asked;
 mod machine_words;
 mod put_back;
+mod reads;
 mod ways;
 mod words;
 
@@ -23,7 +25,7 @@ use std::time::Duration;
 use provision::Hold;
 use provision::create::{Runner, SLICE_MEMORY_MAX};
 use provision::lifecycle::{
-    DRAIN_FOR, DRAIN_WAIT, Machine, STILL_EVERY, Stop, Upgrade, destroy, drain, drain_held,
+    DRAIN_FOR, DRAIN_WAIT, Machine, STILL_EVERY, Stop, Upgrade, destroy, drain_held,
     forget_upgrade_drain, machine, start, stop, undrain, undrain_asked, undrain_held, upgrade,
     upgrade_marked,
 };
@@ -46,6 +48,17 @@ const OWN_APP_LOGIN: &str = "acme-a-app[bot]";
 
 use crate::common::ended as out;
 
+/// A person's drain of `name`, with `factory` to answer for its tehas.
+async fn drain(
+    f: &Fake,
+    factory: &impl Backend,
+    name: &str,
+    bound: Duration,
+    say: &mut impl FnMut(&str),
+) -> Result<(), String> {
+    drain_held(f, factory, name, &asked(None), bound, None, say).await
+}
+
 /// Answers by the start of the command line. Several answers for one start
 /// are given in turn, the last one again once the rest are used. A
 /// `tehas limit clear` that succeeds clears the limit, as tehas does, so
@@ -67,6 +80,8 @@ struct Fake {
     /// tehas's releases on the fake code host, for the upgrade's root step
     /// (#2634).
     code: Code,
+    /// `[backend] project`, none unless a test sets it.
+    project: std::sync::OnceLock<String>,
     /// Host commands that exit 1 when their line holds the text, before any
     /// answer by its start.
     fails: Mutex<Vec<String>>,
@@ -158,6 +173,7 @@ impl Default for Fake {
             labels: common::Labels::default(),
             own_app: common::OwnApp::of(OWN_APP_LOGIN),
             records: std::sync::OnceLock::new(),
+            project: std::sync::OnceLock::new(),
             refuses: Mutex::new(None),
             kit: std::sync::OnceLock::new(),
             cut: Mutex::new(None),
@@ -208,7 +224,9 @@ impl Fake {
             return out(78, "", &format!("tehas: {refused} is refused"));
         }
         let state = self.state.lock().unwrap().clone();
-        if let Some(answer) = state.and_then(|s| s.answers(&line, &machine_env(self))) {
+        if let Some(answer) =
+            state.and_then(|s| s.answers(&line, &all_settings(&self.port().files(&a()))))
+        {
             return answer;
         }
         let mut answers = self.answers.lock().unwrap();
@@ -322,6 +340,10 @@ impl Fake {
 }
 
 impl Runner for Fake {
+    fn project(&self) -> Option<&str> {
+        self.project.get().map(String::as_str)
+    }
+
     /// A folder of this fake's own.
     fn plugin_records(&self) -> std::path::PathBuf {
         self.records
@@ -824,12 +846,19 @@ async fn drain_asks_again_until_no_cycle_runs() {
         ],
     );
     let mut said = Vec::new();
-    drain(&f, "a", DRAIN_FOR, &mut |l: &str| said.push(l.to_owned()))
-        .await
-        .unwrap();
+    drain(&f, &f, "a", DRAIN_FOR, &mut |l: &str| {
+        said.push(l.to_owned())
+    })
+    .await
+    .unwrap();
     let mut expected = vec!["tehas@a limit --json".to_owned()];
     expected.extend(vec![format!("tehas@a drain --wait {DRAIN_WAIT} --json"); 4]);
-    assert_eq!(f.calls(), expected);
+    let asked: Vec<_> = f
+        .calls()
+        .into_iter()
+        .filter(|c| c.starts_with("tehas@a"))
+        .collect();
+    assert_eq!(asked, expected);
     assert_eq!(
         said,
         [
@@ -854,7 +883,7 @@ async fn a_drain_that_exits_1_failed_whatever_it_printed() {
             ..running
         }],
     );
-    let e = drain(&f, "a", DRAIN_FOR, &mut |_: &str| {})
+    let e = drain(&f, &f, "a", DRAIN_FOR, &mut |_: &str| {})
         .await
         .unwrap_err();
     assert!(e.contains("exit 1"), "{e}");
@@ -866,9 +895,11 @@ async fn drain_waits_on_a_factory_that_exits_3_while_cycles_run() {
     f.answer("tehas@a limit --json", &[no_limit()]);
     f.answer("tehas@a drain", &[drain_answer(&[12]), drain_answer(&[])]);
     let mut said = Vec::new();
-    drain(&f, "a", DRAIN_FOR, &mut |l: &str| said.push(l.to_owned()))
-        .await
-        .unwrap();
+    drain(&f, &f, "a", DRAIN_FOR, &mut |l: &str| {
+        said.push(l.to_owned())
+    })
+    .await
+    .unwrap();
     assert_eq!(
         said,
         [
@@ -899,7 +930,7 @@ async fn a_drain_stops_waiting_at_its_bound_and_keeps_the_drain() {
     let bound = Duration::from_secs(20 * 60);
     let began = tokio::time::Instant::now();
     let mut said = Vec::new();
-    let e = drain(&Slow(&f), "a", bound, &mut |l: &str| {
+    let e = drain(&f, &Slow(&f), "a", bound, &mut |l: &str| {
         said.push(l.to_owned())
     })
     .await
@@ -908,10 +939,12 @@ async fn a_drain_stops_waiting_at_its_bound_and_keeps_the_drain() {
     assert!(e.contains("the drain stays in place"), "{e}");
     assert!(e.contains("no cycle was stopped"), "{e}");
     assert!(tokio::time::Instant::now() - began >= bound);
-    // Every call was a drain or the limit read: nothing stopped a cycle and
-    // nothing cleared the drain.
+    // Every call was a drain, the limit read or the drain's note: nothing
+    // stopped a cycle and nothing cleared the drain.
     assert!(f.calls().iter().all(|c| {
-        c == "tehas@a limit --json" || c == &format!("tehas@a drain --wait {DRAIN_WAIT} --json")
+        c == "tehas@a limit --json"
+            || c == &format!("tehas@a drain --wait {DRAIN_WAIT} --json")
+            || c.starts_with("port set note a Hold ")
     }));
     assert_eq!(said[0], "draining; waiting for #12, #14 to finish");
 }
@@ -923,6 +956,7 @@ async fn a_drain_says_it_still_waits_while_the_same_cycles_run() {
     f.answer("tehas@a drain", &[drain_answer(&[12])]);
     let mut said = Vec::new();
     drain(
+        &f,
         &Slow(&f),
         "a",
         3 * STILL_EVERY + Duration::from_secs(10),
@@ -953,7 +987,7 @@ async fn a_change_in_the_cycles_is_said_at_once_and_restarts_the_still_line() {
     answers.push(drain_answer(&[]));
     f.answer("tehas@a drain", &answers);
     let mut said = Vec::new();
-    drain(&Slow(&f), "a", DRAIN_FOR, &mut |l: &str| {
+    drain(&f, &Slow(&f), "a", DRAIN_FOR, &mut |l: &str| {
         said.push(l.to_owned())
     })
     .await
@@ -983,7 +1017,9 @@ async fn a_drain_that_fails_stops() {
     let f = Fake::default();
     f.answer("tehas@a limit --json", &[no_limit()]);
     f.answer("tehas@a drain", &[out(78, "", "tehas: no instance")]);
-    let e = drain(&f, "a", DRAIN_FOR, &mut quiet()).await.unwrap_err();
+    let e = drain(&f, &f, "a", DRAIN_FOR, &mut quiet())
+        .await
+        .unwrap_err();
     assert!(e.contains("exit 78"), "{e}");
 }
 
@@ -991,7 +1027,9 @@ async fn a_drain_that_fails_stops() {
 async fn drain_does_not_replace_a_persons_limit() {
     let f = Fake::default();
     f.answer("tehas@a limit --json", &[a_persons_limit()]);
-    let e = drain(&f, "a", DRAIN_FOR, &mut quiet()).await.unwrap_err();
+    let e = drain(&f, &f, "a", DRAIN_FOR, &mut quiet())
+        .await
+        .unwrap_err();
     assert!(e.contains("quiet weekend"), "{e}");
     assert!(!f.ran("tehas@a drain"));
 }
@@ -1008,7 +1046,7 @@ async fn said_by_a_drain(limit: Output) -> (Vec<String>, Vec<String>) {
     f.answer("tehas@a limit --json", &[limit]);
     f.answer("tehas@a drain", &[drain_answer(&[])]);
     let (mut before, mut after) = (Vec::new(), Vec::new());
-    drain(&f, "a", DRAIN_FOR, &mut |l: &str| {
+    drain(&f, &f, "a", DRAIN_FOR, &mut |l: &str| {
         let said = if f.ran("tehas@a drain") {
             &mut after
         } else {
@@ -1276,7 +1314,9 @@ async fn a_limit_in_an_unknown_state_is_neither_drained_nor_undrained() {
     let unknown = || limit_shown(r#"{"api":1,"state":"frozen","cycles":0}"#);
     let f = Fake::default();
     f.answer("tehas@a limit --json", &[unknown()]);
-    let e = drain(&f, "a", DRAIN_FOR, &mut quiet()).await.unwrap_err();
+    let e = drain(&f, &f, "a", DRAIN_FOR, &mut quiet())
+        .await
+        .unwrap_err();
     assert!(e.contains("does not know"), "{e}");
     assert!(!f.ran("tehas@a drain"));
 
@@ -2126,7 +2166,10 @@ async fn stop_waits_for_a_poll_and_then_stops_the_machine() {
     assert_eq!(
         said[..2],
         [
-            "a poll of the factory runs; waiting for it to end",
+            "the factory cannot say yet which cycles run: a poll of it may hold the lock, a cycle \
+             may have ended without its record, or the folder of its cycles or its state store \
+             cannot be read (tehas drain on the factory names the next step); waiting for its \
+             answer",
             "stopped"
         ]
     );
@@ -2153,7 +2196,7 @@ async fn a_stop_pauses_between_two_asks_that_are_answered_at_once() {
     let e = stop(&f, &on, "a", asked(None), &mut quiet())
         .await
         .unwrap_err();
-    assert!(e.contains("still runs after 10m"), "{e}");
+    assert!(e.contains("after 10m the factory cannot say"), "{e}");
     let asks = provision::lifecycle::POLL_FOR.as_secs() / u64::from(DRAIN_WAIT) + 1;
     assert_eq!(
         f.calls()
@@ -2172,8 +2215,9 @@ async fn stop_gives_up_on_a_poll_at_its_bound_and_refuses_a_cycle_it_started() {
     for (then, says, waits) in [
         (
             a_poll_runs(),
-            "a poll of the factory still runs after 10m: nothing was changed, and the factory \
-             stays drained; run the same command again",
+            "after 10m the factory cannot say yet which cycles run: a poll of it may hold the \
+             lock, a cycle may have ended without its record, or the folder of its cycles or its \
+             state store cannot be read (tehas drain on the factory names the next step); nothing was changed, and the factory stays drained: run the same command again",
             provision::lifecycle::POLL_FOR,
         ),
         (
@@ -2461,7 +2505,9 @@ async fn drain_passes_on_a_machine_that_holds_no_instance() {
 async fn a_real_read_failure_of_an_instance_that_is_there_still_stops_a_drain() {
     let f = Fake::default();
     f.answer("tehas@a limit --json", &[out(1, "", "cannot reach tehas")]);
-    let e = drain(&f, "a", DRAIN_FOR, &mut quiet()).await.unwrap_err();
+    let e = drain(&f, &f, "a", DRAIN_FOR, &mut quiet())
+        .await
+        .unwrap_err();
     assert!(e.contains("exit 1"), "{e}");
     assert!(!f.ran("tehas@a drain"));
 }
@@ -2475,7 +2521,9 @@ async fn the_words_for_no_instance_are_read_in_one_line() {
     let f = Fake::default();
     let spread = format!("{first} / cat: /tmp/x: No such file or directory");
     f.answer("tehas@a limit --json", &[out(78, "", &spread)]);
-    let e = drain(&f, "a", DRAIN_FOR, &mut quiet()).await.unwrap_err();
+    let e = drain(&f, &f, "a", DRAIN_FOR, &mut quiet())
+        .await
+        .unwrap_err();
     assert!(e.contains(&format!("exit 78: it said \"{spread}\"")), "{e}");
     assert!(!f.ran("tehas@a drain"));
 
@@ -2483,15 +2531,22 @@ async fn the_words_for_no_instance_are_read_in_one_line() {
     let mut words = no_instance_limit();
     words.stderr += " / tehas: run install.sh";
     f.answer("tehas@a limit --json", &[words]);
-    drain(&f, "a", DRAIN_FOR, &mut quiet()).await.unwrap();
+    drain(&f, &f, "a", DRAIN_FOR, &mut quiet()).await.unwrap();
     assert!(!f.ran("tehas@a drain"));
 
-    let f = Fake::default();
+    // Of a program that is gone too, whose words end their line.
+    let f = no_program_but_an_instance();
     let mut words = no_program();
     words.stderr += " / more";
     f.answer("tehas@a limit --json", &[words]);
-    let e = drain(&f, "a", DRAIN_FOR, &mut quiet()).await.unwrap_err();
-    assert!(e.contains("failed to execute"), "{e}");
+    let mut said = Vec::new();
+    drain(&f, &f, "a", DRAIN_FOR, &mut |l: &str| {
+        said.push(l.to_owned())
+    })
+    .await
+    .unwrap();
+    assert!(said[0].contains("no tehas program"), "{said:?}");
+    assert!(!f.ran("tehas@a drain"));
 }
 
 /// The stop of a half-created machine is idempotent: the status read's
@@ -2536,7 +2591,9 @@ async fn a_half_created_word_from_the_wrong_command_or_exit_is_a_real_failure() 
              /home/tehas/.config/tehas/instance.env: No such file or directory",
         )],
     );
-    let e = drain(&f, "a", DRAIN_FOR, &mut quiet()).await.unwrap_err();
+    let e = drain(&f, &f, "a", DRAIN_FOR, &mut quiet())
+        .await
+        .unwrap_err();
     assert!(e.contains("exit 1"), "{e}");
     assert!(!f.ran("tehas@a drain"));
 
@@ -2552,7 +2609,9 @@ async fn a_half_created_word_from_the_wrong_command_or_exit_is_a_real_failure() 
              the dispatcher has not run",
         )],
     );
-    let e = drain(&f, "a", DRAIN_FOR, &mut quiet()).await.unwrap_err();
+    let e = drain(&f, &f, "a", DRAIN_FOR, &mut quiet())
+        .await
+        .unwrap_err();
     assert!(e.contains("exit 3"), "{e}");
     assert!(!f.ran("tehas@a drain"));
 
@@ -2613,8 +2672,8 @@ async fn stop_says_nothing_to_stop_when_the_machine_was_never_made() {
 
 /// A running machine is forced away only when both factory reads answer
 /// their own shape: the status read for the dispatcher that never ran,
-/// and the limit read for the instance that was never pushed. Together
-/// they prove no cycle ran, so the forced delete stops nothing (rule 3
+/// and the limit read for the instance that was never pushed. The machine
+/// names no cycle either, so the forced delete stops nothing (rule 3
 /// holds) and the machine goes with its disk without a stop first.
 #[tokio::test]
 async fn destroy_takes_a_running_machine_whose_factory_never_came_up() {
@@ -2728,107 +2787,102 @@ fn no_program_but_an_instance() -> Fake {
     f
 }
 
-/// The machine answers the two questions of its cycles so: root's of the
-/// main pid of the user's manager, and the user's of the cycles' units.
-fn cycles_answer(f: &Fake, pid: Ran, units: Ran) {
+/// The machine answers root's look for the cycles that run so.
+fn cycles_answer(f: &Fake, look: Ran) {
     f.port().guest(move |_, run, _, _| {
-        let has = |word: &str| run.cmd.args().iter().any(|a| a == word);
-        match run.who {
-            Who::Root if has("MainPID") => Some(pid.clone()),
-            Who::User { .. } if has("list-units") => Some(units.clone()),
-            _ => None,
-        }
+        let looks = run
+            .cmd
+            .args()
+            .first()
+            .is_some_and(|at| at == "/sys/fs/cgroup");
+        (run.who == Who::Root && looks).then(|| look.clone())
     });
 }
 
-/// The machines a first create leaves when it is cut after it pushed the
+/// What that look finds where the units `cycles` run, as any user.
+fn look(cycles: &[&str]) -> Ran {
+    let mut found = "/sys/fs/cgroup/init.scope\n".to_owned();
+    for unit in cycles {
+        let at = "/sys/fs/cgroup/user.slice/user-1001.slice/user@1001.service/app.slice";
+        found += &format!("{at}/{unit}\n");
+    }
+    ran(0, found.as_bytes())
+}
+
+/// The machine a first create leaves when it is cut after it pushed the
 /// instance and before `tehas setup`: an instance and no tehas program, as
-/// the release's installer writes no `~/tehas/bin`. No cycle ever ran
-/// there: the user's manager runs none, or does not run, and one that does
-/// not run answers its user nothing.
-fn cut_before_setup() -> [Fake; 2] {
-    ["4242\n", "0\n"].map(|pid| {
-        let f = no_program_but_an_instance();
-        let units = ran(i32::from(pid != "4242\n"), b"");
-        cycles_answer(&f, ran(0, pid.as_bytes()), units);
-        f
-    })
+/// the release's installer writes no `~/tehas/bin`. No cycle ever ran there.
+fn cut_before_setup() -> Fake {
+    let f = no_program_but_an_instance();
+    cycles_answer(&f, look(&[]));
+    f
 }
 
 /// A machine whose first create was cut before setup is stopped
 /// (tehas-app/tehas-industry#3219).
 #[tokio::test]
 async fn a_machine_whose_create_was_cut_before_setup_is_stopped() {
-    for f in cut_before_setup() {
-        let mut said = Vec::new();
-        stop(&f, &f, "a", asked(None), &mut |l: &str| {
-            said.push(l.to_owned())
-        })
-        .await
-        .unwrap();
-        assert!(f.did(&Call::Stop(a())), "{:#?}", f.calls());
-        assert!(said[0].starts_with("stopped; "), "{said:?}");
-        assert!(said[0].contains("no tehas program"), "{said:?}");
-    }
+    let f = cut_before_setup();
+    let mut said = Vec::new();
+    stop(&f, &f, "a", asked(None), &mut |l: &str| {
+        said.push(l.to_owned())
+    })
+    .await
+    .unwrap();
+    assert!(f.did(&Call::Stop(a())), "{:#?}", f.calls());
+    assert!(said[0].starts_with("stopped; "), "{said:?}");
+    assert!(said[0].contains("no tehas program"), "{said:?}");
 }
 
 /// And it is destroyed, while it runs.
 #[tokio::test]
 async fn a_machine_whose_create_was_cut_before_setup_is_destroyed() {
-    for f in cut_before_setup() {
-        let mut said = Vec::new();
-        destroy(&f, &f, "a", true, &mut |l: &str| said.push(l.to_owned()))
-            .await
-            .unwrap();
-        assert_eq!(f.port().presence(&a()), Presence::Missing);
-        assert!(said[1].starts_with("destroyed"), "{said:?}");
-        assert!(said[1].contains("no tehas program"), "{said:?}");
-    }
+    let f = cut_before_setup();
+    let mut said = Vec::new();
+    destroy(&f, &f, "a", true, &mut |l: &str| said.push(l.to_owned()))
+        .await
+        .unwrap();
+    assert_eq!(f.port().presence(&a()), Presence::Missing);
+    assert!(said[1].starts_with("destroyed"), "{said:?}");
+    assert!(said[1].contains("no tehas program"), "{said:?}");
 }
 
 /// A drain of it says what the machine lacks, and that the stop and the
 /// destroy take it.
 #[tokio::test]
 async fn a_drain_of_a_machine_whose_create_was_cut_before_setup_says_so() {
-    for f in cut_before_setup() {
-        let mut said = Vec::new();
-        let note = asked(None);
-        drain_held(&f, &f, "a", &note, DRAIN_FOR, None, &mut |l: &str| {
-            said.push(l.to_owned())
-        })
-        .await
-        .unwrap();
-        assert!(said[0].contains("no tehas program"), "{said:?}");
-        assert!(said[0].contains("stop and destroy it"), "{said:?}");
-    }
+    let f = cut_before_setup();
+    let mut said = Vec::new();
+    let note = asked(None);
+    drain_held(&f, &f, "a", &note, DRAIN_FOR, None, &mut |l: &str| {
+        said.push(l.to_owned())
+    })
+    .await
+    .unwrap();
+    assert!(said[0].contains("no tehas program"), "{said:?}");
+    assert!(said[0].contains("stop and destroy it"), "{said:?}");
 }
 
 /// A factory that lost its tehas program while a cycle runs is not one that
 /// never came up: the drain, the stop and the destroy refuse it, name the
 /// cycle, and leave the machine running. So they do where the look for the
-/// instance, the manager's pid or its cycles get no answer, an empty pid
-/// and one that is no number among them: systemd says `0` of a manager that
-/// does not run and of one it does not know. Where nothing answers, the
-/// words name the way out, and it holds: a machine stopped by hand is
+/// instance or for its cycles gets no answer, an empty one among them: each
+/// machine shows its own first folder. Where nothing answers, the words name
+/// the way out, and it holds: a machine stopped by hand is
 /// destroyed without a question (tehas-app/tehas-industry#3219).
 #[tokio::test]
 async fn a_factory_without_its_program_is_kept_while_a_cycle_may_run() {
-    const CYCLE: &[u8] = b"tehas-cycle@12.service loaded active running a cycle\n";
-    let pid = || ran(0, b"4242\n");
-    let at_work = "a cycle is still at work (tehas-cycle@12.service)";
-    for (instance, pid, units, says) in [
-        (0, ran(0, b"\n"), ran(0, b""), "it answered nothing"),
-        (0, ran(0, b""), ran(0, b""), "it answered nothing"),
-        (0, ran(0, b"none\n"), ran(0, b""), "answered \"none\""),
-        (0, pid(), ran(0, CYCLE), at_work),
-        (0, pid(), ran(1, b""), "ask which cycles of a run"),
-        (0, ran(1, b""), ran(0, b""), "ask the main pid"),
-        (2, pid(), ran(0, b""), "ask whether /home/tehas/"),
+    let at_work = "a cycle is still at work: #12 (tehas-cycle@12.service)";
+    for (instance, units, says) in [
+        (0, look(&["tehas-cycle@12.service"]), at_work),
+        (0, ran(0, b""), "it did not find /sys/fs/cgroup/init.scope"),
+        (0, ran(1, b""), "look which cycles run on a"),
+        (2, look(&[]), "ask whether /home/tehas/"),
     ] {
         let lost = || {
             let f = no_program_but_an_instance();
             instance_there(&f, instance);
-            cycles_answer(&f, pid.clone(), units.clone());
+            cycles_answer(&f, units.clone());
             f
         };
         let f = lost();
@@ -2868,8 +2922,7 @@ async fn an_upgrades_drain_asks_for_the_cycles_of_a_factory_without_its_program(
     let f = upgradable("v2.30.0", "v2.31.0");
     f.answer("tehas@a limit --json", &[no_limit(), no_program()]);
     instance_there(&f, 0);
-    let cycle = b"tehas-cycle@12.service loaded active running a cycle\n";
-    cycles_answer(&f, ran(0, b"4242\n"), ran(0, cycle));
+    cycles_answer(&f, look(&["tehas-cycle@12.service"]));
     let (code, e) = outcome(run_upgrade(&f, &d).await.0);
     assert_eq!(code, 1, "{e}");
     assert!(e.contains("tehas-cycle@12.service"), "{e}");
@@ -3130,7 +3183,6 @@ impl Dirs {
         settings.notes = Vec::new();
         settings.github = Some(settings::AdapterApp { app_id: 1 });
         settings.archive = None;
-        settings.warehouse = None;
         settings.disk = Default::default();
         settings.developers = Default::default();
         settings.skills = Default::default();
@@ -4170,7 +4222,8 @@ async fn a_drain_and_an_undrain_hold_the_lock_until_the_drain_has_changed() {
         .unwrap();
     assert_eq!(on.at("limit"), [false], "held before the drain");
     assert_eq!(on.at("drain"), [false, true], "free once the drain stands");
-    assert_eq!(on.at("machines"), [false], "held for the hold note");
+    assert!(!on.at("machines")[0], "held for the hold note");
+    assert!(on.at("machines")[1..].iter().all(|free| *free), "no longer");
 
     f.answer("tehas@a limit --json", &[a_drain(), no_limit()]);
     on.seen.lock().unwrap().clear();
@@ -5265,6 +5318,43 @@ async fn upgrade_with_a_tag_bumps_factory_toml_after_reading_the_running_release
     );
 }
 
+/// A release without the read interface does not know its unit, which goes off
+/// once, before the move and after the drain: the factory is read for as long as
+/// the drain waits. No other move stops it.
+#[tokio::test]
+async fn the_read_server_is_off_before_a_move_to_a_release_without_it() {
+    const OFF: &str = "systemctl --user disable --now tehas-read.service";
+    let d = Dirs::release("v2.4.0");
+    let f = upgradable("v2.4.0", "v2.3.1");
+    run_tag(&f, &d, "v2.3.1").await.0.unwrap();
+    let calls = f.calls();
+    in_order(&calls, &["tehas@a drain", OFF, &update_cmd("v2.3.1")]);
+    let off = calls.iter().filter(|c| c.contains(OFF)).count();
+    assert_eq!(off, 1, "{calls:#?}");
+    // One that does not go off is said and stops nothing.
+    let d = Dirs::release("v2.4.0");
+    let f = upgradable("v2.4.0", "v2.3.1");
+    user_exits(&f, &OFF.split(' ').collect::<Vec<_>>(), &[1]);
+    let (r, said) = run_tag(&f, &d, "v2.3.1").await;
+    r.unwrap();
+    assert!(
+        said.iter()
+            .any(|line| line
+                .contains("offers no read interface, so its health may warn of that unit")),
+        "{said:#?}"
+    );
+    for (from, to) in [
+        ("v2.3.1", "v2.4.0"),
+        ("v2.4.0", "v2.4.1"),
+        ("v2.3.0", "v2.3.1"),
+    ] {
+        let d = Dirs::release(from);
+        let f = upgradable(from, to);
+        run_tag(&f, &d, to).await.0.unwrap();
+        assert!(!f.calls().iter().any(|c| c.contains(OFF)), "{from} to {to}");
+    }
+}
+
 /// The tag was merged before the run: nothing is written, so nothing is
 /// said to be left to commit (tehas-app/tehas-industry#3273).
 #[tokio::test]
@@ -6130,7 +6220,7 @@ async fn the_clock_s_time_names_the_analytics_copy_and_is_kept_as_its_fetch() {
     assert_eq!(wrote.load(Ordering::SeqCst), 1, "one run writes the copy");
     assert_eq!(reads.len(), 1, "{reads:#?}");
     let at = u64::try_from(NOW).unwrap();
-    let copies: Vec<u64> = provision::pending(&dir, "a")
+    let copies: Vec<u64> = provision::copies(&dir, "a")
         .unwrap()
         .into_iter()
         .map(|(at, _)| at)
@@ -6170,43 +6260,33 @@ async fn the_clock_is_not_read_without_an_archive_job() {
 
 #[tokio::test]
 async fn a_failed_export_stops_the_upgrade_before_the_move_and_keeps_the_drain() {
-    for warehouse in [false, true] {
-        let mut d = Dirs::release("v2.31.0");
-        let f = upgradable("v2.30.0", "v2.31.0");
-        archived(&mut d, &f);
-        if warehouse {
-            with_warehouse(&mut d);
-        }
-        user_says(&f, "tehas export --json", 1, "", "export: disk full");
-        let (r, _) = run_upgrade(&f, &d).await;
-        let (code, e) = outcome(r);
-        assert_eq!(code, 1, "{e}");
-        assert!(e.starts_with("the archive before the upgrade: "), "{e}");
-        assert!(
-            e.contains("disk full") && e.contains("stays drained"),
-            "{e}"
-        );
-        // Settings with [warehouse] and no [archive] do not load.
-        let out = match warehouse {
-            true => "take [archive] and [warehouse] out of industry.toml, both",
-            false => "take [archive] out of industry.toml, and put it back",
-        };
-        assert!(e.contains(out), "{e}");
-        assert!(e.contains("no factory of this host is archived"), "{e}");
-        assert_eq!(e.contains("[warehouse]"), warehouse, "{e}");
-        let calls = f.calls();
-        assert!(
-            !calls
-                .iter()
-                .any(|c| c.contains(&update_head()) || c.starts_with("port push")),
-            "the factory is not touched after a failed archive: {calls:#?}"
-        );
-        assert!(!f.ran("tehas@a limit clear"));
-        assert!(
-            f.port()
-                .never(|c| matches!(c, Call::ClearNote(_, Note::Drain)))
-        );
-    }
+    let mut d = Dirs::release("v2.31.0");
+    let f = upgradable("v2.30.0", "v2.31.0");
+    archived(&mut d, &f);
+    user_says(&f, "tehas export --json", 1, "", "export: disk full");
+    let (r, _) = run_upgrade(&f, &d).await;
+    let (code, e) = outcome(r);
+    assert_eq!(code, 1, "{e}");
+    assert!(e.starts_with("the archive before the upgrade: "), "{e}");
+    assert!(
+        e.contains("disk full") && e.contains("stays drained"),
+        "{e}"
+    );
+    let out = "take [archive] out of industry.toml, and put it back";
+    assert!(e.contains(out), "{e}");
+    assert!(e.contains("no factory of this host is archived"), "{e}");
+    let calls = f.calls();
+    assert!(
+        !calls
+            .iter()
+            .any(|c| c.contains(&update_head()) || c.starts_with("port push")),
+        "the factory is not touched after a failed archive: {calls:#?}"
+    );
+    assert!(!f.ran("tehas@a limit clear"));
+    assert!(
+        f.port()
+            .never(|c| matches!(c, Call::ClearNote(_, Note::Drain)))
+    );
 }
 
 #[tokio::test]
@@ -6226,51 +6306,6 @@ async fn a_fetch_of_the_analytics_that_fails_stops_the_upgrade() {
     assert_eq!(code, 1, "{e}");
     assert!(e.starts_with("the archive before the upgrade: "), "{e}");
     assert!(!f.calls().iter().any(|c| c.contains(&update_head())));
-}
-
-/// Settings with `[warehouse]`, and its key.
-fn with_warehouse(d: &mut Dirs) {
-    d.settings.warehouse = Some(settings::view::Warehouse {
-        url: "http://192.0.2.1:7480".to_owned(),
-    });
-    let env = d.secrets.join("industry.env");
-    std::fs::write(&env, "INDUSTRY_WAREHOUSE_ARCHIVE_KEY=k\n").unwrap();
-    std::fs::set_permissions(&env, std::fs::Permissions::from_mode(0o600)).unwrap();
-}
-
-#[tokio::test]
-async fn a_warehouse_that_does_not_take_the_copy_does_not_stop_the_upgrade() {
-    let mut d = Dirs::release("v2.31.0");
-    let f = upgradable("v2.30.0", "v2.31.0");
-    let dir = archived(&mut d, &f);
-    with_warehouse(&mut d);
-    // A copy an earlier run left: this fake gives no standard input, so its
-    // post does not reach the warehouse.
-    let pending = provision::pending_dir(&dir);
-    std::fs::create_dir_all(&pending).unwrap();
-    let copy = pending.join(provision::pending_name("a", 1_792_000_000));
-    std::fs::write(&copy, b"SQLite format 3\0").unwrap();
-    let (r, said) = run_upgrade(&f, &d).await;
-    r.unwrap();
-    assert!(copy.is_file(), "the copy waits for the next run");
-    assert!(said.iter().any(|l| l.contains("did not take")), "{said:?}");
-    assert!(f.calls().iter().any(|c| c.contains(&update_cmd("v2.31.0"))));
-}
-
-#[tokio::test]
-async fn a_warehouse_with_no_key_stops_the_upgrade_before_anything() {
-    let mut d = Dirs::release("v2.31.0");
-    let f = upgradable("v2.30.0", "v2.31.0");
-    archived(&mut d, &f);
-    d.settings.warehouse = Some(settings::view::Warehouse {
-        url: "http://192.0.2.1:7480".to_owned(),
-    });
-    let (r, _) = run_tag(&f, &d, "v2.31.1").await;
-    let (code, e) = outcome(r);
-    assert_eq!(code, 78, "{e}");
-    assert!(e.contains("industry.env"), "{e}");
-    assert_eq!(f.calls(), Vec::<String>::new());
-    assert_eq!(d.factory(), factory_toml("v2.31.0"), "nothing is written");
 }
 
 #[tokio::test]
@@ -10393,7 +10428,7 @@ impl Cut {
 async fn cut_everywhere(tag: &str, ready: impl Fn() -> (Fake, Dirs)) -> Vec<Cut> {
     let mut cuts = Vec::new();
     let ops = [
-        (Op::Exec, 45),
+        (Op::Exec, 47),
         (Op::Push, 20),
         (Op::Put, 5),
         (Op::SetNote, 5),
@@ -10427,8 +10462,8 @@ async fn cut_everywhere(tag: &str, ready: impl Fn() -> (Fake, Dirs)) -> Vec<Cut>
 }
 
 /// Wherever a way back is cut, the person is told one way out: while the
-/// factory is drained and its install has not ended, to leave it so and run the
-/// command again, and no undrain; with the install done, one of the two; and
+/// factory is drained and its install has begun and not ended, to leave it so and
+/// run the command again, and no undrain; with the install done, one of the two; and
 /// with no drain, never to leave it. So too under a drain of the person's own.
 #[tokio::test]
 async fn a_cut_way_back_tells_one_way_out() {
@@ -10447,11 +10482,21 @@ async fn a_cut_way_back_tells_one_way_out() {
             let (case, all, drained) = (&cut.case, &cut.all, cut.drained());
             // The push that switches the plugins on is the install's end.
             let ended = pushed_envs(&cut.f).len() == 3 || all.contains("a is up, but");
-            let (leave, undrain) = (all.contains(LEAVE_IT), all.contains("undrain a"));
+            // The second is said of a drain whose wait has ended.
+            let leave = [
+                LEAVE_IT,
+                "leave the factory drained, and run the same command again",
+            ]
+            .iter()
+            .any(|way| all.contains(way));
+            let undrain = all.contains("undrain a");
             if drained {
                 assert_ne!(leave, undrain, "one way out, {persons}: {case}");
             }
-            assert!(leave || !drained || ended, "{persons}: {case}");
+            // A drain that ended before the install began changed nothing else,
+            // and an undrain is its way out.
+            let begun = provision::install_read(&cut.f, "a") != Ok(None);
+            assert!(leave || !drained || ended || !begun, "{persons}: {case}");
             assert!(drained || !leave, "{persons}: {case}");
         }
     }
@@ -10884,6 +10929,20 @@ async fn a_check_that_did_not_fail_to_read_the_releases_lets_the_way_back_go_on(
     }
 }
 
+/// Both files that a factory's tehas reads its settings from, `~/.config/tehas/env`
+/// first.
+fn all_settings(files: &BTreeMap<GuestPath, Vec<u8>>) -> String {
+    let text = |path: &str| {
+        let text = files.get(&GuestPath::new(path).unwrap());
+        String::from_utf8_lossy(text.map_or(&[], Vec::as_slice)).into_owned()
+    };
+    format!(
+        "{}\n{}",
+        text("/home/tehas/.config/tehas/env"),
+        text(INSTANCE_ENV)
+    )
+}
+
 /// The `instance.env` on the machine of factory `a` now.
 fn machine_env(f: &Fake) -> String {
     let files = f.port().files(&a());
@@ -11166,7 +11225,7 @@ const LEAVE_IT: &str = "leave it drained, and run the same command again once th
 async fn the_second_run_of_a_cut_way_back_names_no_undrain() {
     // More calls of each kind than there are.
     let cuts = [
-        (Op::Exec, 45),
+        (Op::Exec, 47),
         (Op::Push, 20),
         (Op::Put, 5),
         (Op::SetNote, 5),
@@ -12170,19 +12229,23 @@ const UPDATE_PINS: &[(&str, &str)] = &[
     ),
     (
         "assets.rs",
-        "310427f955ecef2dd41d21655e1bc3ca2f7bf7aeb7894291827d3650d3963f9a",
+        "f57736cc0df70f16708c43163febe30afaca1b4d38595b91894a4cbebd3b51e9",
+    ),
+    (
+        "back.rs",
+        "cd8315032a1f04e52e285c29feba26eb7568987971b408d4b0236d005de6b87b",
     ),
     (
         "carry.rs",
-        "29c07d3ab6412bfc8141d0f4124e92bd1e8a8d55121913e592a24cf79e8a4f57",
+        "8309a6472fa394e09f27c7fabb9f42fa5ef6c59426db18b6042cb48e908c9020",
     ),
     (
         "checkout.rs",
-        "71134f7a18686295b044be5ae4ebd0625c611a1c5e4c2047861c9cd8c879c679",
+        "52f9f249a12b4e922390591c602f727d0b5ee99f90840a5bacfe42a437f94567",
     ),
     (
         "entry.rs",
-        "836f5408f3727635fb4b7b8f2fc986a2b3d7982c75105f186aca32ebc6a9c2d2",
+        "56d73c6a9db2df075606a62b2c03c7aad44aaebafa395fc10a66cc9001500ac1",
     ),
     (
         "files.rs",
@@ -12190,11 +12253,11 @@ const UPDATE_PINS: &[(&str, &str)] = &[
     ),
     (
         "findings.rs",
-        "eb21a3281caae8bd104e0adc656bacd8974c26e7456347ff57d12d52688141c4",
+        "29f987986162bc22efc281b7ce9876045ca56f5f52c7a86bde44871e5d073c18",
     ),
     (
         "finish.rs",
-        "abfa32bba6bf18961e1a693f021f46416015831639be81a039bc0d0fcceaacb1",
+        "15547c1909c6e5fcc1258d4cdf3a8224664fd17be6e3066ec17069dd17b20512",
     ),
     (
         "host.rs",
@@ -12214,15 +12277,15 @@ const UPDATE_PINS: &[(&str, &str)] = &[
     ),
     (
         "lock.rs",
-        "91cecd7108f12069ad15d45f86f201c44fce7e0be584f1c083a638c05e4b6515",
+        "ef4ab31e5de7d54fcb91e4d05fd9072d4f822b589fd8f169697052010e8fe6a7",
     ),
     (
         "mod.rs",
-        "ff71eba9c196ef33570f02a711c80afef960659257b7d4220579dad4e22cca9a",
+        "49a041a2b23276a1aa05162ae013b59df08c53966a47bc65de808c24e15c2355",
     ),
     (
         "pages.rs",
-        "1fea5e389de3269c5121b7a44d4c368c242300bc5a7e0a0fcab98794a9177901",
+        "c99c1f3a868510ac3a6464e1e74d533632e54b4cb142afc58b100713f2f5d67d",
     ),
     (
         "pi.rs",
@@ -12234,31 +12297,31 @@ const UPDATE_PINS: &[(&str, &str)] = &[
     ),
     (
         "push.rs",
-        "bb959e8cfb4c973707a9aac3dc9b93fe72edd41dec3bd4af28fd660cc0fc5ae7",
+        "503c0ae95a574f2ebe61bc14c6fbe4abdc093f4c0f7d2a846161c0bd4396310c",
     ),
     (
         "rehearsal.rs",
-        "ce92f4ec3bc3f4c94b08866699709a8fe0f291f2558323cf22ae7e6a3a592846",
+        "e72d0b1450cff9cc23d88788899d2a2a380e435cf1afc378e7511f53680e6068",
     ),
     (
         "release.rs",
-        "bb3a5f7b15b779c99869dc3490af45ab0e9af9721af6af278b113c3fdda45219",
+        "614cdf63bcf8bd235ce23f740f674cd83cf8eb7b4d0b2aafbcc6450470c1aa1e",
     ),
     (
         "report.rs",
-        "4b076d1b08e5c266706cadb4a2889ed923f6ba11c71ca33d06b242126ce7ac19",
+        "2de36cef7ddcfde1992fefa0d14982a35fc5fe2a43a7e71c2509eb0c19f7af7f",
     ),
     (
         "retired.list",
-        "ac2135dd8ce1807b3727dbe6616bd51be14ada8eb6acb7b4e1a7e29d95b2ab4b",
+        "40194d2ffba6bf5465afa62da86ca2428c880bab6f422e254d39cb6e0d8356ea",
     ),
     (
         "root.rs",
-        "3773ff87fc5a3883091fcb87cb6c660e8993895c9c8fbb1672bc6a19591ea317",
+        "9598e9fde7b99ff5b187c369ff333ef0f207c88cf12362b154dfafad70ebc443",
     ),
     (
         "run.rs",
-        "3ae1cd34689de6a5c8b20107f0b06df8e66ec8c6ef31c4089f5581e59440910c",
+        "33f3430e06d3ebbb0a7e4913ab08db2518fb024e5dc342f3e14da3295df55b51",
     ),
     (
         "sandbox.rs",
@@ -12266,15 +12329,15 @@ const UPDATE_PINS: &[(&str, &str)] = &[
     ),
     (
         "sources.rs",
-        "ee637a0e1da4969de03425ec5f0217c951eab07850449a3bb5ff028d25b88cee",
+        "8e3e80f49f6422dd75693688afc0ed98c57566f0997b342aa204c1aeaee72a83",
     ),
     (
         "steps.rs",
-        "2b5e0631ddc7fcf6260717ab7166414d5769107dc8143180627ab59197cccdf2",
+        "59d02d9123994ff1ed8ed169266e36c0cb95af774ad657e78a03ea3639aa6dfe",
     ),
     (
         "tree.rs",
-        "3040e2e287255d8c4ddf2cfc5b5aa87273f8f9759ad50ebd312dafbfa3bdf912",
+        "bf19617047bd67ab5c6656ec3249a46179d503ccfe787b591ba8e705d6f8ae31",
     ),
     (
         "types.rs",

@@ -70,11 +70,12 @@ fn an_issue_the_owner_approved_or_closed_is_not_asked_again() {
     closed.open = false;
     let asked = BTreeMap::from([(3, NEVER_EDITED.to_owned())]);
     let d = digest(&[w(1), ready, refine, closed, w(6)], &[], &asked);
+    // A refine is no approval, so #4 is asked.
     assert_eq!(
         shown(&d),
-        vec![(ApprovalsKind::Approve, 1), (ApprovalsKind::Approve, 6)]
+        [1, 4, 6].map(|n| (ApprovalsKind::Approve, n)).to_vec()
     );
-    assert_eq!(d.waiting, 2);
+    assert_eq!(d.waiting, 3);
     // Approved, it leaves the record too.
     assert!(!d.record.contains_key(&3));
 }
@@ -172,7 +173,7 @@ fn at_most_read_max_are_read_and_the_rest_are_counted() {
 const EDITED: i64 = 1_793_959_200;
 
 /// acme/web: #4 open, never edited; #3 closed and approved, its body
-/// edited at [`EDITED`]; #6 open, refined.
+/// edited at [`EDITED`]; #6 open, with a `tehas:refine`.
 fn world() -> World {
     let w = World::new()
         .named("acme/web")
@@ -207,9 +208,9 @@ async fn read_is_in_queue_order_with_each_issue_as_it_is_now() {
     assert_eq!(got[1].edited, "2026-11-06T10:00:00Z");
     assert_eq!(got[1].marks, [Mark::Act(Act::Approve)]);
     assert_eq!(got[2].marks, [Mark::Act(Act::Refine)]);
-    // Closed or approved, neither is asked.
+    // Closed and approved, #3 is not asked.
     let d = digest(&got, &[], &BTreeMap::new());
-    assert_eq!(shown(&d), [(ApprovalsKind::Approve, 4)]);
+    assert_eq!(shown(&d), [4, 6].map(|n| (ApprovalsKind::Approve, n)));
 }
 
 #[tokio::test(flavor = "current_thread")]

@@ -1,6 +1,5 @@
 //! The presses of a person that the Interface's program brings
-//! ([`crate::inside`]), done by the functions that do them at the people's
-//! address. The program has checked what a browser's request is checked for,
+//! ([`crate::inside`]), and what they do. The program has checked what a browser's request is checked for,
 //! its site and the login its page names, and the socket who the person is.
 //! What the person may do is asked here.
 
@@ -16,7 +15,7 @@ use tokio::time::Instant;
 
 use super::{
     App, Asker, BODY_MAX, Out, Tab, Window, auth, in_doubt, kit, lock, logbook, not_found,
-    readable, reader, refuse,
+    readable, reader,
 };
 
 /// The kind of an answer that could not be found out who may read a factory:
@@ -161,7 +160,7 @@ impl Pressed {
         }
     }
 
-    /// How long its body may take, as at the people's address.
+    /// How long its body may take.
     pub(crate) fn body_time(&self) -> Duration {
         match self {
             Pressed::Ticket(_) => reader::LOG_TIME,
@@ -329,11 +328,7 @@ impl App {
                 let m = self.milestones.get();
                 let m = m.and_then(|m| Some((m, m.setups.get(f)?)));
                 let m = m.ok_or_else(|| Box::new(not_found()))?;
-                let auth = self.auth.get().ok_or_else(|| {
-                    let why = "Nobody signs in here.";
-                    refuse(StatusCode::SERVICE_UNAVAILABLE, why)
-                })?;
-                self.press_milestone_as(f, m, (auth, &person), body).await
+                self.press_milestone_as(f, m, &person, body).await
             }
             Pressed::Ticket(n) => {
                 let (_, _, number) = self.ticket_of(f, n)?;
@@ -362,6 +357,7 @@ impl App {
 mod tests {
     use interface_inside::{Inside, PersonHandle, PressError};
 
+    use super::super::refuse;
     use super::*;
 
     /// A call that ends in the instant its press gets the turn was told that

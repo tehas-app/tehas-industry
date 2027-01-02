@@ -1,0 +1,55 @@
+# The generated files are the ones the jigs write (std5 repository.md,
+# sections 3 and 10): the pinned tehas-jig's `check`, on every pull request
+# and on main. It fails on a generated file or region that is missing, old or
+# edited by hand, and on an old .tehas/jigs/lock.toml. A person runs the same
+# command (AGENTS.md, "The gate").
+#
+# It uses the network twice. The first step downloads the program. `check`
+# then reads the standard's jigs that .tehas/jigs/jigs.toml names, as
+# .tehas/tehas.toml follows the line std5: git fetches the tag std5 of
+# github.com/tehas-app/tehas-standard, one commit deep and with no token, into
+# ~/.cache/tehas-standard. So a new stamp of the standard can turn this job red
+# with no change here: `tehas-jig apply` is the cure, and a red that comes from
+# a new stamp alone holds up no tag. Without the network it takes the kept copy
+# and says so, and with none kept it fails.
+name: jigs
+on:
+  pull_request:
+  push:
+    branches: [main, v2.4]
+permissions:
+  contents: read
+concurrency:
+  group: jigs-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  jigs:
+    # A push starts it, and a pull request from a branch of this repository.
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+    # The org's own runner: hosted minutes are billed, and this needs only
+    # curl and git.
+    runs-on: [self-hosted, tehas]
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: tehas-jig at the pinned version
+        env:
+          # A new version: its release on tehas-app/tehas-jig, and the sum in
+          # the .sha256 file published beside the program. The oldest one that
+          # may be used stands in the standard's std5/jigs/program.toml.
+          JIG_VERSION: 0.4.0
+          JIG_SHA256: f8f8e6741c7d93c88c8725f1448809479262e2f9101f9ea963d5e4cdfe4c2b55
+        run: |
+          dir=$RUNNER_TEMP/tehas-jig
+          rm -rf "$dir" && mkdir -p "$dir"
+          curl -q -fsSL --proto '=https' --tlsv1.2 --retry 3 --retry-all-errors \
+            -o "$dir/tehas-jig" \
+            "https://github.com/tehas-app/tehas-jig/releases/download/v$JIG_VERSION/tehas-jig-v$JIG_VERSION-x86_64-linux"
+          echo "$JIG_SHA256  $dir/tehas-jig" | sha256sum -c -
+          chmod 755 "$dir/tehas-jig"
+          test "$("$dir/tehas-jig" --version | head -n 1)" = "tehas-jig $JIG_VERSION"
+          echo "$dir" >> "$GITHUB_PATH"
+      - name: tehas-jig check
+        run: tehas-jig check

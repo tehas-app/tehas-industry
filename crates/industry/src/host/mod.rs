@@ -4,5 +4,6 @@
 
 mod attended;
 pub mod cli;
+mod reads;
 
 pub use attended::{Attended, attend, told};

@@ -149,7 +149,7 @@ where
 }
 
 /// One pass of `caller` for a program that is not async, as a host command
-/// or the fleet's laptop tool is: a runtime of its own, made for the pass,
+/// is: a runtime of its own, made for the pass,
 /// the site `make` builds on it, and `pass` run as `blocking` runs it.
 /// The runtime runs, and is dropped, on a thread of its own, so this may
 /// be called from inside another runtime too. Err: no runtime could be

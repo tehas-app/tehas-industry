@@ -53,6 +53,9 @@
       "type": "string",
       "minLength": 1,
       "maxLength": 24,
+      "not": {
+        "pattern": "[\\u0000-\\u001F\\u007F-\\u009F\\u2028\\u2029]"
+      },
       "description": "What people see (spec 2.2 table :418). The table says only 'text'; the manifest keeps 1.x's bound (kept: the menu, the confirm and the review line set it in 24) until the roadmap manager gives 2.0 its own, and this schema states it with the reader: one line of 1 to 24 characters, control characters refused."
     },
     "version": {
@@ -190,6 +193,52 @@
       },
       "maxItems": 32,
       "uniqueItems": true,
+      "allOf": [
+        {
+          "not": {
+            "allOf": [
+              {
+                "contains": {
+                  "type": "string",
+                  "pattern": "^every:"
+                }
+              },
+              {
+                "contains": {
+                  "type": "string",
+                  "pattern": "^clock:"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "not": {
+            "allOf": [
+              {
+                "contains": {
+                  "type": "string",
+                  "pattern": "^model:[0-9]+$"
+                }
+              },
+              {
+                "contains": {
+                  "type": "string",
+                  "pattern": "^every:[1-5]?[0-9]m$"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "contains": {
+            "type": "string",
+            "pattern": "^clock:"
+          },
+          "minContains": 0,
+          "maxContains": 4
+        }
+      ],
       "description": "Grant names, always present, may be empty (spec 2.2 table :422; part 5). The manifest only asks \u2014 nothing is granted from it alone (:841-848). An ask of http is refused to any plugin that is not an adapter (:1358), enforced by the allOf below. The table names no count; 32 is the reader's bound, kept (kept: a plugin asking more than a person can read in one review is refused, not waved through), and an ask named twice is refused. The closed vocabulary lives in part 5 and the host's own list, checked by the reader's grant module, not by this schema."
     },
     "driver": {
@@ -221,6 +270,9 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 24,
+            "not": {
+              "pattern": "[\\u0000-\\u001F\\u007F-\\u009F\\u2028\\u2029]"
+            },
             "description": "What a confirm names; a draft's confirm shows the exact title and body (spec 2.2 table :424; 6.3, floating spec :660-675, draws the confirm outside the frame naming this label). Required because a press of a person's action cannot confirm without it. It keeps the manifest label's bound: one line of 1 to 24 characters, control characters refused, since the confirm names it in the same space."
           },
           "args": {
@@ -318,6 +370,9 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 24,
+            "not": {
+              "pattern": "[\\u0000-\\u001F\\u007F-\\u009F\\u2028\\u2029]"
+            },
             "description": "What the menu shows for the group: one line of 1 to 24 characters, control characters refused, the bound of label."
           },
           "area": {
@@ -519,10 +574,16 @@
       "type": "string",
       "minLength": 1,
       "maxLength": 32,
+      "not": {
+        "pattern": "[\\u0000-\\u001F\\u007F-\\u009F\\u2028\\u2029]"
+      },
       "description": "The solid-js version the compiled JSX expects; needed with a compiled view (spec 2.2 table :431; part 6). SPEC GAP: no version grammar is given \u2014 exact version or range is open; the solid \u21d2 views pairing below only says a solid needs views, because 'compiled view' is not visible to the schema and an uncompiled view must not be forced to carry one."
     },
     "origins": {
       "type": "object",
+      "propertyNames": {
+        "pattern": "^[a-z][a-z0-9-]{0,63}$"
+      },
       "additionalProperties": {
         "type": "object",
         "required": [
@@ -535,8 +596,8 @@
         "properties": {
           "url": {
             "type": "string",
-            "pattern": "^https://[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*$",
-            "description": "An exact origin: https, a lowercase A-label host, no port, no path, no wildcard (spec 5.1, :838-840; decision 68, :836: no pattern in 2.1; a glob in a manifest is refused, :841 and :904). SPEC GAP: vetting also refuses an IP literal, a trailing dot and user information (10.1, :1353-1355), which this pattern cannot all state; the reader refuses them too."
+            "pattern": "^https://[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\\.[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?)*$",
+            "description": "An exact origin: https, a lowercase A-label host, no port, no path, no wildcard (spec 5.1, :838-840; decision 68, :836: no pattern in 2.1; a glob in a manifest is refused, :841 and :904). Vetting also refuses an IP literal, a trailing dot and user information (10.1, :1353-1355), and so does this pattern: a label starts with a letter, so no host ends in a number or in 0x, and has at most 63 characters (#5801)."
           },
           "credential": {
             "type": "boolean",
@@ -585,8 +646,9 @@
       "properties": {
         "world": {
           "type": "string",
-          "pattern": "^tehas:adapter@[0-9]+\\.[0-9]+\\.[0-9]+$",
-          "description": "The adapter world, such as \"tehas:adapter@2.0.0\" (spec 10.1, :1339; part 10.2). SPEC GAP: the interface-name form is read off the example; the spec states no grammar."
+          "pattern": "^tehas:adapter@[0-9]+\\.[0-9]+\\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\\+[0-9A-Za-z.-]+)?$",
+          "maxLength": 46,
+          "description": "The adapter world, such as \"tehas:adapter@2.0.0\" (spec 10.1, :1339; part 10.2). SPEC GAP: the interface-name form is read off the example; the spec states no grammar. Three numbers, at most 32 characters after the @. The manifest's reader takes a pre-release or build part behind them, so this pattern takes it too; an entry of the signed list does not (#5801)."
         },
         "component": {
           "type": "string",
@@ -632,6 +694,7 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 64,
+          "pattern": "^[^/ \\u0000-\\u001F\\u007F-\\u009F\\u2028\\u2029]+$",
           "description": "The kind of credential the adapter needs; the host maps the kind to what it has configured, and the manifest never holds a credential (spec 10.1, :1355-1358; example \"github\" at :1345). SPEC GAP: the kind vocabulary is the host's configuration (10.4), not enumerated in the spec."
         },
         "reach": {
@@ -1591,7 +1654,6 @@
         },
         "container_hosts": {
           "type": "array",
-          "uniqueItems": true,
           "minItems": 1,
           "maxItems": 8,
           "items": {
@@ -1697,7 +1759,7 @@
         ]
       },
       "then": {
-        "description": "An adapter (spec 10.1): the adapter object is needed (:433), and an adapter has no driver entry, view, skill, hook, gate, tool or schedule (:1299) \u2014 driver, views, groups, actions, skills, hooks, solid and view_wasm are refused. It may keep wasm (:1310-1317), origins and the http ask (:1358).",
+        "description": "An adapter (spec 10.1): the adapter object is needed (:433), and an adapter has no driver entry, view, skill, hook, gate, tool or schedule (:1299) \u2014 driver, views, groups, actions, skills, hooks, solid and view_wasm are refused. A host takes actions, skills, hooks and view_wasm that hold nothing, and so does this schema (#5801). It may keep wasm (:1310-1317), origins and the http ask (:1358).",
         "required": [
           "adapter"
         ],
@@ -1721,17 +1783,32 @@
             {
               "required": [
                 "actions"
-              ]
+              ],
+              "properties": {
+                "actions": {
+                  "minProperties": 1
+                }
+              }
             },
             {
               "required": [
                 "skills"
-              ]
+              ],
+              "properties": {
+                "skills": {
+                  "minItems": 1
+                }
+              }
             },
             {
               "required": [
                 "hooks"
-              ]
+              ],
+              "properties": {
+                "hooks": {
+                  "minItems": 1
+                }
+              }
             },
             {
               "required": [
@@ -1741,7 +1818,12 @@
             {
               "required": [
                 "view_wasm"
-              ]
+              ],
+              "properties": {
+                "view_wasm": {
+                  "minProperties": 1
+                }
+              }
             }
           ]
         }

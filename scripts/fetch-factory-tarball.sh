@@ -68,7 +68,9 @@ if [ -n "$want" ]; then
   printf '%s  %s\n' "$want" "$out/$file" | sha256sum -c --quiet --status ||
     { echo "$file: its hash is not the pin's" >&2; exit 1; }
 fi
-minisign -V -p "$key" -m "$out/$file" -x "$out/$file.minisig" |
-  grep -qx "Trusted comment: tehas $tag $file" ||
-  { echo "$file: tehas did not sign it as $tag's" >&2; exit 1; }
+if ! said=$(minisign -V -p "$key" -m "$out/$file" -x "$out/$file.minisig") ||
+  ! grep -qx "Trusted comment: tehas $tag $file" <<<"$said"; then
+  echo "$file: tehas did not sign it as $tag's" >&2
+  exit 1
+fi
 echo "$named=$out/$file" >>"$GITHUB_ENV"

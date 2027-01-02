@@ -10,6 +10,14 @@
 //! `check --branch --again` for a commit pull on a pull request into
 //! industry's v22_riphub, refuses one anywhere else, and runs the plain
 //! check for a tag.
+//! `cargo xtask tehas trial main` takes them, unsigned, from the head of
+//! tehas's main, its PIN naming the newest release tag that head reaches,
+//! and `cargo xtask tehas trial prerelease` from tehas's newest
+//! prerelease tag ahead of the pin, if there is one, signed and checked as
+//! a pull is, with the adapter and front pins of that tag. Both are for the
+//! scheduled job `factory-ahead`, which runs industry's tests against the
+//! factory ahead of the pin and never commits the folder: a trial of main
+//! names a branch every check refuses (tehas-app/tehas-industry#3459).
 //! `cargo xtask tehas kit <checkout> [<commit>]` takes the front-end kit
 //! from the committed files of a local tehas checkout, at its HEAD or at
 //! the commit named, until a tag ships it; the check fails while it does.
@@ -25,7 +33,7 @@
 //! shapes would blind the mask before it writes anything. Every check
 //! refuses that file when the list gives another. Commit the two together.
 //! `cargo xtask surface` writes the surface list of the line this tree is
-//! on, `api/surface-2.3.txt` here, the public names of industry 2.3, from
+//! on, `api/surface-2.4.txt` here, the public names of industry 2.4, from
 //! the code; `cargo xtask surface check` fails when the file is not what
 //! it would write.
 //! `cargo xtask api-versions` writes the record of each served API's
@@ -57,12 +65,20 @@
 //! guide says (#2335), the 2.1 one on a host's settings, whose state
 //! this tree's programs then go on from (tehas-app/tehas-interface#24), and
 //! the 2.2 one the same with two factories, and then back to 2.2 and forward
-//! again. `cargo xtask hop 2.1 2.2` runs those it names, side by side. Each
+//! again. The 2.3 one does as the 2.2 one, with its own Interface program in
+//! front. `cargo xtask hop 2.1 2.2` runs those it names, side by side. Each
 //! needs the network the first time.
+//! `cargo xtask sandboxed` runs every test that needs a sandbox, where one must
+//! be, and fails when fewer ran than are written down ([`sandboxed`]).
+//! `cargo xtask scenes <folder>` plays the table of scenes of a factory's read commands
+//! with the factory's own programs, and holds the tests' stand-in to them so ([`scenes`]).
 //! `cargo xtask pins` is a check before a release is tagged: whatever this
 //! tree pins holds the newest published patch of the line before it, asked
 //! of the pinned repositories' own history ([`pins`]). It needs the network.
 //! `cargo xtask pins <checkout>` asks it of another checkout.
+//! `cargo xtask pairs check` is a check before a release is tagged too: what
+//! moved from industry to the Interface is offered by exactly one of them, by
+//! this tree's feature record and that of the pinned Interface ([`pairs`]).
 //! `cargo xtask quick [base]` is the light check for while a change is made:
 //! the format, clippy, and the tests of the crates changed since `base`
 //! (origin/main when not named). `scripts/verify.sh` stays the gate.
@@ -72,23 +88,27 @@
 
 use std::process::ExitCode;
 
-/// The oracle's built-pages fixture: the workshop's own router served in
-/// process and seeded with the sample world, for `oracle-fixture` (#2095).
-/// A binary-only module: it is a developer step, not part of xtask's
-/// library surface.
-mod oracle;
-
 /// The released programs a host upgrades from, on settings and state this
-/// tree reads too: a gate step of `scripts/verify.sh`, binary-only like the
-/// oracle's fixture.
+/// tree reads too: a gate step of `scripts/verify.sh`. A binary-only module:
+/// it is a developer step, not part of xtask's library surface.
 mod hop;
 
 /// The served APIs' records: `api-versions` and its check, binary-only
-/// like the two above, so the records add nothing to xtask's library.
+/// like the one above, so the records add nothing to xtask's library.
 mod api_versions;
 
 /// The check of the pins before a tag, binary-only like the ones above.
 mod pins;
+
+/// The run of the tests that need a sandbox, binary-only like the ones above.
+mod sandboxed;
+
+/// The scenes of a factory's read interface by its own programs, binary-only like the
+/// ones above.
+mod scenes;
+
+/// The check of what moved to the Interface, binary-only like the ones above.
+mod pairs;
 
 use xtask::{
     ADAPTER_PIN, Commit, FRONT_PIN, KEY, MANIFEST, Mode, Pin, VENDOR, adapter_pin_refused,
@@ -102,17 +122,20 @@ const USAGE: &str = "usage: cargo xtask tehas pull <tag> [--key <file>]
        cargo xtask tehas check
        cargo xtask tehas check --branch [--again]
        cargo xtask tehas check --base <branch the pull request goes into>
+       cargo xtask tehas trial main|prerelease
        cargo xtask tehas kit <tehas checkout> [<commit>]
        cargo xtask tehas front <tag>
        cargo xtask tehas adapter <tag>
        cargo xtask surface [check]
        cargo xtask api-versions [check | --rewrite]
        cargo xtask config-check --settings <path> [--render <out>]
-       cargo xtask hop [2.0] [2.1] [2.2]
+       cargo xtask hop [2.0] [2.1] [2.2] [2.3]
+       cargo xtask sandboxed
+       cargo xtask scenes <folder of the factory's programs> [--print]
        cargo xtask pins [<checkout>]
+       cargo xtask pairs check
        cargo xtask quick [base]
-       cargo xtask changed <base>
-       cargo xtask oracle-fixture <scratch-dir>";
+       cargo xtask changed <base>";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -129,6 +152,8 @@ fn main() -> ExitCode {
         ["tehas", "check", "--branch"] => check_branch(false),
         ["tehas", "check", "--branch", "--again"] => check_branch(true),
         ["tehas", "check", "--base", base] => check_for(base),
+        ["tehas", "trial", "main"] => trial_main(),
+        ["tehas", "trial", "prerelease"] => trial_prerelease(),
         ["tehas", "front", tag] => front_to_vendor(tag),
         ["tehas", "adapter", tag] => adapter_to_pin(tag),
         ["tehas", "kit", checkout] => kit_to_vendor(checkout, None),
@@ -139,12 +164,14 @@ fn main() -> ExitCode {
         ["api-versions", "--rewrite"] => api_versions(true),
         ["api-versions", "check"] => api_versions_check(),
         ["hop", from @ ..] if from.iter().all(|f| hop::HOPS.contains(f)) => hop::run(from),
+        ["sandboxed"] => sandboxed::run(&root()),
+        ["scenes", rest @ ..] => scenes::run(rest),
         ["pins"] => pins::run(&root()),
         ["pins", checkout] => pins::run(std::path::Path::new(checkout)),
+        ["pairs", "check"] => pairs::run(&root()),
         ["quick"] => quick("origin/main"),
         ["quick", base] => quick(base),
         ["changed", base] => changed(base),
-        ["oracle-fixture", dir] => oracle(dir),
         _ => {
             eprintln!("{USAGE}");
             return ExitCode::from(2);
@@ -238,6 +265,35 @@ fn commit_to_vendor(commit: &str, key: Option<&str>) -> Result<(), String> {
         xtask::TEHAS_BRANCH
     );
     Ok(())
+}
+
+fn trial_main() -> Result<(), String> {
+    let trial = xtask::pull_trial_head(&trusted_key(None)?)?;
+    xtask::write_trial(&root(), &trial)?;
+    println!(
+        "{VENDOR}: {} files from tehas's {} at {}, past {}, unsigned, A TRIAL: never commit it",
+        trial.files.len(),
+        xtask::TRIAL_BRANCH,
+        trial.manifest.commit,
+        trial.reached
+    );
+    Ok(())
+}
+
+/// A trial of the newest prerelease ahead of the pin moves what a pin to it
+/// moves: the folder, then the adapter pin and the front pin, each from
+/// that signed release. With none ahead, it says so and moves nothing.
+fn trial_prerelease() -> Result<(), String> {
+    let at = root().join(VENDOR).join(xtask::PIN);
+    let pinned = std::fs::read_to_string(&at).map_err(|e| format!("{}: {e}", at.display()))?;
+    let pinned = pinned.trim();
+    let Some(tag) = xtask::tehas_newest_prerelease(pinned)? else {
+        println!("{VENDOR}: no prerelease ahead of {pinned}");
+        return Ok(());
+    };
+    pull_to_vendor(&tag, None)?;
+    adapter_to_pin(&tag)?;
+    front_to_vendor(&tag)
 }
 
 fn front_to_vendor(tag: &str) -> Result<(), String> {
@@ -423,13 +479,6 @@ fn api_versions_check() -> Result<(), String> {
     } else {
         Err(problems.join("\n"))
     }
-}
-
-/// `oracle-fixture <scratch-dir>`: the oracle's built-pages fixture, the
-/// workshop's own router served in process and seeded with the sample
-/// world. It answers until the kit ends it.
-fn oracle(dir: &str) -> Result<(), String> {
-    oracle::run(std::path::Path::new(dir))
 }
 
 /// The paths changed since the merge base with `base`, untracked files

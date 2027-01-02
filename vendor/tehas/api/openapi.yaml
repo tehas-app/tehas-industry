@@ -1,0 +1,809 @@
+# The read interface of a factory: its routes, their parameters, rights,
+# answers and refusals (docs/specs/2026-12-24-read-interface.md).
+#
+# x-right is the right a key must have. x-kinds are the kinds of refusal that
+# a status can be, and x-refusals is the list of them all.
+#
+# console/tests/read_contract.rs holds this file to the schemas beside it, to
+# the MCP tools with the same facts and to the names in api/surface-2.4.txt.
+openapi: "3.1.0"
+info:
+  title: "The factory's read interface"
+  version: "1"
+  description: "Plain JSON over HTTPS for programs that read a factory. Read only. Port 8083, off unless TEHAS_READ_SERVER is on. Every answer, a refusal too, has a Content-Length and is never sent in chunks."
+servers:
+  - url: "https://{host}:8083"
+    variables:
+      host:
+        default: "127.0.0.1"
+        description: "The address that TEHAS_HOST_ADDR names, else the loopback."
+security:
+  - readKey: []
+paths:
+  /v1/status:
+    get:
+      operationId: read-status
+      summary: "The state of the factory, its cycles and its queue counts."
+      x-right: status
+      security:
+        - readKey: []
+      description: "Without the factory's health file or its queue snapshot there is no answer: it is 503 no-source, and no time or state is made up."
+      responses:
+        "200":
+          description: "The state of the factory, its cycles and its queue counts."
+          headers:
+            Content-Length:
+              required: true
+              description: "The bytes of the answer. It is never sent in chunks, so a reader always sees one that was cut."
+              schema:
+                type: integer
+                minimum: 0
+            Cache-Control:
+              required: true
+              schema:
+                type: string
+                const: no-store
+            Date:
+              required: true
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: read-status.schema.json
+        "400":
+          description: Refused with bad-request or bad-parameter.
+          x-kinds: [bad-request, bad-parameter]
+          content:
+            "application/problem+json":
+              schema:
+                $ref: read-problem.schema.json
+        "401":
+          $ref: "#/components/responses/NoKey"
+        "403":
+          $ref: "#/components/responses/NoRight"
+        "408":
+          $ref: "#/components/responses/Slow"
+        "429":
+          $ref: "#/components/responses/TooMany"
+        "431":
+          $ref: "#/components/responses/HeadTooLarge"
+        "503":
+          $ref: "#/components/responses/NotNow"
+  /v1/issues:
+    get:
+      operationId: read-issues
+      summary: The issues by stage.
+      x-right: status
+      security:
+        - readKey: []
+      parameters:
+        - name: stage
+          in: query
+          required: false
+          description: Only this stage. All of them when left out.
+          schema:
+            enum: [queued, planning, running, awaiting, stopped, completed]
+            type: string
+      responses:
+        "200":
+          description: The issues by stage.
+          headers:
+            Content-Length:
+              required: true
+              description: "The bytes of the answer. It is never sent in chunks, so a reader always sees one that was cut."
+              schema:
+                type: integer
+                minimum: 0
+            Cache-Control:
+              required: true
+              schema:
+                type: string
+                const: no-store
+            Date:
+              required: true
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: read-issues.schema.json
+        "400":
+          description: Refused with bad-request or bad-parameter.
+          x-kinds: [bad-request, bad-parameter]
+          content:
+            "application/problem+json":
+              schema:
+                $ref: read-problem.schema.json
+        "401":
+          $ref: "#/components/responses/NoKey"
+        "403":
+          $ref: "#/components/responses/NoRight"
+        "408":
+          $ref: "#/components/responses/Slow"
+        "429":
+          $ref: "#/components/responses/TooMany"
+        "431":
+          $ref: "#/components/responses/HeadTooLarge"
+        "503":
+          $ref: "#/components/responses/NotNow"
+  /v1/endings:
+    get:
+      operationId: read-endings
+      summary: How the last cycles ended.
+      x-right: status
+      security:
+        - readKey: []
+      responses:
+        "200":
+          description: How the last cycles ended.
+          headers:
+            Content-Length:
+              required: true
+              description: "The bytes of the answer. It is never sent in chunks, so a reader always sees one that was cut."
+              schema:
+                type: integer
+                minimum: 0
+            Cache-Control:
+              required: true
+              schema:
+                type: string
+                const: no-store
+            Date:
+              required: true
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: read-endings.schema.json
+        "400":
+          description: Refused with bad-request or bad-parameter.
+          x-kinds: [bad-request, bad-parameter]
+          content:
+            "application/problem+json":
+              schema:
+                $ref: read-problem.schema.json
+        "401":
+          $ref: "#/components/responses/NoKey"
+        "403":
+          $ref: "#/components/responses/NoRight"
+        "408":
+          $ref: "#/components/responses/Slow"
+        "429":
+          $ref: "#/components/responses/TooMany"
+        "431":
+          $ref: "#/components/responses/HeadTooLarge"
+        "503":
+          $ref: "#/components/responses/NotNow"
+  /v1/events:
+    get:
+      operationId: read-events
+      summary: "The lines of the dispatcher and the refresh, oldest first."
+      x-right: events
+      security:
+        - readKey: []
+      parameters:
+        - name: after
+          in: query
+          required: false
+          description: "The next of the answer before. The newest events when left out. A marker that this release cannot read, as after a step back to an older one, is refused with bad-parameter and the parameter after. The reader then asks without it."
+          schema:
+            maxLength: 128
+            pattern: "^1(?:\\.[0-9]{1,20}\\.[0-9]{1,20}\\.[01]\\.[0-9a-f]{16}){2}$"
+            type: string
+        - name: limit
+          in: query
+          required: false
+          description: The most events.
+          schema:
+            maximum: 500
+            minimum: 1
+            type: integer
+            default: 100
+      responses:
+        "200":
+          description: "The lines of the dispatcher and the refresh, oldest first."
+          headers:
+            Content-Length:
+              required: true
+              description: "The bytes of the answer. It is never sent in chunks, so a reader always sees one that was cut."
+              schema:
+                type: integer
+                minimum: 0
+            Cache-Control:
+              required: true
+              schema:
+                type: string
+                const: no-store
+            Date:
+              required: true
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: read-events.schema.json
+        "400":
+          description: Refused with bad-request or bad-parameter.
+          x-kinds: [bad-request, bad-parameter]
+          content:
+            "application/problem+json":
+              schema:
+                $ref: read-problem.schema.json
+        "401":
+          $ref: "#/components/responses/NoKey"
+        "403":
+          $ref: "#/components/responses/NoRight"
+        "408":
+          $ref: "#/components/responses/Slow"
+        "429":
+          $ref: "#/components/responses/TooMany"
+        "431":
+          $ref: "#/components/responses/HeadTooLarge"
+        "503":
+          $ref: "#/components/responses/NotNow"
+  /v1/decisions:
+    get:
+      operationId: read-decisions
+      summary: "What the dispatcher decided, oldest first."
+      x-right: events
+      security:
+        - readKey: []
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          description: The most decisions.
+          schema:
+            maximum: 200
+            minimum: 1
+            type: integer
+            default: 50
+      responses:
+        "200":
+          description: "What the dispatcher decided, oldest first."
+          headers:
+            Content-Length:
+              required: true
+              description: "The bytes of the answer. It is never sent in chunks, so a reader always sees one that was cut."
+              schema:
+                type: integer
+                minimum: 0
+            Cache-Control:
+              required: true
+              schema:
+                type: string
+                const: no-store
+            Date:
+              required: true
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: read-decisions.schema.json
+        "400":
+          description: Refused with bad-request or bad-parameter.
+          x-kinds: [bad-request, bad-parameter]
+          content:
+            "application/problem+json":
+              schema:
+                $ref: read-problem.schema.json
+        "401":
+          $ref: "#/components/responses/NoKey"
+        "403":
+          $ref: "#/components/responses/NoRight"
+        "408":
+          $ref: "#/components/responses/Slow"
+        "429":
+          $ref: "#/components/responses/TooMany"
+        "431":
+          $ref: "#/components/responses/HeadTooLarge"
+        "503":
+          $ref: "#/components/responses/NotNow"
+  /v1/runs:
+    get:
+      operationId: read-runs
+      summary: "The runs of the last 30 days, newest first."
+      x-right: runs
+      security:
+        - readKey: []
+      parameters:
+        - name: issue
+          in: query
+          required: false
+          description: Only runs on this issue.
+          schema:
+            maximum: 999999999
+            minimum: 1
+            type: integer
+        - name: kind
+          in: query
+          required: false
+          description: Only work or plan runs.
+          schema:
+            enum: [work, plan]
+            type: string
+        - name: outcome
+          in: query
+          required: false
+          description: Only runs with this outcome.
+          schema:
+            enum: [offered, merged, handoff, parked, failed, refused, stopped]
+            type: string
+        - name: failureKind
+          in: query
+          required: false
+          description: "Only runs with this failure kind, matched exactly."
+          schema:
+            pattern: "^[A-Za-z0-9._+-]{1,64}$"
+            type: string
+        - name: how
+          in: query
+          required: false
+          description: Only runs started this way. refine lists refining runs alone.
+          schema:
+            enum: [approved, refresh, outage-retry, millwright, host, answer, reply, refine, hand]
+            type: string
+        - name: image
+          in: query
+          required: false
+          description: "Only runs that ran this sandbox image: its id sha256:<hex>, or the first 12 hex or more of it."
+          schema:
+            pattern: "^(sha256:)?[0-9a-f]{12,64}$"
+            type: string
+        - name: tehasVersion
+          in: query
+          required: false
+          description: "Only runs that ran this tehas version, matched exactly."
+          schema:
+            pattern: "^[A-Za-z0-9._+-]{1,64}$"
+            type: string
+        - name: rukasVersion
+          in: query
+          required: false
+          description: "Only runs that ran this pi-rukas version or commit, matched exactly."
+          schema:
+            pattern: "^[A-Za-z0-9._+-]{1,64}$"
+            type: string
+        - name: limit
+          in: query
+          required: false
+          description: The most runs.
+          schema:
+            maximum: 200
+            minimum: 1
+            type: integer
+            default: 50
+        - name: before
+          in: query
+          required: false
+          description: The next of the answer before.
+          schema:
+            pattern: "^(work|plan)-[1-9][0-9]{0,8}-[0-9]{9,11}$"
+            type: string
+      responses:
+        "200":
+          description: "The runs of the last 30 days, newest first."
+          headers:
+            Content-Length:
+              required: true
+              description: "The bytes of the answer. It is never sent in chunks, so a reader always sees one that was cut."
+              schema:
+                type: integer
+                minimum: 0
+            Cache-Control:
+              required: true
+              schema:
+                type: string
+                const: no-store
+            Date:
+              required: true
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: read-runs.schema.json
+        "400":
+          description: Refused with bad-request or bad-parameter or old-marker.
+          x-kinds: [bad-request, bad-parameter, old-marker]
+          content:
+            "application/problem+json":
+              schema:
+                $ref: read-problem.schema.json
+        "401":
+          $ref: "#/components/responses/NoKey"
+        "403":
+          $ref: "#/components/responses/NoRight"
+        "408":
+          $ref: "#/components/responses/Slow"
+        "429":
+          $ref: "#/components/responses/TooMany"
+        "431":
+          $ref: "#/components/responses/HeadTooLarge"
+        "503":
+          $ref: "#/components/responses/NotNow"
+  /v1/runs/{id}:
+    get:
+      operationId: read-run
+      summary: One run.
+      x-right: runs
+      security:
+        - readKey: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: The id of a run.
+          schema:
+            type: string
+            pattern: "^(work|plan)-[1-9][0-9]{0,8}-[0-9]{9,11}$"
+      responses:
+        "200":
+          description: One run.
+          headers:
+            Content-Length:
+              required: true
+              description: "The bytes of the answer. It is never sent in chunks, so a reader always sees one that was cut."
+              schema:
+                type: integer
+                minimum: 0
+            Cache-Control:
+              required: true
+              schema:
+                type: string
+                const: no-store
+            Date:
+              required: true
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: read-run.schema.json
+        "400":
+          description: Refused with bad-request or bad-parameter.
+          x-kinds: [bad-request, bad-parameter]
+          content:
+            "application/problem+json":
+              schema:
+                $ref: read-problem.schema.json
+        "401":
+          $ref: "#/components/responses/NoKey"
+        "403":
+          $ref: "#/components/responses/NoRight"
+        "404":
+          description: Refused with no-run.
+          x-kinds: [no-run]
+          content:
+            "application/problem+json":
+              schema:
+                $ref: read-problem.schema.json
+        "408":
+          $ref: "#/components/responses/Slow"
+        "429":
+          $ref: "#/components/responses/TooMany"
+        "431":
+          $ref: "#/components/responses/HeadTooLarge"
+        "503":
+          $ref: "#/components/responses/NotNow"
+  /v1/issues/{n}/stop:
+    get:
+      operationId: read-stop
+      summary: Why the last run of an issue stopped.
+      x-right: runs
+      security:
+        - readKey: []
+      parameters:
+        - name: "n"
+          in: path
+          required: true
+          description: The number of an issue.
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 999999999
+      responses:
+        "200":
+          description: Why the last run of an issue stopped.
+          headers:
+            Content-Length:
+              required: true
+              description: "The bytes of the answer. It is never sent in chunks, so a reader always sees one that was cut."
+              schema:
+                type: integer
+                minimum: 0
+            Cache-Control:
+              required: true
+              schema:
+                type: string
+                const: no-store
+            Date:
+              required: true
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: read-stop.schema.json
+        "400":
+          description: Refused with bad-request or bad-parameter.
+          x-kinds: [bad-request, bad-parameter]
+          content:
+            "application/problem+json":
+              schema:
+                $ref: read-problem.schema.json
+        "401":
+          $ref: "#/components/responses/NoKey"
+        "403":
+          $ref: "#/components/responses/NoRight"
+        "404":
+          description: Refused with no-stop.
+          x-kinds: [no-stop]
+          content:
+            "application/problem+json":
+              schema:
+                $ref: read-problem.schema.json
+        "408":
+          $ref: "#/components/responses/Slow"
+        "429":
+          $ref: "#/components/responses/TooMany"
+        "431":
+          $ref: "#/components/responses/HeadTooLarge"
+        "503":
+          $ref: "#/components/responses/NotNow"
+  /v1/runs/{id}/logs/{file}:
+    get:
+      operationId: read-log
+      summary: "A part of one log of a run, masked."
+      x-right: logs
+      security:
+        - readKey: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: "The id of a run, or of a running cycle, which is work-<issue>-<start> with the start in seconds since 1970."
+          schema:
+            type: string
+            pattern: "^(work|plan)-[1-9][0-9]{0,8}-[0-9]{9,11}$"
+        - name: file
+          in: path
+          required: true
+          description: Which log.
+          schema:
+            type: string
+            enum: [transcript, err, preflight, console, result, dispatch, progress]
+        - name: offset
+          in: query
+          required: false
+          description: "Where to start, a byte of the masked log."
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+        - name: bytes
+          in: query
+          required: false
+          description: The most bytes of text. With 0 the answer has the size and no text.
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 1048576
+            default: 1048576
+      responses:
+        "200":
+          description: "A part of one log of a run, masked."
+          headers:
+            Content-Length:
+              required: true
+              description: "The bytes of the answer. It is never sent in chunks, so a reader always sees one that was cut."
+              schema:
+                type: integer
+                minimum: 0
+            Cache-Control:
+              required: true
+              schema:
+                type: string
+                const: no-store
+            Date:
+              required: true
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: read-log.schema.json
+        "400":
+          description: Refused with bad-request or bad-parameter or past-end.
+          x-kinds: [bad-request, bad-parameter, past-end]
+          content:
+            "application/problem+json":
+              schema:
+                $ref: read-problem.schema.json
+        "401":
+          $ref: "#/components/responses/NoKey"
+        "403":
+          $ref: "#/components/responses/NoRight"
+        "404":
+          description: Refused with no-run or no-log.
+          x-kinds: [no-run, no-log]
+          content:
+            "application/problem+json":
+              schema:
+                $ref: read-problem.schema.json
+        "408":
+          $ref: "#/components/responses/Slow"
+        "413":
+          description: Refused with log-too-large.
+          x-kinds: [log-too-large]
+          content:
+            "application/problem+json":
+              schema:
+                $ref: read-problem.schema.json
+        "429":
+          $ref: "#/components/responses/TooMany"
+        "431":
+          $ref: "#/components/responses/HeadTooLarge"
+        "503":
+          $ref: "#/components/responses/NotNow"
+components:
+  securitySchemes:
+    readKey:
+      type: http
+      scheme: bearer
+      description: "A key that tehas read-key make gave. A certificate is pinned by the SHA-256 of its public key, and no key is sent before the pin fits."
+  responses:
+    NoKey:
+      description: Refused with no-key or key-ended.
+      x-kinds: [no-key, key-ended]
+      headers:
+        WWW-Authenticate:
+          required: true
+          schema:
+            type: string
+            const: Bearer
+      content:
+        "application/problem+json":
+          schema:
+            $ref: read-problem.schema.json
+    NoRight:
+      description: Refused with no-right or browser.
+      x-kinds: [no-right, browser]
+      content:
+        "application/problem+json":
+          schema:
+            $ref: read-problem.schema.json
+    Slow:
+      description: Refused with slow.
+      x-kinds: [slow]
+      content:
+        "application/problem+json":
+          schema:
+            $ref: read-problem.schema.json
+    TooMany:
+      description: Refused with too-many.
+      x-kinds: [too-many]
+      headers:
+        Retry-After:
+          required: true
+          schema:
+            type: integer
+            const: 5
+      content:
+        "application/problem+json":
+          schema:
+            $ref: read-problem.schema.json
+    HeadTooLarge:
+      description: Refused with head-too-large.
+      x-kinds: [head-too-large]
+      content:
+        "application/problem+json":
+          schema:
+            $ref: read-problem.schema.json
+    NotNow:
+      description: Refused with no-source or busy.
+      x-kinds: [no-source, busy]
+      headers:
+        Retry-After:
+          required: false
+          description: With busy only.
+          schema:
+            type: integer
+            const: 5
+      content:
+        "application/problem+json":
+          schema:
+            $ref: read-problem.schema.json
+x-refusals:
+  - kind: bad-request
+    status: 400
+    title: "The request could not be read, or has a body."
+  - kind: bad-parameter
+    status: 400
+    title: "A parameter is unknown, given twice or out of range."
+    members: [parameter]
+  - kind: old-marker
+    status: 400
+    title: The run named by before is not kept. Start the list again.
+    members: [days]
+  - kind: past-end
+    status: 400
+    title: The offset is past the end of the log.
+    members: [size]
+  - kind: no-key
+    status: 401
+    title: This needs a key of the read interface.
+  - kind: key-ended
+    status: 401
+    title: This key has passed its end date.
+    members: [ended]
+  - kind: no-right
+    status: 403
+    title: This key has not the right to read this.
+    members: [right]
+  - kind: browser
+    status: 403
+    title: Web pages cannot read a factory.
+  - kind: no-route
+    status: 404
+    title: There is nothing at this address.
+  - kind: no-run
+    status: 404
+    title: "No run with this id is kept. A running cycle's id ends with the cycle."
+    members: [days]
+  - kind: no-log
+    status: 404
+    title: This run has no such log.
+    members: [logs]
+  - kind: no-stop
+    status: 404
+    title: This issue has no stopped run that is kept.
+    members: [days]
+  - kind: method
+    status: 405
+    title: This interface only answers GET.
+  - kind: slow
+    status: 408
+    title: The request took too long.
+  - kind: log-too-large
+    status: 413
+    title: This log is too large to serve.
+  - kind: too-many
+    status: 429
+    title: This key has too many requests open.
+  - kind: head-too-large
+    status: 431
+    title: "The request's headers are too large."
+  - kind: no-source
+    status: 503
+    title: "The factory's file with this answer is missing or cannot be read."
+    members: [source]
+  - kind: busy
+    status: 503
+    title: The factory is busy. Try again in a few seconds.
+x-any-address:
+  description: "What an address that is no route gets, and any method but GET."
+  responses:
+    "404":
+      description: Refused with no-route.
+      x-kinds: [no-route]
+      content:
+        "application/problem+json":
+          schema:
+            $ref: read-problem.schema.json
+    "405":
+      description: Refused with method.
+      x-kinds: [method]
+      headers:
+        Allow:
+          required: true
+          schema:
+            type: string
+            const: GET
+      content:
+        "application/problem+json":
+          schema:
+            $ref: read-problem.schema.json

@@ -1,0 +1,17 @@
+{
+  "candidate": "A candidate, made by industry from the specification and held to the schemas of that commit. It stays ours, though the factory has samples of this answer: beside it stands what the tool over MCP answers, which those do not have.",
+  "factoryCommit": "ee88dab96f7e53298436cf38a41c8f02ac6f384b",
+  "specification": "docs/specs/2026-12-24-read-interface.md",
+  "sentence": "With no `dispatch.log` yet, the list is empty and `whole` is true. The tool gives an error.",
+  "answer": {
+    "api": 1,
+    "decisions": [],
+    "whole": true
+  },
+  "mcp": {
+    "api": 1,
+    "decisions": [],
+    "whole": true
+  },
+  "mcpFrom": "made from the schema of factory_decisions of the same commit, for a log that is there and empty"
+}

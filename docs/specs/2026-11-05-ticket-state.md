@@ -496,6 +496,8 @@ last stage, has one too.
 | Planning, the turns not read | "The factory's planning turns could not be read." and "not read" under the stage, when the status read but its `planning` did not read whole |
 | Planning, a question waits | "Waiting on an answer. The plan has one open question. Answer it." |
 | Production | The step in plain words ("Reviewing through lenses"); the round as "round 2 of 3" with one segment per round; how long this step has run; a row of one tick per step, the current one strong ("step 9 of 11") |
+| Production, the run not read | "The factory could not read all of its running cycles." and "not read" under the stage, when the status read but its `running` did not hold every cycle, and this one is not in it |
+| Review, the update not read | "The factory could not read all of its running cycles." after "The factory is updating the pull request", on the same condition |
 | Review | "Waiting for a person to merge" and the pull request, as a link. No tick row |
 | Stopped | Why, in plain words ("Stopped while fixing review findings"), the round it stopped in, and "Waits on a person: retry or change it". No tick row |
 | Shipped | "Shipped", the pull request and who merged it, the milestone; then planning time, production time and tokens |
@@ -624,6 +626,9 @@ Who wrote a link decides what industry may do with it (amended 2026-11-19,
   is retracted on the next fields pass: the marker was its only reason. A
   marker in any comment, by any account, or in the body keeps it, and so
   does a marker that does not read, since nobody can tell what it names.
+  When GitHub refuses that, the link stays, and the log says so once: a
+  person removes it. It is tried again once either issue changes, or after
+  a day.
   An issue with more comments than the read sees keeps all its links: an
   older comment may name the blocker.
 - A person's link stands. So does a link whose author the read cannot see

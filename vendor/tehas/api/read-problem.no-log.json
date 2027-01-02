@@ -1,0 +1,9 @@
+{
+  "type": "urn:tehas:factory:no-log",
+  "title": "This run has no such log.",
+  "status": 404,
+  "logs": [
+    "transcript",
+    "err"
+  ]
+}

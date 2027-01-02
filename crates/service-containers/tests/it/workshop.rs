@@ -12,9 +12,7 @@ use base64::Engine;
 use provision::layout::Layout;
 use provision::{BootStep, Fault, Op, Presence, Refusal, Said, Service, Target, Times, times_out};
 use service_containers::toolchain;
-use service_containers::workshop::{
-    self, AGENT_USER, PROGRAM, PROGRAM_USER, SERVED_BY, ServedBy, Stop, USERS_APART_SH,
-};
+use service_containers::workshop::{self, AGENT_USER, PROGRAM, PROGRAM_USER, Stop, USERS_APART_SH};
 
 const APP_KEY: &str = include_str!("../../fixtures/test-app-key.pem");
 const GATEWAY_KEY: &str = "gwkey0123456789abcdefghijklmnopqrstuvwxyz";
@@ -123,9 +121,25 @@ pub(crate) fn fake() -> Fake {
 const ON: Service = Service::Workshop;
 
 /// The workshop's container as a first run leaves it: running, on its own
-/// isolated device.
+/// isolated device, held to its address.
 pub(crate) fn made(f: &Fake) {
-    f.made(ON, provision::create::ISOLATED);
+    let held = provision::Nic {
+        ipv4: Some([192, 0, 2, 9].into()),
+        ipv4_filtered: true,
+        ..provision::create::ISOLATED
+    };
+    f.made(ON, held);
+}
+
+/// A container that is there and runs is shown how the factories are read, as an
+/// earlier run of `w` left it.
+pub(crate) fn as_it_was_left(f: &Fake, w: &World) {
+    let on = Target::Service(ON);
+    if f.port().presence(&on) == Presence::Running {
+        let from = provision::HostPath::new(&w.l.read_records()).unwrap();
+        let at = provision::GuestPath::new(service_containers::READ_SHOWN).unwrap();
+        f.port().with_shown(&on, from, at);
+    }
 }
 
 /// The digest the container says it has applied, as a whole run leaves it.
@@ -243,6 +257,7 @@ pub(crate) fn fresh(f: &Fake) {
     f.answer_after(&clone_in_place(), &[&checkout_head()], "aaaa\n");
     f.answer(&["for f; do if [ -e"], 0, "");
     f.answer(&["for d; do if [ -d"], 0, "");
+    f.answer(&["exec workshop: hostname -I"], 0, "192.0.2.9 \n");
     host_answers(f);
 }
 
@@ -365,6 +380,7 @@ fn create(
         skills,
         new_gate_key: w.new_gate_key.get(),
     };
+    as_it_was_left(f, w);
     workshop::create(f, &host, say)
 }
 
@@ -378,17 +394,12 @@ pub(crate) fn run(f: &Fake, w: &World) -> Result<Vec<String>, Stop> {
     create(f, w, &s, &mut |l: &str| said.push(l.to_owned())).map(|()| said)
 }
 
-/// The run made and changed nothing. Where the program has the people's
-/// address it asked, once, whether the users are apart, which writes nothing.
+/// The run made and changed nothing. It asked, once, whether the users are apart, which writes nothing.
 fn changed_nothing(ran: &[String]) {
     let asks = format!(
         "exec workshop: sh -c {USERS_APART_SH} apart {PROGRAM_USER} {AGENT_USER} millwright"
     );
-    let looks = match SERVED_BY {
-        ServedBy::Workshop => vec![],
-        ServedBy::Program => vec![asks],
-    };
-    assert_eq!(ran, looks, "a run made or changed");
+    assert_eq!(ran, [asks], "a run made or changed");
 }
 
 pub(crate) fn position(lines: &[String], contains: &str) -> usize {
@@ -1055,7 +1066,7 @@ fn steps_in_order() {
         "put workshop:/var/lib/industry-workshop/pull-adapter/token millwright:millwright 0600",
         "clone --quiet --config remote.origin.pushurl=read-only",
         checkout.as_str(),
-        "./install.sh",
+        RUKAS_BUILDS,
         "ssh-keygen",
         "/etc/sudoers.d/.industry-gate.new",
         "visudo -cf",
@@ -1986,7 +1997,10 @@ fn pi_runs_as_its_own_user() {
         "KillMode=control-group",
         "ExecStart=/usr/local/bin/industry-workshop agent --factory acme-web --pi /usr/local/bin/pi \
          --home /var/lib/industry-mills/96de3724/home --scratch /var/lib/industry-mills/96de3724/tmp \
-         --keys /var/lib/industry-mills/96de3724/keys --shared /home/millwright/.pi/agent \
+         --keys /var/lib/industry-mills/96de3724/keys \
+         --read-records /var/lib/industry-read/records \
+         --read-keys /var/lib/industry-mills/96de3724/read-keys \
+         --shared /home/millwright/.pi/agent \
          --memory /var/lib/industry-mills/96de3724/memory/memory.db --refused 192.0.2.1",
     ] {
         assert!(unit.iter().any(|l| l == line), "{line}: {unit:#?}");
@@ -2086,7 +2100,8 @@ fn the_agents_settings_are_its_own_and_hold_no_gate() {
         workshop::agent_factory_env(
             "acme-web",
             "/var/lib/industry-mills/96de3724/settings",
-            "/var/lib/industry-mills/96de3724/keys"
+            "/var/lib/industry-mills/96de3724/keys",
+            "/var/lib/industry-mills/96de3724/read-keys"
         )
     );
     let lines: Vec<&str> = text.lines().filter(|l| !l.starts_with('#')).collect();
@@ -2096,6 +2111,8 @@ fn the_agents_settings_are_its_own_and_hold_no_gate() {
             "MW_SETTINGS_DIR=/var/lib/industry-mills/96de3724/settings/acme-web",
             "MW_REACH=mcp",
             "MW_MCP_KEY_FILE=/var/lib/industry-mills/96de3724/keys/INDUSTRY_MCP_KEY_ACME_WEB",
+            "MW_READ_RECORDS=/var/lib/industry-read/records",
+            "MW_READ_KEYS=/var/lib/industry-mills/96de3724/read-keys",
             "MW_GATE=",
         ]
     );
@@ -2155,6 +2172,7 @@ fn the_agents_unit_hides_the_workshops_home_but_skills_and_extensions() {
             "-/home/millwright/pi-rukas",
             "-/etc/industry-mills/96de3724/rows.json:/etc/industry/adapter/rows.json",
             "/etc/industry-mills/96de3724/hosts:/etc/hosts",
+            "-/var/lib/industry-read/records/acme-web",
         ],
         "{unit}"
     );
@@ -3141,6 +3159,8 @@ fn the_unit_runs_serve_as_millwright() {
         serve.contains(
             "ExecStart=/usr/local/bin/industry-workshop serve --repo /var/lib/industry-workshop/settings \
              --state /var/lib/industry-workshop --secrets /var/lib/industry-workshop/secrets \
+             --read-records /var/lib/industry-read/records \
+             --read-keys /var/lib/industry-workshop/read-keys \
              --keys /var/lib/industry-workshop-keys --user millwright \
              --pi /usr/local/bin/pi --gate gate \
              --agent /run/industry-agent-{mill}.sock \
@@ -3495,6 +3515,62 @@ fn a_bad_versions_env_is_refused() {
     }
 }
 
+/// What marks the step that installs pi-rukas.
+const RUKAS_BUILDS: &str = "bash build.sh standard";
+
+/// What the install of pi-rukas asks of its tree: each file or folder that the script
+/// names, and the script of the extension that it runs.
+const RUKAS_USES: [(&str, &str); 5] = [
+    ("bash build.sh standard", "build.sh"),
+    (
+        "(cd extension && bun install --frozen-lockfile",
+        "extension/bun.lock",
+    ),
+    ("bun run build:aot", "extension/package.json"),
+    ("[ -f extension/aot/.built ]", "extension/src/"),
+    ("\"$dir\"/skill/*/", "skill/"),
+];
+
+/// No stand-in plays this: the tree is the one of the commit that the vendored
+/// versions.env pins. pi-rukas 3.0 dropped the installer that was run here, and every
+/// test was green.
+#[test]
+fn the_pinned_pi_rukas_has_what_its_install_uses() {
+    let tree = include_str!("../fixtures/pi-rukas/tree.txt");
+    let toolchain::Follow::Commit(pinned) = vendored().rukas_follow else {
+        return assert!(!vendored_release(), "a release pins a commit");
+    };
+    assert!(
+        tree.lines().any(|l| l == format!("commit {pinned}")),
+        "the vendored tehas pins pi-rukas {pinned}: write tests/fixtures/pi-rukas anew from \
+         that commit, as its first line says, and try workshop/pi-rukas.sh on it for real"
+    );
+    let has = |path: &str| {
+        tree.lines()
+            .any(|l| l == path || path.ends_with('/') && l.starts_with(path))
+    };
+    for (says, path) in RUKAS_USES {
+        assert!(
+            workshop::RUKAS_INSTALL.contains(says),
+            "the install does not say {says}"
+        );
+        assert!(has(path), "pi-rukas {pinned} has no {path}");
+    }
+    // Its other words name no file of the tree that this table lacks.
+    for gone in ["install.sh", "package.json", "bin/"] {
+        assert!(!workshop::RUKAS_INSTALL.contains(gone), "{gone}");
+    }
+    for role in ["developer", "explore", "code-review-specialist"] {
+        assert!(has(&format!("manifests/{role}.manifest")), "{role}");
+        assert!(workshop::RUKAS_INSTALL.contains(role), "{role}");
+    }
+    let package = include_str!("../fixtures/pi-rukas/extension-package.json");
+    let asks: serde_json::Value = serde_json::from_str(package).unwrap();
+    let built = asks["scripts"]["build:aot"].as_str().unwrap();
+    assert!(built.contains("--outdir=aot") && built.ends_with("touch aot/.built"));
+    workshop::bun_engine_met(package, &vendored().bun, &pinned).unwrap();
+}
+
 /// A line, as a tehas checkout or a vendored 1.0.x release carries it: the
 /// newest tag of the line is checked out, then installed.
 #[test]
@@ -3511,7 +3587,7 @@ fn a_line_takes_its_newest_tag_then_installs() {
     let ran = f.ran();
     let fetch = position(&ran, "fetch --quiet --tags --force origin");
     let checkout = position(&ran, &format!("checkout -q --detach {RUKAS_COMMIT}"));
-    let install = position(&ran, "./install.sh");
+    let install = position(&ran, RUKAS_BUILDS);
     assert!(fetch < checkout && checkout < install, "{ran:#?}");
 }
 
@@ -3527,7 +3603,7 @@ fn no_answer_from_pi_rukas_stops_before_its_install() {
     let ran = f.ran();
     assert!(
         !ran.iter()
-            .any(|l| l.contains("checkout") || l.contains("./install.sh")),
+            .any(|l| l.contains("checkout") || l.contains(RUKAS_BUILDS)),
         "{ran:#?}"
     );
 }
@@ -3578,8 +3654,8 @@ fn a_pinned_commit_upstream_lacks_stops_before_its_install() {
     let ran = f.ran();
     position(&ran, &format!("checkout -q --detach {commit}"));
     assert!(
-        !ran.iter().any(|l| l.contains("./install.sh")),
-        "pi-rukas's installer ran: {ran:#?}"
+        !ran.iter().any(|l| l.contains(RUKAS_BUILDS)),
+        "pi-rukas was installed: {ran:#?}"
     );
 }
 
@@ -3601,8 +3677,8 @@ fn a_bun_too_old_for_a_line_stops_before_its_install() {
         "{e}"
     );
     assert!(
-        !f.ran().iter().any(|l| l.contains("./install.sh")),
-        "pi-rukas's installer ran"
+        !f.ran().iter().any(|l| l.contains(RUKAS_BUILDS)),
+        "pi-rukas was installed"
     );
 }
 
@@ -3626,8 +3702,8 @@ fn a_bun_too_old_for_pi_rukas_stops_before_its_install() {
     assert!(e.contains(&format!("{how} ({commit})")), "{e}");
     let ran = f.ran();
     assert!(
-        !ran.iter().any(|l| l.contains("./install.sh")),
-        "pi-rukas's installer ran: {ran:#?}"
+        !ran.iter().any(|l| l.contains(RUKAS_BUILDS)),
+        "pi-rukas was installed: {ran:#?}"
     );
     assert!(!ran.iter().any(|l| l.contains("visudo")), "{ran:#?}");
 }
@@ -4255,10 +4331,7 @@ fn with_github_the_workshop_gets_no_old_app_id() {
 /// question about the container, in its words, and nothing is written there or
 /// on the host's gate.
 ///
-/// Where the workshop has the people's address, that is whether the container
-/// may hold the program, which would be taken out. Where the program has it
-/// there is nothing to take out, so nothing asks that, and the first question is
-/// the launch's own: whether the container is there already.
+/// That is whether the workshop has its sockets.
 #[test]
 fn a_workshop_that_cannot_be_reached_stops_at_the_first_question() {
     let w = full_world();
@@ -4269,28 +4342,28 @@ fn a_workshop_that_cannot_be_reached_stops_at_the_first_question() {
     let Err(Stop::Failed(e)) = run(&f, &w) else {
         panic!("the run must stop");
     };
-    let (says, ran): (_, &[&str]) = match SERVED_BY {
-        ServedBy::Workshop => (
-            "cannot tell whether the workshop's container is there: ",
-            &[],
-        ),
-        ServedBy::Program => (
-            "make the container workshop: cannot reach the machine host",
-            &["launch workshop"],
-        ),
-    };
+    let says = "the workshop's container does not say whether the workshop has its sockets: \
+                cannot reach the machine host";
     assert!(e.starts_with(says), "{e}");
     assert!(f.port().bodies().is_empty());
+    assert_eq!(f.ran(), [""; 0]);
+
+    // The host answers, and makes no container: nothing comes after that.
+    let f = fake();
+    fresh(&f);
+    fix_repo_answers(&f, &w);
+    let fault = provision::Fault::Refused(provision::Refusal::Invalid, provision::Said::new("no"));
+    f.port()
+        .fail(provision::Op::Launch, provision::Times::Always, fault);
+    let Err(Stop::Failed(e)) = run(&f, &w) else {
+        panic!("the run must stop");
+    };
+    assert!(e.starts_with("make the container workshop: "), "{e}");
+    assert!(f.port().bodies().is_empty());
+    let ran = f.ran();
     assert!(
-        !f.ran().iter().any(|l| l.contains("sudoers")),
-        "{:#?}",
-        f.ran()
-    );
-    let all = f.ran();
-    assert_eq!(all.len(), ran.len(), "{all:#?}");
-    assert!(
-        all.iter().zip(ran).all(|(l, r)| l.starts_with(r)),
-        "{all:#?}"
+        ran.len() == 1 && ran[0].starts_with("launch workshop"),
+        "{ran:#?}"
     );
 }
 
@@ -6068,7 +6141,7 @@ mod rows {
         ];
         for id in ["96de3724", "e3ac557f"] {
             let own = |name| format!("/var/lib/industry-mills/{id}/{name}");
-            want.extend(["home", "tmp", "keys", "memory"].map(own));
+            want.extend(["home", "tmp", "keys", "memory", "read-keys"].map(own));
         }
         want.extend(socks);
         want.extend(agents);

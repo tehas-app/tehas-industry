@@ -786,6 +786,145 @@
      }
     }
    }
+  },
+  {
+   "method": "GET",
+   "host": "api.github.com",
+   "path": "/repos/acme/web/git/ref/heads/release-v0.3.0",
+   "status": 404,
+   "body": {
+    "message": "Not Found",
+    "documentation_url": "https://docs.github.com/rest/git/refs#get-a-reference",
+    "status": "404"
+   }
+  },
+  {
+   "method": "GET",
+   "host": "api.github.com",
+   "path": "/repos/acme/web/pulls",
+   "status": 200,
+   "body": []
+  },
+  {
+   "method": "POST",
+   "host": "api.github.com",
+   "path": "/repos/acme/web/git/blobs",
+   "status": 201,
+   "body": {
+    "sha": "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1",
+    "url": "https://api.github.com/repos/acme/web/git/blobs/b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1"
+   }
+  },
+  {
+   "method": "POST",
+   "host": "api.github.com",
+   "path": "/repos/acme/web/git/trees",
+   "status": 201,
+   "body": {
+    "sha": "7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e",
+    "url": "https://api.github.com/repos/acme/web/git/trees/7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e",
+    "tree": [],
+    "truncated": false
+   }
+  },
+  {
+   "method": "POST",
+   "host": "api.github.com",
+   "path": "/repos/acme/web/git/commits",
+   "status": 201,
+   "body": {
+    "sha": "c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0",
+    "url": "https://api.github.com/repos/acme/web/git/commits/c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0",
+    "message": "release v0.3.0",
+    "tree": {
+     "sha": "7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e",
+     "url": "https://api.github.com/repos/acme/web/git/trees/7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e"
+    },
+    "parents": []
+   }
+  },
+  {
+   "method": "POST",
+   "host": "api.github.com",
+   "path": "/repos/acme/web/git/refs",
+   "status": 201,
+   "body": {
+    "ref": "refs/heads/release-v0.3.0",
+    "url": "https://api.github.com/repos/acme/web/git/refs/heads/release-v0.3.0",
+    "object": {
+     "type": "commit",
+     "sha": "c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0",
+     "url": "https://api.github.com/repos/acme/web/git/commits/c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0"
+    }
+   }
+  },
+  {
+   "method": "POST",
+   "host": "api.github.com",
+   "path": "/repos/acme/web/pulls",
+   "status": 201,
+   "body": {
+    "url": "https://api.github.com/repos/acme/web/pulls/9",
+    "id": 2101230009,
+    "node_id": "PR_kwDOAbCdEf5-AbCe",
+    "html_url": "https://github.com/acme/web/pull/9",
+    "issue_url": "https://api.github.com/repos/acme/web/issues/9",
+    "number": 9,
+    "state": "open",
+    "locked": false,
+    "title": "release v0.3.0",
+    "user": {
+     "login": "acme-dev",
+     "id": 7,
+     "node_id": "U_kgDOAAAABw",
+     "type": "User",
+     "site_admin": false
+    },
+    "body": "Release v0.3.0.",
+    "created_at": "2026-11-21T09:00:00Z",
+    "updated_at": "2026-11-21T09:00:00Z",
+    "closed_at": null,
+    "merged_at": null,
+    "merge_commit_sha": null,
+    "assignees": [],
+    "requested_reviewers": [],
+    "labels": [],
+    "milestone": null,
+    "draft": false,
+    "head": {
+     "label": "acme:release-v0.3.0",
+     "ref": "release-v0.3.0",
+     "sha": "c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0",
+     "repo": {
+      "id": 900001,
+      "full_name": "acme/web"
+     }
+    },
+    "base": {
+     "label": "acme:main",
+     "ref": "main",
+     "sha": "d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4",
+     "repo": {
+      "id": 900001,
+      "full_name": "acme/web"
+     }
+    },
+    "author_association": "MEMBER",
+    "auto_merge": null,
+    "active_lock_reason": null,
+    "merged": false,
+    "mergeable": null,
+    "rebaseable": null,
+    "mergeable_state": "unknown",
+    "merged_by": null,
+    "comments": 0,
+    "review_comments": 0,
+    "maintainer_can_modify": false,
+    "commits": 1,
+    "additions": 20,
+    "deletions": 20,
+    "changed_files": 20
+   }
   }
  ]
 }

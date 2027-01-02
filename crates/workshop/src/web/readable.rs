@@ -189,6 +189,7 @@ impl Default for Readable {
 pub(crate) struct SignedOut;
 
 impl Readable {
+    #[cfg(test)]
     pub(crate) fn all() -> Readable {
         Readable {
             only: None,
@@ -260,35 +261,19 @@ impl Readable {
     }
 }
 
-#[cfg(test)]
-impl Readable {
-    pub(crate) fn of(names: &[&str], asking: bool) -> Readable {
-        Readable {
-            only: Some(names.iter().map(|n| (*n).to_owned()).collect()),
-            anybodys: BTreeSet::new(),
-            asking,
-        }
-    }
-}
-
-/// Whom a page is drawn for: their login and the number of their account, or
-/// None for nobody signed in, and
-/// what they may read.
+/// Whom an answer is for: their login, or None for nobody signed in, and what
+/// they may read.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Reader {
     pub(crate) login: Option<String>,
-    /// The number of their account, where it is known.
-    pub(crate) account: Option<String>,
     pub(crate) may: Readable,
 }
 
 impl Reader {
     /// `person`, or anybody where it is None, who may read `may`.
     pub(super) fn of(person: Option<&auth::Person>, may: Readable) -> Reader {
-        let account = person.map(|p| p.account().to_owned());
         Reader {
             login: person.map(|p| p.login.clone()),
-            account: account.filter(|number| !number.is_empty()),
             may,
         }
     }
@@ -382,29 +367,5 @@ impl App {
     pub(super) fn word(&self, person: &auth::Person, f: &str) -> Option<(i64, bool)> {
         let word = self.obeya_kept.may_read(f, person.key());
         word.filter(|(at, _)| ticket_acts::within(*at, now(), KEEP))
-    }
-
-    /// Whether there is no sign-in: the workshop's own pages show everything
-    /// to whoever reaches them. The program's socket goes by [`App::readable`]
-    /// alone.
-    pub(super) fn open_to_all(&self) -> bool {
-        self.auth.get().is_none()
-    }
-
-    /// `person` as the pages are drawn for them. One whose token is refused is
-    /// nobody from here on.
-    pub(super) async fn reader(self: &Arc<Self>, person: Option<auth::Person>) -> Reader {
-        if self.open_to_all() {
-            let may = Readable::all();
-            return Reader::of(None, may);
-        }
-        // Nobody's bar names no factory.
-        let Some(person) = person else {
-            return Reader::default();
-        };
-        match self.readable(Some(&person)).await {
-            Ok(may) => Reader::of(Some(&person), may),
-            Err(SignedOut) => Reader::default(),
-        }
     }
 }

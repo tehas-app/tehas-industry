@@ -4,8 +4,7 @@
 //! the system units, and the names of a release's files. The units inside
 //! the containers are each container's, so this names no container. One module, which the
 //! provision crate took whole (docs/plans/2026-11-21-coding-standard-v2.md,
-//! I7). industry-fleet asks it too, for the fleet's directory and the
-//! release names, and keeps no copy. The services' addresses on the bridge
+//! I7). The services' addresses on the bridge
 //! are `settings::bridge`'s, since the workshop reads them too.
 
 mod answers;
@@ -19,6 +18,7 @@ mod units;
 /// readers name are named here.
 pub use answers::{Answers, load, parse, save};
 pub use open::{mode_to_open, open_to};
+pub(crate) use release::tehas_member_if_there;
 pub use release::{
     EntryRefusal, INDUSTRY_MEMBER_MAX, INDUSTRY_RELEASE_BYTES_MAX, INDUSTRY_RELEASE_ENTRIES_MAX,
     ROOT, ReleaseEntry, TEHAS_FRONT, TEHAS_FRONT_MEMBER, TEHAS_INSTALLER, Unpacked, annex_files,
@@ -38,8 +38,9 @@ pub use release::{
 pub(crate) use root_settings::as_root;
 pub use root_settings::{Loaded, effective_uid, load_settings, load_settings_each};
 pub use units::{
-    ADAPTER_DROPIN_NAME, ADAPTER_TEMPLATE, AdapterSpec, ENABLE, INSTANCE_ONLY, adapter_dropin,
-    adapter_unit, adapter_unit_name, units,
+    ADAPTER_DROPIN_NAME, ADAPTER_TEMPLATE, AdapterSpec, ENABLE, INSTANCE_ONLY, READ_FORWARD,
+    READ_FORWARD_PORT, READ_PASS, adapter_dropin, adapter_unit, adapter_unit_name,
+    read_forward_unit, units,
 };
 
 use std::path::{Path, PathBuf};
@@ -55,9 +56,6 @@ pub const SHELL: &str = "/usr/sbin/nologin";
 /// whose forced command is the gate, which sudo lets it run as `USER`.
 pub const GATE_USER: &str = "industry-gate";
 pub const GATE_SHELL: &str = "/bin/sh";
-/// The file under the fleet state directory that holds the plan a person
-/// is asked about.
-pub const PLAN_FILE: &str = "plan.json";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Layout {
@@ -130,6 +128,33 @@ impl Layout {
         }
     }
 
+    /// The list of the factories whose read interface the workshop reaches, for
+    /// the unit [`READ_FORWARD`]. It holds no secret. Its folder is for it
+    /// alone, outside the home of the industry user, which that unit may not
+    /// look into.
+    pub fn read_factories(&self) -> PathBuf {
+        self.at("var/lib/industry-read/factories")
+    }
+
+    /// The records of how each factory is read, which the workshop's container
+    /// is shown. They hold no secret.
+    pub fn read_records(&self) -> PathBuf {
+        self.at("var/lib/industry-read/records")
+    }
+
+    /// The names of the factories that ever had a record in
+    /// [`Layout::read_records`]. It stands in another folder than those, so that
+    /// a factory whose record was lost is told from one that never had any.
+    pub fn read_known(&self) -> PathBuf {
+        self.at("etc/industry/read-known")
+    }
+
+    /// The lock under which [`Layout::read_factories`] and
+    /// [`Layout::read_known`] are written.
+    pub fn read_lock(&self) -> PathBuf {
+        self.at("run/industry-read.lock")
+    }
+
     /// The lock of `project`'s creates and upgrades. Its folder is root's
     /// alone, and gone at a reboot, as the work is.
     pub fn factory_lock(&self, project: &str) -> PathBuf {
@@ -154,16 +179,6 @@ impl Layout {
     /// The state of one part: `loop`, `millwright` or `gateway`.
     pub fn state(&self, part: &str) -> PathBuf {
         self.at("var/lib/industry/state").join(part)
-    }
-
-    /// industry-fleet's state directory on the host.
-    pub fn fleet(&self) -> PathBuf {
-        self.state("fleet")
-    }
-
-    /// industry-fleet's plan file, written before the ask.
-    pub fn plan_file(&self) -> PathBuf {
-        self.fleet().join(PLAN_FILE)
     }
 
     /// The encrypted credentials, where systemd looks for them by name.

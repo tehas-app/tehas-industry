@@ -15,9 +15,9 @@ use queue::milestone::Version;
 use queue::release::{self, CAP, Moved, Plan, Slot, Write};
 use queue::{Order, Pin};
 
-use super::reader::FactoryPage;
 use super::streams::{Session, signed_out};
 use super::*;
+use factory_read::ReadError;
 use port_site::targets::target_of;
 use port_site::{callers, pass};
 use tehas_ports::{Outcome, Ref, TargetName, TicketDigest, TicketKey};
@@ -324,21 +324,8 @@ impl App {
             (&Method::GET, ["activity"]) => self.obeya_activity(f, req.uri().query()),
             (&Method::POST, ["file"]) => self.obeya_file(f, &person, req).await,
             (&Method::GET, ["events"]) => {
-                let whose = person.clone();
-                let open = || {
-                    let events = Arc::clone(&self).obeya_events(f, session.clone());
-                    let who = Some((person, Session::Frame(session)));
-                    let page = FactoryPage {
-                        factory: f.to_owned(),
-                        signed_in: true,
-                    };
-                    Arc::clone(&self).watched(events, who, Some(page))
-                };
-                // The annexes' port counts its own connections.
-                match req.extensions().get::<Peer>() {
-                    Some(_) => self.in_place(Some(&whose), open),
-                    None => open(),
-                }
+                let events = Arc::clone(&self).obeya_events(f, session.clone());
+                Arc::clone(&self).watched(events, person, Session::Frame(session), f)
             }
             _ => not_found(),
         };
@@ -386,7 +373,7 @@ impl App {
     /// checks this too; here it is checked again, so a route never answers
     /// for a repository the person cannot see. What GitHub cannot tell
     /// refuses as well, and a sign-in it no longer takes ends
-    /// ([`Auth::end_sign_in`]), as `/annex/obeya/who` does.
+    /// ([`App::refused_by_provider`]), as `/annex/obeya/who` does.
     async fn obeya_reader(
         self: &Arc<Self>,
         person: &auth::Person,
@@ -915,8 +902,8 @@ impl App {
         signed_out: bool,
     ) -> Response<Out> {
         eprintln!("industry-workshop: {f}: release: {why}");
-        if signed_out && let Some(auth) = self.auth.get() {
-            self.refused_by_provider(auth, person);
+        if signed_out {
+            self.refused_by_provider(person);
             return error(StatusCode::UNAUTHORIZED, "sign in first");
         }
         error(
@@ -1102,8 +1089,8 @@ impl App {
             Refused::Outdated(why) | Refused::Closed(why) | Refused::Failed(why) => (why, false),
         };
         eprintln!("industry-workshop: {f}: a move between releases: {why}");
-        if signed_out && let Some(auth) = self.auth.get() {
-            self.refused_by_provider(auth, person);
+        if signed_out {
+            self.refused_by_provider(person);
             return Err(refuse(StatusCode::UNAUTHORIZED, "sign in first"));
         }
         Err(refuse(StatusCode::BAD_GATEWAY, &why))
@@ -1119,10 +1106,6 @@ impl App {
         writes: &[Write],
         person: &auth::Person,
     ) -> Result<(), Box<Response<Out>>> {
-        let auth = self
-            .auth
-            .get()
-            .ok_or_else(|| refuse(StatusCode::UNAUTHORIZED, "sign in first"))?;
         let sites = self
             .milestone_sites(f)
             .ok_or_else(|| refuse(StatusCode::SERVICE_UNAVAILABLE, NO_RELEASES))?;
@@ -1144,7 +1127,7 @@ impl App {
             if let Err(r) = placed {
                 let why = match r {
                     Refused::SignedOut(why) => {
-                        self.refused_by_provider(auth, person);
+                        self.refused_by_provider(person);
                         signed_out = true;
                         why
                     }
@@ -1396,9 +1379,7 @@ impl App {
 
     /// The person acts' checks of the person, with Obeya's access.
     pub(super) async fn obeya_triage(&self, person: &auth::Person, f: &str) -> Option<bool> {
-        let (Some(auth), Some(o)) = (self.auth.get(), self.obeya.get()) else {
-            return None;
-        };
+        let o = self.obeya.get()?;
         let repos = lock(&self.board.known).repos.clone();
         let env = ticket_acts::Env {
             kept: &self.obeya_kept,
@@ -1412,7 +1393,7 @@ impl App {
         let person = &person.looked_up();
         let got = ticket_acts::triage(&env, person, f).await;
         if got.as_ref().is_err_and(|r| r.signed_out) {
-            self.refused_by_provider(auth, person);
+            self.refused_by_provider(person);
         }
         got.ok().flatten()
     }
@@ -1563,11 +1544,15 @@ impl App {
     }
 
     /// `GET .../ticket/<n>/session?offset=<bytes>`: a chunk of the console
-    /// of the run the factory is on for open ticket `n`, building or
-    /// planning, else of its last run, cleaned for a page (`crate::console`).
+    /// of the cycle the factory is on for open ticket `n`, else of the
+    /// ticket's last run, cleaned for a page (`crate::console`).
     /// Without an offset it is the end of the console; with one, what
     /// follows it. `{"run": null}` when the ticket has no run with a
-    /// console.
+    /// console. Which run is the last one is `factory_read::TicketRuns`'s
+    /// word: where that is not known the person is told so, and what else is
+    /// in doubt the first look says before the text. A look with an offset
+    /// has no place for it: a run at work that is in doubt is followed no
+    /// further, so that nobody reads "live" on an old word.
     async fn obeya_session(&self, f: &str, n: &str, query: Option<&str>) -> Response<Out> {
         use crate::console;
         let (t, setup, n) = match self.ticket_of(f, n) {
@@ -1595,30 +1580,54 @@ impl App {
             return error(StatusCode::SERVICE_UNAVAILABLE, UNREAD_CONSOLE);
         };
         let read = async {
-            let Some(run) = console::current_run(&c.sessions(n).await?, n)? else {
-                return Ok(json!({ "run": null }));
+            let (run, doubts) = match c.runs(n).await?.last() {
+                Ok(Some(last)) => last,
+                Ok(None) => return Ok(Ok(json!({ "run": null }))),
+                Err(why @ ReadError::NotKnown(_)) => return Ok(Err(why.to_string())),
+                Err(e) => return Err(e.to_string()),
             };
-            let logs = match run.logs.clone() {
-                Some(l) => l,
-                None => c.session(&run.id).await?.logs,
+            let (logs, left_out) = match run.logs.clone() {
+                Some(l) => (l, None),
+                None => {
+                    let full = c.session(&run.id).await?;
+                    (full.logs, full.logs_left_out)
+                }
             };
             if !console::has_log(&logs, console::LOG) {
-                return Ok(json!({ "run": null }));
+                if left_out.is_some_and(|n| n > 0) {
+                    return Ok(Err(console::LEFT_OUT.to_owned()));
+                }
+                // That there is no console is not said where a newer run may have one.
+                let doubt = doubts.into_iter().next();
+                let unsure = |doubt| ReadError::NotKnown(doubt).to_string();
+                return Ok(doubt.map_or(Ok(json!({ "run": null })), |d| Err(unsure(d))));
             }
-            let got = console::chunk(c.as_ref(), &run.id, offset).await?;
+            if offset.is_some()
+                && run.live
+                && let Some(doubt) = doubts.first()
+            {
+                return Ok(Err(doubt.to_string()));
+            }
+            let before = offset.map_or_else(|| console::before(&doubts), |_| String::new());
+            let most = console::CHUNK - before.len();
+            let got = console::chunk(c.as_ref(), &run.id, offset, most).await?;
             let more = run.live || got.more;
-            let s = console::shown(&got.text, got.start, more, offset.is_none());
-            Ok::<_, String>(json!({
+            let s = console::shown(most, &got.text, got.start, more, offset.is_none());
+            Ok::<_, String>(Ok(json!({
                 "run": run.id,
                 "live": run.live,
                 "offset": s.offset,
                 "next": s.next,
                 "size": got.size,
-                "text": s.text,
-            }))
+                "text": format!("{before}{}", s.text),
+            })))
         };
         match tokio::time::timeout(CONSOLE_WAIT, read).await {
-            Ok(Ok(v)) => json_answer(StatusCode::OK, &v),
+            Ok(Ok(Ok(v))) => json_answer(StatusCode::OK, &v),
+            Ok(Ok(Err(why))) => error(
+                StatusCode::BAD_GATEWAY,
+                &format!("{UNREAD_CONSOLE} It is not shown because {why}."),
+            ),
             Ok(Err(e)) => {
                 eprintln!("industry-workshop: {f} #{n}: the session console: {e}");
                 error(StatusCode::BAD_GATEWAY, UNREAD_CONSOLE)
@@ -1649,6 +1658,9 @@ impl App {
                 StatusCode::BAD_REQUEST,
                 "A comment is posted with its own press.",
             );
+        }
+        if asked["kind"] == "refine" {
+            return error(StatusCode::BAD_REQUEST, ticket_chat::REFINE_REMOVED);
         }
         if asked.get("by").is_some() {
             return match serde_json::from_value::<ticket_chat::AnswerBody>(asked) {
@@ -1960,7 +1972,7 @@ impl App {
         {
             return *r;
         }
-        let (Some(auth), Some(o)) = (self.auth.get(), self.obeya.get()) else {
+        let Some(o) = self.obeya.get() else {
             return error(StatusCode::UNAUTHORIZED, "sign in first");
         };
         // Only the fields of the press, so nothing else of the body reaches
@@ -1984,7 +1996,6 @@ impl App {
         let walk = super::Walk {
             access: o,
             kept: &self.obeya_kept,
-            auth,
         };
         match self
             .walk(&walk, t, setup, number, which, asked, person)
@@ -2021,7 +2032,7 @@ impl App {
 
     /// `POST .../ticket/<n>/text {"append"}`: "Add to the ticket", a point
     /// agreed in the person's chat added to the ticket's text under its
-    /// heading, as the person, so a later Refine reads it. Refused while
+    /// heading, as the person, so a later blueprint reads it. Refused while
     /// the ticket or its epic is being planned or built, since its text is
     /// kept (A13), and before the first sync, since that cannot be told.
     /// A point that holds what looks like a secret is refused (422), as a
@@ -2059,7 +2070,7 @@ impl App {
         if let Err(r) = self.unfrozen(f, number) {
             return *r;
         }
-        let (Some(auth), Some(o)) = (self.auth.get(), self.obeya.get()) else {
+        let Some(o) = self.obeya.get() else {
             return error(StatusCode::UNAUTHORIZED, "sign in first");
         };
         let repos = lock(&self.board.known).repos.clone();
@@ -2076,7 +2087,7 @@ impl App {
         let r = ticket_acts::append(&env, &setup.factory, number, &point, person).await;
         if r.status != 200 {
             if r.signed_out {
-                self.refused_by_provider(auth, person);
+                self.refused_by_provider(person);
             }
             return replied(r.status, StatusCode::INTERNAL_SERVER_ERROR, &r.body);
         }
@@ -2169,17 +2180,11 @@ impl App {
     }
 
     /// A write to the tracker as the person that came to `o`: a sign-in it
-    /// no longer takes ends ([`Auth::end_sign_in`]) and they are asked to sign
-    /// in again; anything else is `lost`, said in our words in the log.
-    fn refused_write(
-        &self,
-        auth: &auth::Auth,
-        person: &auth::Person,
-        o: &Outcome,
-        lost: &str,
-    ) -> Box<Response<Out>> {
+    /// no longer takes ends ([`App::refused_by_provider`]) and they are asked to
+    /// sign in again; anything else is `lost`, said in our words in the log.
+    fn refused_write(&self, person: &auth::Person, o: &Outcome, lost: &str) -> Box<Response<Out>> {
         if *o == Outcome::SignedOut {
-            self.refused_by_provider(auth, person);
+            self.refused_by_provider(person);
             return refuse(StatusCode::UNAUTHORIZED, "sign in first");
         }
         eprintln!(
@@ -2215,7 +2220,6 @@ impl App {
     /// part of another parent is refused, never moved.
     async fn link_sub(
         &self,
-        auth: &SignedIn,
         f: &str,
         person: &auth::Person,
         parent: u64,
@@ -2228,7 +2232,7 @@ impl App {
         let person = &person.looked_up();
         self.write_as(f, person, move |w| w.add_part(&p, &c))
             .await
-            .map_err(|o| self.refused_write(auth, person, &o, &lost))
+            .map_err(|o| self.refused_write(person, &o, &lost))
     }
 
     /// Marks the ticket `n`, filed as a problem, with the project's `bug`
@@ -2299,7 +2303,6 @@ impl App {
     /// filing, and moves nothing. The answer says where such a ticket stays.
     async fn settle_filed(
         &self,
-        auth: &SignedIn,
         f: &str,
         person: &auth::Person,
         filing: &rules::Filing,
@@ -2310,7 +2313,7 @@ impl App {
         let is_placed = |n: u64| placed.iter().any(|(p, ..)| *p == n);
         let links = rules::sub_links(filing.epic, rules::joins_epic(filing), numbers);
         for &(up, down) in links.iter().filter(|(_, down)| !is_placed(*down)) {
-            self.link_sub(auth, f, person, up, down).await?;
+            self.link_sub(f, person, up, down).await?;
         }
         // A problem is one ticket, never split, so it is the only one filed.
         let marked = !filing.problem || self.mark_problem(f, person, numbers[0]).await;
@@ -2322,7 +2325,7 @@ impl App {
                 Ok(()) => {}
                 Err(Refused::SignedOut(why)) => {
                     eprintln!("industry-workshop: {f}: #{n}: {why}");
-                    self.refused_by_provider(auth, person);
+                    self.refused_by_provider(person);
                     return Err(refuse(StatusCode::UNAUTHORIZED, "sign in first"));
                 }
                 Err(
@@ -2428,7 +2431,7 @@ impl App {
             Ok(x) => x,
             Err((status, why)) => return error(status, &why),
         };
-        let (Some(auth), Some(o)) = (self.auth.get(), self.obeya.get()) else {
+        let Some(o) = self.obeya.get() else {
             return error(StatusCode::UNAUTHORIZED, "sign in first");
         };
         // Known before anything is filed, and after the sign-in as 1.x
@@ -2485,7 +2488,7 @@ impl App {
                     self.wake_sync(f);
                 }
                 if r.signed_out {
-                    self.refused_by_provider(auth, person);
+                    self.refused_by_provider(person);
                 }
                 // Only the person acts' wait is reworded: it gives a time.
                 if r.status == 409 && r.error() == Some(ticket_acts::PRESS_WAITS) {
@@ -2504,7 +2507,7 @@ impl App {
         }
         let these = (&numbers[..], &found[..]);
         let to = (sites, number, title.as_str());
-        let settled = self.settle_filed(auth, f, person, &filing, these, to).await;
+        let settled = self.settle_filed(f, person, &filing, these, to).await;
         // Whatever of it was lost, the tickets are there for the next sync.
         self.wake_sync(f);
         if let Err(r) = settled {
@@ -2543,9 +2546,8 @@ impl App {
         let f = f.to_owned();
         tokio::spawn(async move {
             let live = |app: &App| {
-                app.auth
-                    .get()
-                    .is_some_and(|a| app.frame_alive(a, Seat::Obeya, &session))
+                let obeya = settings::view::annex::NAME;
+                app.people.frame_alive(obeya, &session, Moment::now())
             };
             let send =
                 |app: Arc<App>, tx: mpsc::Sender<Bytes>, events: Vec<(&'static str, Value)>| {

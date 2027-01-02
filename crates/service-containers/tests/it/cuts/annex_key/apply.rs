@@ -333,3 +333,57 @@ fn an_obeya_of_no_factory_that_still_runs_is_told_of() {
     assert_eq!(did.said.iter().find(told), None);
     assert_eq!(doctor(&state, &w), None);
 }
+
+/// An apply on a workshop that is not handed its sockets, or that gets no answer
+/// whether it is, ends in an error before it changes anything, and the workshop
+/// runs on.
+#[test]
+fn an_apply_on_a_workshop_without_its_sockets_changes_nothing() {
+    let not = "is not handed its sockets";
+    let way = "first run sudo industry workshop create, then run this again";
+    for (words, says) in [
+        ("", [not, way]),
+        ("Error: no answer", ["no answer", "does not say"]),
+    ] {
+        let (w, mut state) = upgraded();
+        state.files.remove(&GuestPath::new(HANDS_OVER).unwrap());
+        // All but the lock, which names the run that took it last.
+        let host = || {
+            let mut all = tree(&w.l.root);
+            all.retain(|path, _| !path.ends_with("industry-workshop.lock"));
+            all
+        };
+        let (was, shop) = (host(), state.shop);
+        assert_ne!(shop, Shop::Down);
+        let mut calls = Vec::new();
+        let (done, _) = acts(&mut state, &w, None, |f| {
+            if !words.is_empty() {
+                f.port().guest(move |t, run, _, _| {
+                    let ours = exec_text(t, run).ends_with(&format!("test -e {HANDS_OVER}"));
+                    ours.then(|| Ran {
+                        ended: Ended::Exit(1),
+                        stdout: Vec::new(),
+                        said: words.to_owned(),
+                    })
+                });
+            }
+            let done = applies(f, &w.l, (&w.repo, &w.secrets), &mut |_| ());
+            calls = f.port().calls();
+            done
+        });
+        let why = done.unwrap_err();
+        for part in says {
+            assert!(why.contains(part), "{part}: {why}");
+        }
+        assert!(why.contains("The workshop was not changed"), "{why}");
+        let changed: Vec<_> = calls.iter().map(shown).filter(|c| !c.0).collect();
+        assert!(changed.is_empty(), "{changed:#?}");
+        assert_eq!(state.shop, shop);
+        let now = host();
+        let changed: Vec<_> = now
+            .iter()
+            .filter(|(at, text)| was.get(*at) != Some(text))
+            .collect();
+        assert!(changed.is_empty() && now.len() == was.len(), "{changed:?}");
+    }
+}

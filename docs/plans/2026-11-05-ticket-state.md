@@ -214,7 +214,7 @@ once the parts it waits on have merged: never stacked.
   `a_stream_for_398_carries_nothing_of_399`; `add_to_logbook_posts_one_comment_as_the_person`;
   `a_press_on_a_locked_ticket_is_refused`; `a_waiting_part_cannot_be_started`;
   `a_decision_by_anyone_shows_in_every_chat`; `the_logbook_has_no_box_and_no_buttons`;
-  `the_page_names_no_label`; `an_issue_number_out_of_range_is_400_and_unknown_is_404`;
+  `the_view_names_no_label`; `an_issue_number_out_of_range_is_400_and_unknown_is_404`;
   `a_labels_factory_shows_the_page_without_actions`; in `ticket.test.html`,
   phone and wide layouts without sideways scroll.
 - [x] The assistant in the chat: a shift as `session.rs` runs one, scoped to

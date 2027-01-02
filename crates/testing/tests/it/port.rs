@@ -2,7 +2,7 @@
 
 use std::net::{TcpListener, TcpStream};
 
-use testing::Port;
+use testing::{Door, Port};
 
 /// One program after the other listens on it, and while none does nobody
 /// answers there.
@@ -28,5 +28,28 @@ fn a_held_port_is_given_to_nobody_else() {
     for _ in 0..20_000 {
         let any = TcpListener::bind("127.0.0.1:0").unwrap();
         assert_ne!(any.local_addr().unwrap(), port.at());
+    }
+}
+
+/// A stand-in opens and shuts its own port. While it is shut a connection is refused, and
+/// nobody else gets it; it opens again though connections of before are still being closed.
+#[tokio::test]
+async fn a_doors_port_is_its_own_while_it_is_shut() {
+    let at = Port::hold().at();
+    let door = Door::hold(at).unwrap();
+    assert_eq!(door.at(), at);
+    assert!(Door::hold(at).is_err(), "it is held");
+    for _ in 0..3 {
+        // Shut twice, or before it was ever open, it opens all the same.
+        door.shuts();
+        assert!(TcpStream::connect(at).is_err());
+        assert!(TcpListener::bind(at).is_err(), "nobody takes it");
+        let listener = door.opens().unwrap();
+        let asked = TcpStream::connect(at).unwrap();
+        let (answered, _) = listener.accept().await.unwrap();
+        drop(answered);
+        door.shuts();
+        assert!(TcpStream::connect(at).is_err(), "its listener lives still");
+        drop((listener, asked));
     }
 }

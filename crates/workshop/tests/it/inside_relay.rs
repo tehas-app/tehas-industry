@@ -204,9 +204,15 @@ async fn rig() -> Rig {
 
 /// [`rig`] with `memo` on for `on`.
 async fn rig_on(on: &[&str]) -> Rig {
+    rig_where(on, &ALL, None).await
+}
+
+/// [`rig_on`], where the settings have the annexes of `own` on for [`FACTORY`], and
+/// `notes`, if it is given, has a door too.
+async fn rig_where(on: &[&str], own: &[&str], notes: Option<&Annex>) -> Rig {
     let memo = Annex::new().await;
     let dir = TestDir::new("inside-relay");
-    let read = with_annexes(&memo, &dir, on).await;
+    let read = registered(&memo, &dir, on, own, notes).await;
     let r = crate::inside_reads::rig_of(read, false).await;
     let person = r.w.person.clone().unwrap();
     let handle = open(&r, &person);
@@ -219,11 +225,25 @@ async fn rig_on(on: &[&str]) -> Rig {
     }
 }
 
+/// The annexes that the settings of these tests register.
+const ALL: [&str; 5] = ["obeya", "memo", "notes", "plans", "third"];
+
 /// The workshop of [`rig_on`], with its settings in `dir`, and the session of
 /// its person.
-pub(crate) async fn with_annexes(memo: &Annex, dir: &TestDir, on: &[&str]) -> (Workshop, String) {
-    let own = ["obeya", "memo", "notes", "plans", "third"];
-    settings_with(dir, &own[1..], Some(&own));
+pub(crate) async fn with_annexes(memo: &Annex, dir: &TestDir, on: &[&str]) -> Workshop {
+    registered(memo, dir, on, &ALL, None).await
+}
+
+/// [`with_annexes`], where the settings have the annexes of `own` on, and `notes`
+/// has a door if it is given.
+async fn registered(
+    memo: &Annex,
+    dir: &TestDir,
+    on: &[&str],
+    own: &[&str],
+    notes: Option<&Annex>,
+) -> Workshop {
+    settings_with(dir, &ALL[1..], Some(own));
     let repo = dir.join("repo");
     std::fs::write(repo.join("release.pub"), b"key").unwrap();
     let file = repo.join("industry.toml");
@@ -245,13 +265,19 @@ pub(crate) async fn with_annexes(memo: &Annex, dir: &TestDir, on: &[&str]) -> (W
     let annexes = ViewListAnnexes::of(&s, &repo);
     let read = Workshop::read_with_lists(&[FACTORY, SECOND], annexes, nowhere).await;
     let access = |name: &str| AnnexAccess::new(format!("http://{name}.tehas"), [FACTORY.into()]);
-    read.0.app.annexes_with(BTreeMap::from([
+    read.app.annexes_with(BTreeMap::from([
         (
             "memo".into(),
             AnnexAccess::new("http://memo.tehas".into(), on.iter().map(|f| (*f).into()))
                 .with_door(memo.at, KEY.into()),
         ),
-        ("notes".into(), access("notes")),
+        (
+            "notes".into(),
+            match notes {
+                Some(notes) => access("notes").with_door(notes.at, KEY.into()),
+                None => access("notes"),
+            },
+        ),
         (
             "third".into(),
             access("third").with_door(memo.at, KEY.into()),
@@ -1197,6 +1223,49 @@ async fn a_shut_annex_got_nothing() {
     for method in ["GET", "POST"] {
         let got = call(method, "memo/a").of(&rig.handle).ask(&rig).await;
         assert_eq!(got.says(), "503 down", "{method}");
+    }
+}
+
+/// An annex that is gone, and one that takes a call and says nothing, hold up
+/// their own callers and nobody else's.
+#[tokio::test]
+async fn an_annex_that_is_down_or_slow_leaves_the_others_calls_working() {
+    let notes = Annex::new().await;
+    let rig = rig_where(&[FACTORY], &ALL, Some(&notes)).await;
+    let get = |path: &str| call("GET", path).of(&rig.handle);
+    notes.does(Does::Wait);
+    let mut slow = get("notes/a").sent(&rig).await;
+    notes.has_heard().await;
+    // A third of what the relay waits for an annex.
+    let quick = tokio::time::timeout(Duration::from_secs(10), get("memo/a").ask(&rig));
+    assert_eq!(
+        quick.await.expect("memo's caller waited").says(),
+        "200 annex 200"
+    );
+    let early = tokio::time::timeout(Duration::from_millis(50), slow.read_u8()).await;
+    assert!(early.is_err(), "a silent annex answered");
+    assert_eq!((rig.memo.heard().len(), notes.heard().len()), (1, 1));
+
+    notes.serves.abort();
+    until("the annex to be gone", || notes.serves.is_finished()).await;
+    assert_eq!(get("notes/a").ask(&rig).await.says(), "503 down");
+    assert_eq!(get("memo/a").ask(&rig).await.says(), "200 annex 200");
+}
+
+/// An annex with a release and an open door that the settings have on for no
+/// factory is not served, and so no call goes to it, nor to another in its place.
+#[tokio::test]
+async fn an_annex_that_is_not_served_is_not_asked() {
+    for (own, says, hears) in [
+        (&ALL[..], "200 annex 200", 1),
+        (&["obeya", "memo"], "404 refused", 0),
+    ] {
+        let notes = Annex::new().await;
+        let rig = rig_where(&[FACTORY], own, Some(&notes)).await;
+        let got = call("GET", "notes/a").of(&rig.handle).ask(&rig).await;
+        assert_eq!(got.says(), says, "{own:?}: {got:?}");
+        assert_eq!(notes.heard().len(), hears, "{own:?}");
+        assert_eq!(rig.memo.heard(), Vec::<String>::new(), "{own:?}");
     }
 }
 

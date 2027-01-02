@@ -10,7 +10,7 @@
 //! pull 90 s past its own `timeout` of 4 h (`GUEST_KILL_AFTER` and
 //! `GUEST_MARGIN`), where it waited with no bound of its own: those lines
 //! go through `run_env_within` ([`PULL`]). adopt's move of the state, which
-//! had no bound, ends at 7200 s (`INSTALL_BOUND`) through
+//! had no bound, ends at 10800 s (`INSTALL_BOUND`) through
 //! `run_last_error_within`. And the copy of the cycles goes to a folder of
 //! the run's own beside them, and from there into them ([`pull_cycles`]). And
 //! an archive asks the host's Incus client first ([`VERSION`]). And since
@@ -113,11 +113,11 @@ fn pull_cycles(d: &Path) -> String {
 }
 
 fn part(d: &Path) -> std::path::PathBuf {
-    provision::pending_dir(d).join(format!("{}.part", provision::pending_name("a", NOW)))
+    provision::copies_dir(d).join(format!("{}.part", provision::copy_name("a", NOW)))
 }
 
 fn whole(d: &Path) -> std::path::PathBuf {
-    provision::pending_dir(d).join(provision::pending_name("a", NOW))
+    provision::copies_dir(d).join(provision::copy_name("a", NOW))
 }
 
 fn pull_analytics(d: &Path) -> String {
@@ -167,15 +167,17 @@ fn machine() -> Rec {
 
 fn run(r: &Rec, d: &Path) -> (Result<(), String>, Vec<String>) {
     let mut said = Vec::new();
-    let done = provision::archive(r, &m(), d, NOW, None, &mut |l: &str| {
-        said.push(l.to_owned())
-    });
+    let job = provision::Job {
+        dir: d.to_owned(),
+        factories: ["a".to_owned()].into(),
+    };
+    let done = provision::archive(r, &m(), &job, NOW, &mut |l: &str| said.push(l.to_owned()));
     (done, said)
 }
 
 /// The pull of one file the fake runs no `incus` for: what it would make.
 fn pulled(d: &Path) {
-    std::fs::create_dir_all(provision::pending_dir(d)).unwrap();
+    std::fs::create_dir_all(provision::copies_dir(d)).unwrap();
     std::fs::write(part(d), b"SQLite format 3\0").unwrap();
 }
 
@@ -194,7 +196,7 @@ fn the_run(d: &Path) -> Vec<Asked> {
         (PULL, &pull_cycles(d)),
         ("ask", &copy()),
         ("ask_within 1800s", &size("analytics.db")),
-        ("ask", &free(&provision::pending_dir(d))),
+        ("ask", &free(&provision::copies_dir(d))),
         (PULL, &pull_analytics(d)),
         ("run_env_within 1800s", &remove()),
     ])
@@ -219,10 +221,6 @@ fn an_archive_asks_and_says_as_at_a5044f55() {
             format!("copy the analytics to {}", whole(d.path()).display()),
             format!("analytics: copied to {}", whole(d.path()).display()),
             "cursor 1-2-3".to_owned(),
-            format!(
-                "analytics: 1 copy waits in {}; no [warehouse] takes them",
-                provision::pending_dir(d.path()).display()
-            ),
         ]
     );
 }
@@ -421,6 +419,9 @@ fn store_check() -> String {
     )
 }
 
+const CYCLES: &str = "incus exec a -- find /sys/fs/cgroup -ignore_readdir_race -type d \
+     ( -path /sys/fs/cgroup/init.scope -o -name tehas-cycle@*.service )";
+
 fn pipe() -> String {
     let words = [
         "exec",
@@ -458,6 +459,7 @@ fn source() -> Rec {
         .with(UNITS, 0, "tehas-dispatch.timer enabled enabled\n", "")
         .with(&store_check(), 0, STORE, "")
         .with(&source_store(), 0, STORE, "")
+        .with(CYCLES, 0, "/sys/fs/cgroup/init.scope\n", "")
 }
 
 fn adopt_saying(r: &Rec) -> (Result<(), String>, Vec<String>) {
@@ -486,6 +488,7 @@ fn an_adopt_asks_and_says_as_at_a5044f55() {
             ("ask", ID_G),
             ("ask", &probe()),
             ("ask", UNITS),
+            ("ask", CYCLES),
             (
                 "run_env_within 1800s",
                 &limited(
@@ -494,12 +497,13 @@ fn an_adopt_asks_and_says_as_at_a5044f55() {
                     1800
                 )
             ),
-            ("run_last_error_within 7200s", &pipe()),
+            ("ask", CYCLES),
+            ("run_last_error_within 10800s", &pipe()),
             ("ask", &store_check()),
             ("ask", &source_store()),
             (
-                "run_env_within 7200s",
-                &limited(TREE, "./bootstrap.sh user", 7200)
+                "run_env_within 10800s",
+                &limited(TREE, "./bootstrap.sh user", 10_800)
             ),
             ("run_env_within 1800s", &docs),
             (

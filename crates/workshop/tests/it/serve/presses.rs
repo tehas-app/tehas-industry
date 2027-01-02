@@ -52,13 +52,19 @@ impl Answers {
     }
 }
 
-async fn send(
+/// One call as Caddy sends it on: to the annexes' port for an annex's door, and else
+/// to the people's address.
+pub(super) async fn send(
     s: &Setup,
     (method, host, path): (&str, &str, &str),
     headers: &[(&str, &str)],
     body: Option<Value>,
 ) -> (u16, String) {
-    let stream = TcpStream::connect(("127.0.0.1", s.port())).await.unwrap();
+    let at = match path.starts_with("/annex/") {
+        true => s.door.at(),
+        false => s.port.at(),
+    };
+    let stream = TcpStream::connect(at).await.unwrap();
     let (mut tx, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
         .await
         .unwrap();
@@ -107,11 +113,8 @@ fn kept_order(s: &Setup) -> queue::Order {
 /// A frame session of the person at Obeya's door, as Obeya gets one.
 async fn frame(s: &Setup, cookie: &str, door: &[(&str, &str)]) -> String {
     let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
-    let path = format!(
-        "/auth/frame?origin={}&challenge={}",
-        workshop_auth::form("http://obeya.tehas"),
-        workshop_auth::challenge(verifier)
-    );
+    let asked = workshop_auth::challenge(verifier);
+    let path = format!("/auth/frame?origin=http%3A%2F%2Fobeya.tehas&challenge={asked}");
     let ask = ("GET", "industry.tehas", path.as_str());
     let (status, page) = send(s, ask, &[("cookie", cookie)], None).await;
     assert_eq!(status, 200, "{page}");
@@ -136,7 +139,7 @@ async fn pressed_by(who: Who) -> Answers {
         FactoryTool::Status.name(),
         json!({"status": "pass", "cycles": []}),
     ));
-    let s = setup(&mcp.url);
+    let s = setup_with_door(&mcp.url);
     append(
         &s.repo.join("industry.toml"),
         &format!(
@@ -209,6 +212,9 @@ async fn pressed_by(who: Who) -> Answers {
     let page = [
         ("cookie", cookie.as_str()),
         ("origin", "http://industry.tehas"),
+        ("content-type", "application/json"),
+        // Whom the page was drawn for.
+        (settings::view::annex::LOGIN_HEADER, LOGIN),
     ];
     let door = [annex[0], annex[1], ("x-industry-session", session.as_str())];
     let act = format!("{TICKET}/act");
@@ -292,6 +298,80 @@ async fn pressed_by(who: Who) -> Answers {
     }
 }
 
+/// The program reads a ticket's console by the record too: over HTTPS, with the key that
+/// may open a log. The watch's key opens none.
+#[tokio::test]
+async fn a_ticket_s_console_is_read_over_https_with_its_own_key() {
+    if no_sandbox_or_address() {
+        return;
+    }
+    let mcp = fake_mcp::start(fake_mcp::Script::default());
+    let start = "2026-10-20T08:46:07Z";
+    let id = "work-8-1792485967";
+    let sample = include_str!("../../../../../vendor/tehas/api/read-status.sample.json");
+    let mut status: Value = serde_json::from_str(sample).unwrap();
+    // The sample is of a status that is old.
+    status["stale"] = json!(false);
+    status["cycles"] = json!([{"issue": 8, "running": true, "startedAt": start,
+                               "status": "running", "step": "develop", "time": start}]);
+    let runs = json!({"api": 1, "runs": [], "stale": false, "leftOut": 0});
+    let log = json!({"api": 1, "id": id, "file": "console", "size": 6, "offset": 0,
+                     "text": "built\n"});
+    let at = format!("/v1/runs/{id}/logs/console");
+    let read = testing::FakeRead::start(
+        testing::ReadScript::default()
+            .answer("/v1/status", 200, status)
+            .answer("/v1/runs", 200, runs)
+            .answer(&at, 200, log),
+    );
+    let s = setup_with_door(&mcp.url);
+    s.reads.go_over_https(CHAT_FACTORY, &read);
+    let annex_port = Port::hold();
+    append(
+        &s.repo.join("industry.toml"),
+        &format!(
+            "annexes = [\"obeya\"]\n\n[annex.obeya]\nurl = \"http://obeya.tehas\"\n\
+             listen = \"127.0.0.1:{}\"\ngrants = [\"person\", \"factory.read\", \"tickets.read\"]\n\
+             \n[annex.obeya.plant]\nmodel = \"qwen3.8-flash-next\"\npool = \"main\"\n",
+            annex_port.number()
+        ),
+    );
+    ports_fake::put(
+        &s.world,
+        &json!({"number": 8, "title": "Part 8", "state": "OPEN"}),
+    );
+    s.fakes();
+    let secrets = s.secrets();
+    let key = secrets.join("INDUSTRY_ANNEX_OBEYA_KEY");
+    write_mode(&key, "annex-key", 0o600);
+    let served = s.serve(&secrets).await;
+    s.up().await;
+    let cookie = s.cookie.lock().unwrap().clone().unwrap();
+    let annex = [
+        ("x-industry-annex", "obeya"),
+        ("x-industry-annex-key", "annex-key"),
+    ];
+    let session = frame(&s, &cookie, &annex).await;
+    let door = [annex[0], annex[1], ("x-industry-session", session.as_str())];
+    let path = format!("{DOOR}/ticket/8/session");
+    let (status, body) = send(&s, ("GET", "industry.tehas", &path), &door, None).await;
+    let said = served.stop().await;
+    assert_eq!(status, 200, "{body}\n{said}");
+    let got: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(
+        (&got["run"], &got["live"], &got["text"]),
+        (&json!(id), &json!(true), &json!("built\n"))
+    );
+    let own = crate::support::read_key(factory_read::Reader::Console).1;
+    let opened: Vec<_> = read
+        .seen()
+        .into_iter()
+        .filter(|r| r.path.starts_with(&at))
+        .collect();
+    assert!(!opened.is_empty() && opened.iter().all(|r| r.key == own));
+    assert!(mcp.seen().is_empty(), "MCP was asked: {:?}", mcp.seen());
+}
+
 /// The project as a release reads it: 0.9.1 is out, the current release is
 /// done and an epic waits in no release. The epic is pulled into the release
 /// after the next, so 0.10 stays ready to be prepared.
@@ -337,6 +417,9 @@ fn first(order: &queue::Order) -> bool {
 /// press taken.
 #[tokio::test]
 async fn each_press_of_a_person_with_every_right_is_taken() {
+    if no_sandbox_or_address() {
+        return;
+    }
     let who = Who {
         reads: true,
         works: true,
@@ -354,6 +437,9 @@ async fn each_press_of_a_person_with_every_right_is_taken() {
 /// factory's list or not, and nothing is kept or written.
 #[tokio::test]
 async fn each_press_of_a_person_who_may_not_read_is_refused() {
+    if no_sandbox_or_address() {
+        return;
+    }
     let who = Who {
         reads: false,
         works: true,
@@ -372,6 +458,9 @@ async fn each_press_of_a_person_who_may_not_read_is_refused() {
 /// release nothing, and hear what is missing.
 #[tokio::test]
 async fn a_reader_notes_on_the_ticket_and_moves_and_releases_nothing() {
+    if no_sandbox_or_address() {
+        return;
+    }
     let who = Who {
         reads: true,
         works: false,

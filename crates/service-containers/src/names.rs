@@ -74,9 +74,7 @@ use std::time::Duration;
 use crate::gone;
 use crate::machine;
 use crate::service;
-use crate::workshop::{
-    Alone, CONTAINER, SECRETS, SERVED_BY, ServedBy, Stop, has_container, host_put,
-};
+use crate::workshop::{Alone, CONTAINER, SECRETS, Stop, has_container, host_put};
 use files::{Held, Lock, Locked};
 use provision::create::{Runner, Step, run_steps};
 use provision::layout::{Layout, Loaded, mode_to_open, open_to};
@@ -1143,12 +1141,13 @@ fn whole(domain: &str, s: &Settings) -> Result<String, Stop> {
         .map(|a| (a, true))
         .collect();
     let sites = Sites::of(s, bridge.0);
-    Ok(file(SERVED_BY, domain, bridge, s, &sites, &annexes))
+    Ok(file(true, domain, bridge, s, &sites, &annexes))
 }
 
-/// Caddy's file of the settings `s`, where `by` has the people's address.
+/// Caddy's file of the settings `s`. Where the workshop is `handed` its sockets,
+/// the annexes and the senders have a port of their own in it.
 fn file(
-    by: ServedBy,
+    handed: bool,
     domain: &str,
     (ip, prefix): (Ipv4Addr, u8),
     s: &Settings,
@@ -1171,7 +1170,7 @@ fn file(
                 .strip_prefix('.')
         }),
     };
-    let split = (by == ServedBy::Program).then_some(&split);
+    let split = handed.then_some(&split);
     caddyfile_split(domain, ip, prefix, sites, annexes, split)
 }
 
@@ -1184,24 +1183,10 @@ fn file(
 /// goes with this write. One run at a time, from that question to Caddy's
 /// start ([`alone`]).
 ///
-/// `held` is the caller's lock of the workshop's container: who has the
-/// people's address is asked of it here, and a `workshop create` that hands it
-/// over writes the names of its own.
+/// `_held` is the caller's lock of the workshop's container, which is asked here
+/// whether the workshop has its sockets: until `workshop create` has handed them
+/// over, and written the names of its own, nobody hears the annexes' port.
 pub fn write<R: Runner>(
-    r: &R,
-    l: &Layout,
-    held: &Alone,
-    domain: &str,
-    loaded: &Loaded,
-    say: &mut impl FnMut(&str),
-) -> Result<bool, Stop> {
-    write_until(SERVED_BY, r, l, held, domain, loaded, say)
-}
-
-/// [`write`], where `by` gets the people's address from `workshop create`:
-/// until that has given it, the names stay those of who has it now.
-pub fn write_until<R: Runner>(
-    by: ServedBy,
     r: &R,
     l: &Layout,
     _held: &Alone,
@@ -1209,15 +1194,15 @@ pub fn write_until<R: Runner>(
     loaded: &Loaded,
     say: &mut impl FnMut(&str),
 ) -> Result<bool, Stop> {
-    let by = crate::workshop::served_now(by, r, l);
-    write_for(by, r, l, domain, loaded, false, say).map(|(changed, _)| changed)
+    let handed = crate::workshop::handed_now(r, l);
+    write_for(handed, r, l, domain, loaded, false, say).map(|(changed, _)| changed)
 }
 
-/// [`write`], where `by` has the people's address, and with a workshop the
+/// [`write`], where the workshop is `handed` its sockets, and with a workshop the
 /// word it is to know Caddy by. A run that `gives` it the word does so after
 /// this, as Caddy sends it from here on.
 pub(crate) fn write_for<R: Runner>(
-    by: ServedBy,
+    handed: bool,
     r: &R,
     l: &Layout,
     domain: &str,
@@ -1247,7 +1232,7 @@ pub(crate) fn write_for<R: Runner>(
             a.address
         ));
     }
-    let text = file(by, domain, bridge, s, &sites, &annexes);
+    let text = file(handed, domain, bridge, s, &sites, &annexes);
     let chat = sites.chat.as_ref().map(|_| Chat {
         gives,
         annex: sites.obeya.is_some(),

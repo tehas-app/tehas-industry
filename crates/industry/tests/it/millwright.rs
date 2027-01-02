@@ -190,6 +190,47 @@ fn api_with(features: &[&str]) -> String {
         .to_string()
 }
 
+/// A factory that gives one answer to `tehas api --json`.
+struct Says(String);
+
+impl factory_api::factory::Backend for Says {
+    async fn run(&self, factory: &str, args: &[String]) -> io::Result<Output> {
+        assert_eq!((factory, args[0].as_str()), ("web", "api"));
+        answered(0, &self.0, "")
+    }
+
+    async fn refresh(&self, _: &str, _: u64) -> io::Result<Output> {
+        panic!("no refresh is asked")
+    }
+}
+
+/// What the run goes by at a factory is what the factory itself said just now.
+#[tokio::test]
+async fn a_run_takes_from_the_factory_whether_it_needs_a_spec_block() {
+    use industry::millwright::ask_can_start;
+
+    let mut web = factories(&millwright(), "app[bot]")
+        .into_iter()
+        .find(|f| f.project == "web")
+        .unwrap();
+    assert!(!web.needs_spec);
+    let mut lean = factory_api::NEEDED.to_vec();
+    lean.push(factory_api::LEAN);
+    ask_can_start(&Says(api_with(&lean)), &mut web)
+        .await
+        .unwrap();
+    assert!(web.needs_spec);
+    ask_can_start(&Says(api_with(&factory_api::NEEDED)), &mut web)
+        .await
+        .unwrap();
+    assert!(!web.needs_spec);
+    assert!(
+        ask_can_start(&Says("no json".to_owned()), &mut web)
+            .await
+            .is_err()
+    );
+}
+
 /// Every start is the factory's `tehas start` (#819): millwright starts work
 /// only where the factory's api lists `host-start` with the rest of
 /// `NEEDED`. A factory without it, or an answer that does not read, starts
@@ -200,8 +241,12 @@ fn a_start_needs_host_start_in_the_factory_s_api() {
 
     assert_eq!(
         can_start(answered(0, &api_with(&factory_api::NEEDED), "")),
-        Ok(())
+        Ok(false)
     );
+    // A factory of tehas 2.4 starts an issue by its spec block alone.
+    let mut lean = factory_api::NEEDED.to_vec();
+    lean.push(factory_api::LEAN);
+    assert_eq!(can_start(answered(0, &api_with(&lean), "")), Ok(true));
     let without: Vec<&str> = factory_api::NEEDED
         .into_iter()
         .filter(|f| *f != factory_api::HOST_START)
@@ -245,20 +290,33 @@ fn a_start_needs_host_start_in_the_factory_s_api() {
 #[test]
 fn a_host_start_is_taken_only_from_an_answer_that_records_it() {
     use industry::millwright::started;
+    use millwright::NotStarted::{Refused, Unknown};
 
     let ok = r#"{"api": 1, "issue": 7, "approval": {"at": "2026-11-14T10:00:00Z", "by": "host", "how": "host", "body_sha256": "a", "title_sha256": "b"}, "cleared": false}"#;
     assert_eq!(started(answered(0, ok, ""), 7), Ok(()));
 
     let e = started(answered(0, ok, ""), 8).unwrap_err();
-    assert!(e.contains("no host approval of #8"), "{e}");
+    assert!(e.to_string().contains("no host approval of #8"), "{e}");
+    assert!(matches!(e, Unknown(_)), "{e:?}");
     let e = started(answered(1, "", "#7 is closed"), 7).unwrap_err();
-    assert_eq!(e, "tehas start 7: refused: it said \"#7 is closed\"");
+    assert_eq!(
+        e,
+        Refused("tehas start 7: refused: it said \"#7 is closed\"".into())
+    );
     let e = started(answered(78, "", "TEHAS_REPO unset"), 7).unwrap_err();
-    assert_eq!(e, "tehas start 7: exit 78: it said \"TEHAS_REPO unset\"");
+    assert_eq!(
+        e,
+        Refused("tehas start 7: exit 78: it said \"TEHAS_REPO unset\"".into())
+    );
     let e = started(answered(0, "approved #7", ""), 7).unwrap_err();
-    assert!(e.starts_with("tehas start 7: "), "{e}");
+    assert!(e.to_string().starts_with("tehas start 7: "), "{e}");
+    assert!(matches!(e, Unknown(_)), "{e:?}");
     let e = started(Err(io::Error::other("incus: gone")), 7).unwrap_err();
-    assert_eq!(e, "tehas start 7: incus: gone");
+    assert_eq!(e, Unknown("tehas start 7: incus: gone".into()));
+    // A command that a signal ended may have recorded it before.
+    let mut ended = answered(0, "", "").unwrap();
+    ended.status = None;
+    assert!(matches!(started(Ok(ended), 7), Err(Unknown(_))));
 }
 
 /// `tehas start` reads the issue with `gh`, which in a factory is the shim

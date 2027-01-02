@@ -1,0 +1,18 @@
+{
+ "asked": {
+  "Nobody GET industry.example.org/factory/acme-web/milestones.json": ["49625829ba03","49625829ba03","49625829ba03"],
+  "Nobody POST acme-web-host.example.org/auth/signout": ["29cb73908d0d"],
+  "Nobody POST chat.example.org/auth/signout": ["2ff2e928e6db"],
+  "Nobody POST industry.example.org/auth/signout": ["0fe20ac62c6c"],
+  "Operator GET industry.example.org/factory/acme-web/milestones.json": ["49625829ba03","49625829ba03","49625829ba03"],
+  "Operator POST acme-web-host.example.org/auth/signout": ["29cb73908d0d"],
+  "Operator POST chat.example.org/auth/signout": ["2ff2e928e6db"],
+  "Operator POST industry.example.org/auth/signout": ["0fe20ac62c6c"]
+ },
+ "said": {
+  "0fe20ac62c6c": {"status":303,"headers":["cache-control: private, no-store","content-type: text/plain; charset=utf-8","location: https://industry.example.org/","set-cookie: __Host-industry_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0; Secure","x-content-type-options: nosniff"],"body":""},
+  "29cb73908d0d": {"status":303,"headers":["cache-control: private, no-store","content-type: text/plain; charset=utf-8","location: https://acme-web.example.org/","set-cookie: __Host-industry_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0; Secure","x-content-type-options: nosniff"],"body":""},
+  "2ff2e928e6db": {"status":303,"headers":["cache-control: private, no-store","content-type: text/plain; charset=utf-8","location: https://chat.example.org/","set-cookie: __Host-industry_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0; Secure","x-content-type-options: nosniff"],"body":""},
+  "49625829ba03": {"status":401,"headers":["cache-control: no-cache","content-type: application/problem+json","x-content-type-options: nosniff"],"body":{"type":"urn:tehas:industry:sign-in","title":"sign in first","status":401}}
+ }
+}

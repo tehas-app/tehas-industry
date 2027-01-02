@@ -22,8 +22,12 @@ use std::io::{self, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::time::Duration;
+use tehas_core::call;
 use tehas_core::exit;
+use tehas_core::git_call::{self, At};
 use tehas_core::kept;
+use tehas_core::rukas::{stays_on, LINES};
 
 /// What `run` gives install.sh. It runs it; this says so.
 pub(super) const INSTALL_LIMIT: u32 = 1800;
@@ -31,8 +35,8 @@ pub(super) const INSTALL_LIMIT: u32 = 1800;
 const COMPOSE_LIMIT: u32 = 180;
 /// systemctl daemon-reload, is-active and restart.
 const SYSTEMD_LIMIT: u32 = 60;
-/// The sandbox image build.
-const BUILD_LIMIT: u32 = 1800;
+/// The sandbox image build. From nothing it took 46 minutes on a slow disk.
+const BUILD_LIMIT: u32 = 7200;
 /// tehas labels: one label made per label of this version.
 const LABELS_LIMIT: u32 = 120;
 
@@ -504,24 +508,17 @@ impl Run<'_> {
     /// the network. Nothing is decided on a missing answer: no image, no label,
     /// no clone is no evidence the clone is behind.
     fn rukas_later(&self, tree: &str) {
-        let (rc, image) = output(
-            timed(COMPOSE_LIMIT, "docker")
-                .args([
-                    "image",
-                    "inspect",
-                    "--format",
-                    "{{index .Config.Labels \"tehas.rukas\"}}",
-                    &self.host.image,
-                ])
-                .stderr(Stdio::null()),
-        );
-        if rc != 0 || image.is_empty() || image.contains("No such image") {
+        let mut cmd = Command::new("docker");
+        cmd.args(["image", "inspect", "--format"])
+            .arg("{{index .Config.Labels \"tehas.rukas\"}}")
+            .arg(&self.host.image);
+        let image = call::read(cmd, Duration::from_secs(COMPOSE_LIMIT.into())).printed();
+        let image = image.unwrap_or_default();
+        if image.is_empty() || image.contains("No such image") {
             return;
         }
         let (rc, clone) = output(
-            Command::new("git")
-                .arg("-C")
-                .arg(self.host.home.join("repos/pi-rukas"))
+            git_call::git(At::Checkout(&self.host.home.join("repos/pi-rukas")))
                 .args(["rev-parse", "HEAD"])
                 .stderr(Stdio::null()),
         );
@@ -531,6 +528,13 @@ impl Run<'_> {
         let short: String = image.chars().take(7).collect();
         say(&format!("later: {tree}/bootstrap.sh user   (pi-rukas moved to {short}; until it runs, --check says Dependencies: NOT OK)"));
     }
+}
+
+/// What an update says at its end on a host whose own line holds it to the
+/// pi-rukas line `line`, older than the one this version follows.
+fn stays_line(line: &str) -> String {
+    let now = LINES.follow.trim_start_matches("release:");
+    format!("pi-rukas: PI_RUKAS_FOLLOW=release:{line} in instance.env keeps this host on pi-rukas {line}, while the manual speaks of {now}: before 3.3 lean takes back the test files that a run writes, and before 3.2 no merge-paused ticket stops a merge. Take the line out to follow {now}, and run tehas update again")
 }
 
 /// The status of a run install.sh did not finish. In check mode nothing was
@@ -795,6 +799,9 @@ fn follow_ups(
     if let Some(step) = owed.take() {
         say(&step);
     }
+    if let Some(line) = release::instance_follow().as_deref().and_then(stays_on) {
+        say(&stays_line(line));
+    }
     // The last line of a real update: a version installed into a factory that
     // `tehas drain` stopped is installed but never proven, because nothing
     // starts while the drain holds. --check and --pending say nothing new.
@@ -943,13 +950,7 @@ mod tests {
         // The file without its test module: what stands there is law
         // text, not the road the law reads.
         let outside_tests = |path: &std::path::Path| -> String {
-            let text = std::fs::read_to_string(path).unwrap();
-            let lines: Vec<&str> = text.lines().collect();
-            let cut = lines
-                .windows(2)
-                .position(|w| w[0].trim() == "#[cfg(test)]" && w[1].starts_with("mod "))
-                .unwrap_or(lines.len());
-            lines[..cut].join("\n")
+            tehas_core::testing::product_code(&std::fs::read_to_string(path).unwrap())
         };
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         let here = outside_tests(&root.join("src/update/finish.rs"));

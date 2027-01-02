@@ -122,6 +122,39 @@ fn the_branch_of_a_cycle_names_its_issue() {
     assert_eq!(issue_of("feature/issue-"), None);
 }
 
+/// A cycle of tehas 2.4 has the lean driver's own name, which takes no words after the number,
+/// as the factory reads it (`issue_of_head` of its console/core/src/issue_pull.rs).
+#[test]
+fn the_branch_of_a_lean_cycle_names_its_issue() {
+    assert_eq!(issue_of("lean/issue-7"), Some(7));
+    assert_eq!(issue_of("lean/issue-1146"), Some(1146));
+    for none in [
+        "lean/issue-",
+        "lean/issue-07",
+        "lean/issue-0",
+        "lean/issue-7-x",
+        "lean/issue-7x",
+        "lean/7",
+        "x/lean/issue-7",
+    ] {
+        assert_eq!(issue_of(none), None, "{none}");
+    }
+}
+
+/// The draft that `tehas finish` opens of a stopped cycle's work is the factory's own too.
+#[test]
+fn the_branch_of_a_finish_names_its_issue() {
+    assert_eq!(issue_of("finish/issue-7"), Some(7));
+    for none in [
+        "finish/issue-",
+        "finish/issue-7-x",
+        "finish/issue-07",
+        "feature/issue-07-x",
+    ] {
+        assert_eq!(issue_of(none), None, "{none}");
+    }
+}
+
 /// The rule on marks says what it says on labels, for every set of the
 /// four labels it reads on the issue and on the pull request.
 #[test]

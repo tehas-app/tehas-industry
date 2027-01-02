@@ -3,14 +3,11 @@
 //! of them. A bound in steps would need a counter in the code; instead a line
 //! sixteen times as long (1 MiB against 64 KiB for an App's token, 256 KiB
 //! against 16 KiB for the other shapes, to keep the file's time) may take
-//! some times what the shorter one took, which is far from what a reading
-//! again from each repeat takes, and wall clocks of any speed agree on it.
-
-use std::sync::mpsc;
-use std::thread;
-use std::time::{Duration, Instant};
+//! some times the processor time that the shorter one took, which is far from
+//! what a reading again from each repeat takes ([`testing::near_linear`]).
 
 use redact::{holds_secret, mask, mask_joined};
+use testing::near_linear as near_linear_made;
 
 const LARGE: usize = 1024 * 1024;
 const MEDIUM: usize = 256 * 1024;
@@ -19,20 +16,11 @@ const MEDIUM: usize = 256 * 1024;
 /// the file's time where a reading again from each place would take minutes.
 const SHORT: usize = 64 * 1024;
 
-/// How many times what a line took one sixteen times as long may take. A reading near linear
-/// takes about 16 times as long; one that reads the rest of the line again
-/// from each repeat takes about 256 times as long.
-const SLOWER: u32 = 48;
-
-/// Room for a busy machine, beyond that.
-const ROOM: Duration = Duration::from_secs(5);
-
 fn repeated(unit: &str, len: usize) -> String {
     unit.repeat(len / unit.len())
 }
 
-/// `read` takes a line of `unit` repeated to [`MEDIUM`] within [`SLOWER`]
-/// times what it takes on a sixteenth of that, and [`ROOM`].
+/// `read` takes a line of `unit` repeated to [`MEDIUM`] in time near its length.
 fn near_linear(unit: String, read: fn(&str)) {
     near_linear_to(MEDIUM, unit, read);
 }
@@ -40,25 +28,6 @@ fn near_linear(unit: String, read: fn(&str)) {
 /// The same, to `len`.
 fn near_linear_to(len: usize, unit: String, read: fn(&str)) {
     near_linear_made(&format!("{unit:?}"), len, |n| repeated(&unit, n), read);
-}
-
-/// `read` takes the line `line` makes `len` long within [`SLOWER`] times what
-/// it takes on the one it makes a sixteenth as long, and [`ROOM`].
-fn near_linear_made(label: &str, len: usize, line: impl Fn(usize) -> String, read: fn(&str)) {
-    let small = line(len / 16);
-    let t = Instant::now();
-    read(&small);
-    let bound = t.elapsed() * SLOWER + ROOM;
-    let large = line(len);
-    let (tx, rx) = mpsc::channel();
-    thread::spawn(move || {
-        read(&large);
-        let _ = tx.send(());
-    });
-    assert!(
-        rx.recv_timeout(bound).is_ok(),
-        "{label}: {len} bytes of it took over {bound:?}"
-    );
 }
 
 fn both(line: &str) {
@@ -92,6 +61,7 @@ fn a_line_of_model_key_prefixes_is_read_once() {
 #[test]
 fn a_line_of_short_tokens_in_one_word_is_read_once() {
     near_linear("ghp_a".to_owned(), both);
+    near_linear("tehasr_0a1b2c3d_a".to_owned(), both);
 }
 
 #[test]

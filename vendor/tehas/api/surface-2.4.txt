@@ -1,0 +1,480 @@
+# The public names tehas 2.4 adds to the surface of 2.x, one name per line,
+# of the kinds api/surface-2.0.txt lists and read from the same files. The
+# lists of 2.0 to 2.3 are those lines' own: a name the 2.4 line brings goes at
+# the end of this file. A feature still being built is not here, nor is
+# what console/tests/surface.rs lists as open of a shipped feature, nor are
+# the flags api/commands.txt marks internal or the fields under those
+# host/docs/contract.md says may change.
+#
+# A line that begins with `# building=<feature> ` holds a planned name of a
+# feature still being built (std5, C15). It is a comment, on no surface, and
+# promises nothing: it may change or go. When the feature ships its names
+# become lines of this list. console/tests/surface.rs holds these lines to
+# what the feature has.
+#
+# Lines are only added, at the end, in the release that brings the name.
+# From v2.4.0-beta.1 none is taken out or changed within 2.x.
+
+# The names of the lean driver, the only driver: its switch and its flag,
+# which were a building feature's and open until it shipped.
+setting TEHAS_LEAN
+field api.flags.lean
+setting TEHAS_CYCLE_MERGE
+
+# A host setting of a feature still being built carries the mark that an
+# instance setting has.
+field settings-rules.host[].building
+
+# The names of the read interface
+# (docs/specs/2026-12-24-read-interface.md): plain JSON over HTTPS for the
+# programs that read a factory. api/openapi.yaml has its routes and refusals.
+command read
+command read confirm
+command read-cert
+command read-cert make
+flag read-cert make --days
+flag read-cert make --json
+flag read-cert make --replace
+command read-cert show
+flag read-cert show --json
+command read-cert switch
+flag read-cert switch --json
+flag read-cert switch --to
+command read-key
+command read-key list
+flag read-key list --json
+command read-key make
+flag read-key make --days
+flag read-key make --json
+flag read-key make --name
+flag read-key make --rights
+command read-key remove
+flag read-key remove --all
+flag read-key remove --json
+setting TEHAS_READ_SERVER
+field api.flags.read-interface
+route GET /v1/status
+route GET /v1/status right status
+route GET /v1/status answer read-status
+route GET /v1/issues
+route GET /v1/issues right status
+route GET /v1/issues parameter stage
+route GET /v1/issues answer read-issues
+route GET /v1/endings
+route GET /v1/endings right status
+route GET /v1/endings answer read-endings
+route GET /v1/events
+route GET /v1/events right events
+route GET /v1/events parameter after
+route GET /v1/events parameter limit
+route GET /v1/events answer read-events
+route GET /v1/decisions
+route GET /v1/decisions right events
+route GET /v1/decisions parameter limit
+route GET /v1/decisions answer read-decisions
+route GET /v1/runs
+route GET /v1/runs right runs
+route GET /v1/runs parameter issue
+route GET /v1/runs parameter kind
+route GET /v1/runs parameter outcome
+route GET /v1/runs parameter failureKind
+route GET /v1/runs parameter how
+route GET /v1/runs parameter image
+route GET /v1/runs parameter tehasVersion
+route GET /v1/runs parameter rukasVersion
+route GET /v1/runs parameter limit
+route GET /v1/runs parameter before
+route GET /v1/runs answer read-runs
+route GET /v1/runs/{id}
+route GET /v1/runs/{id} right runs
+route GET /v1/runs/{id} parameter id
+route GET /v1/runs/{id} answer read-run
+route GET /v1/issues/{n}/stop
+route GET /v1/issues/{n}/stop right runs
+route GET /v1/issues/{n}/stop parameter n
+route GET /v1/issues/{n}/stop answer read-stop
+route GET /v1/runs/{id}/logs/{file}
+route GET /v1/runs/{id}/logs/{file} right logs
+route GET /v1/runs/{id}/logs/{file} parameter id
+route GET /v1/runs/{id}/logs/{file} parameter file
+route GET /v1/runs/{id}/logs/{file} parameter offset
+route GET /v1/runs/{id}/logs/{file} parameter bytes
+route GET /v1/runs/{id}/logs/{file} answer read-log
+refusal 400 bad-request
+refusal 400 bad-parameter
+refusal 400 old-marker
+refusal 400 past-end
+refusal 401 no-key
+refusal 401 key-ended
+refusal 403 no-right
+refusal 403 browser
+refusal 404 no-route
+refusal 404 no-run
+refusal 404 no-log
+refusal 404 no-stop
+refusal 405 method
+refusal 408 slow
+refusal 413 log-too-large
+refusal 429 too-many
+refusal 431 head-too-large
+refusal 503 no-source
+refusal 503 busy
+field read-cert-make.api
+field read-cert-make.as
+field read-cert-make.new
+field read-cert-make.pin
+field read-cert-make.made
+field read-cert-make.ends
+field read-cert-make.certificate
+field read-cert-show.api
+field read-cert-show.now
+field read-cert-show.state
+field read-cert-show.state.word
+field read-cert-show.state.written
+field read-cert-show.current
+field read-cert-show.current.pin
+field read-cert-show.current.made
+field read-cert-show.current.ends
+field read-cert-show.current.certificate
+field read-cert-show.next
+field read-cert-show.next.pin
+field read-cert-show.next.made
+field read-cert-show.next.ends
+field read-cert-show.next.certificate
+field read-cert-switch.api
+field read-cert-switch.switched
+field read-cert-switch.pin
+field read-decisions.api
+field read-decisions.decisions
+field read-decisions.decisions[].decision
+field read-decisions.decisions[].issue
+field read-decisions.decisions[].reason
+field read-decisions.decisions[].time
+field read-decisions.whole
+field read-endings.api
+field read-endings.endings
+field read-endings.endings[].issue
+field read-endings.endings[].startedAt
+field read-endings.endings[].status
+field read-endings.endings[].step
+field read-endings.endings[].updatedAt
+field read-endings.failed
+field read-endings.failed[].issue
+field read-endings.failed[].startedAt
+field read-endings.failed[].status
+field read-endings.failed[].step
+field read-endings.failed[].time
+field read-events.api
+field read-events.events
+field read-events.events[].issue
+field read-events.events[].kind
+field read-events.events[].log
+field read-events.events[].text
+field read-events.events[].time
+field read-events.gaps
+field read-events.more
+field read-events.next
+field read-issues.api
+field read-issues.awaiting
+field read-issues.awaiting[].closedAt
+field read-issues.awaiting[].number
+field read-issues.awaiting[].title
+field read-issues.awaiting[].updatedAt
+field read-issues.awaiting[].url
+field read-issues.completed
+field read-issues.completed[].closedAt
+field read-issues.completed[].number
+field read-issues.completed[].title
+field read-issues.completed[].updatedAt
+field read-issues.completed[].url
+field read-issues.generatedAt
+field read-issues.planning
+field read-issues.planning.count
+field read-issues.planning.issues
+field read-issues.queued
+field read-issues.queued[].closedAt
+field read-issues.queued[].number
+field read-issues.queued[].title
+field read-issues.queued[].updatedAt
+field read-issues.queued[].url
+field read-issues.running
+field read-issues.running[].closedAt
+field read-issues.running[].number
+field read-issues.running[].title
+field read-issues.running[].updatedAt
+field read-issues.running[].url
+field read-issues.stopped
+field read-issues.stopped[].closedAt
+field read-issues.stopped[].number
+field read-issues.stopped[].title
+field read-issues.stopped[].updatedAt
+field read-issues.stopped[].url
+field read-key-list.api
+field read-key-list.closed
+field read-key-list.closed.word
+field read-key-list.closed.step
+field read-key-list.unlisted
+field read-key-list.unlisted.word
+field read-key-list.unlisted.step
+field read-key-list.unlisted.ids
+field read-key-list.keys
+field read-key-list.keys[].state
+field read-key-list.keys[].id
+field read-key-list.keys[].name
+field read-key-list.keys[].rights
+field read-key-list.keys[].made
+field read-key-list.keys[].ends
+field read-key-make.api
+field read-key-make.id
+field read-key-make.name
+field read-key-make.rights
+field read-key-make.made
+field read-key-make.ends
+field read-key-make.key
+field read-key-make.sameName
+field read-key-remove.api
+field read-key-remove.removed
+field read-key-remove.removed[].id
+field read-key-remove.removed[].name
+field read-key-remove.unreadable
+field read-log.api
+field read-log.file
+field read-log.id
+field read-log.next
+field read-log.offset
+field read-log.size
+field read-log.text
+field read-problem.type
+field read-problem.title
+field read-problem.status
+field read-problem.parameter
+field read-problem.days
+field read-problem.size
+field read-problem.ended
+field read-problem.right
+field read-problem.logs
+field read-problem.source
+field read-run.api
+field read-run.stale
+field read-run.run
+field read-run.run.attempt
+field read-run.run.cacheRead
+field read-run.run.cacheWrite
+field read-run.run.cap
+field read-run.run.change
+field read-run.run.concurrent
+field read-run.run.dispatches
+field read-run.run.ended
+field read-run.run.endpoint
+field read-run.run.exitCode
+field read-run.run.failedStep
+field read-run.run.failureCause
+field read-run.run.failureKind
+field read-run.run.faultClass
+field read-run.run.filed
+field read-run.run.filed[].issue
+field read-run.run.filed[].url
+field read-run.run.forksRefused
+field read-run.run.how
+field read-run.run.id
+field read-run.run.image
+field read-run.run.imageBuilt
+field read-run.run.input
+field read-run.run.issue
+field read-run.run.issueUrl
+field read-run.run.kind
+field read-run.run.lastStep
+field read-run.run.logs
+field read-run.run.logs[].bytes
+field read-run.run.logs[].file
+field read-run.run.oomKills
+field read-run.run.outcome
+field read-run.run.output
+field read-run.run.parkReason
+field read-run.run.prUrl
+field read-run.run.providerOutage
+field read-run.run.queueWait
+field read-run.run.resultSchema
+field read-run.run.retry
+field read-run.run.reviewHeld
+field read-run.run.roles
+field read-run.run.roles[].cacheRead
+field read-run.run.roles[].cacheWrite
+field read-run.run.roles[].dispatches
+field read-run.run.roles[].input
+field read-run.run.roles[].model
+field read-run.run.roles[].ms
+field read-run.run.roles[].output
+field read-run.run.roles[].provider
+field read-run.run.roles[].role
+field read-run.run.roles[].turns
+field read-run.run.rukasCommit
+field read-run.run.rukasVersion
+field read-run.run.runnerMs
+field read-run.run.seconds
+field read-run.run.started
+field read-run.run.status
+field read-run.run.steps
+field read-run.run.steps[].ended
+field read-run.run.steps[].round
+field read-run.run.steps[].seconds
+field read-run.run.steps[].started
+field read-run.run.steps[].step
+field read-run.run.tehasCommit
+field read-run.run.tehasVersion
+field read-run.run.turns
+field read-runs.api
+field read-runs.days
+field read-runs.leftOut
+field read-runs.next
+field read-runs.stale
+field read-runs.runs
+field read-runs.runs[].attempt
+field read-runs.runs[].ended
+field read-runs.runs[].failedStep
+field read-runs.runs[].failureCause
+field read-runs.runs[].failureKind
+field read-runs.runs[].faultClass
+field read-runs.runs[].how
+field read-runs.runs[].id
+field read-runs.runs[].image
+field read-runs.runs[].imageBuilt
+field read-runs.runs[].issue
+field read-runs.runs[].issueUrl
+field read-runs.runs[].kind
+field read-runs.runs[].outcome
+field read-runs.runs[].parkReason
+field read-runs.runs[].prUrl
+field read-runs.runs[].retry
+field read-runs.runs[].rukasVersion
+field read-runs.runs[].seconds
+field read-runs.runs[].started
+field read-runs.runs[].tehasVersion
+field read-status.api
+field read-status.cycles
+field read-status.cycles[].issue
+field read-status.cycles[].running
+field read-status.cycles[].startedAt
+field read-status.cycles[].status
+field read-status.cycles[].step
+field read-status.cycles[].time
+field read-status.demand
+field read-status.demand.oldest
+field read-status.demand.time
+field read-status.demand.waiting
+field read-status.generatedAt
+field read-status.harness
+field read-status.harness.behind
+field read-status.harness.commit
+field read-status.harness.image
+field read-status.harness.latest
+field read-status.harness.name
+field read-status.harness.version
+field read-status.held
+field read-status.held[].clear
+field read-status.held[].issue
+field read-status.held[].text
+field read-status.held[].why
+field read-status.hold
+field read-status.hold.text
+field read-status.hold.why
+field read-status.hostMessages
+field read-status.hostMessages.list
+field read-status.hostMessages.list[].at
+field read-status.hostMessages.list[].id
+field read-status.hostMessages.list[].level
+field read-status.hostMessages.list[].link
+field read-status.hostMessages.list[].text
+field read-status.hostMessages.unreadable
+field read-status.limit
+field read-status.limit.state
+field read-status.manager
+field read-status.manager.name
+field read-status.manager.version
+field read-status.output
+field read-status.paused
+field read-status.planning
+field read-status.platform
+field read-status.platform.behind
+field read-status.platform.commit
+field read-status.platform.fetchedAt
+field read-status.platform.newest
+field read-status.platform.release
+field read-status.platform.upstream
+field read-status.queue
+field read-status.queue.building
+field read-status.queue.inLine
+field read-status.queue.review
+field read-status.queue.stopped
+field read-status.queue.time
+field read-status.repo
+field read-status.stale
+field read-status.status
+field read-status.time
+field read-stop.api
+field read-stop.cap
+field read-stop.cause
+field read-stop.causeClass
+field read-stop.causeReason
+field read-stop.checks
+field read-stop.checksCut
+field read-stop.days
+field read-stop.ended
+field read-stop.error
+field read-stop.errorCode
+field read-stop.exitCode
+field read-stop.failedStep
+field read-stop.forksRefused
+field read-stop.id
+field read-stop.issue
+field read-stop.kind
+field read-stop.latest
+field read-stop.latestOutcome
+field read-stop.message
+field read-stop.oomKills
+field read-stop.outcome
+field read-stop.providerOutage
+field read-stop.reason
+field read-stop.result
+field read-stop.sig
+field read-stop.stale
+field read-stop.started
+field read-stop.status
+field read-stop.step
+field read-stop.userAction
+
+# Whose fault a cycle's end was, and whether a retry may help
+# (docs/specs/2026-12-27-fault-class.md).
+field event-cycle-ended.faultClass
+field event-cycle-ended.retry
+field history.runs[].faultClass
+field history.runs[].retry
+
+# The same two on a run, in the answers of the MCP server.
+tool factory_session answer session.faultClass
+tool factory_session answer session.retry
+tool factory_sessions answer sessions[].faultClass
+tool factory_sessions answer sessions[].retry
+
+# Whether the running cycles of tehas status --json are all of them.
+field status.runningKnown
+
+# The lowest industry that may install the release: api/requires.json.
+field requires.api
+field requires.industry
+
+# Whether a search read all the logs asked for.
+tool factory_search answer whole
+
+# Whether the last line of a log that is still written was left out.
+tool factory_log answer unfinished
+field read-log.unfinished
+
+# The older name of providerOutage, which v2.4.0-alpha.3 had. Deprecated: it goes in 3.0.
+field read-stop.provider
+
+# With the masked sizes of the logs of a run.
+field read-run.run.logsLeftOut
+tool factory_session answer session.logsLeftOut
+# The question of pi-rukas 3.4 before a cycle merges.
+flag gh issue list --label

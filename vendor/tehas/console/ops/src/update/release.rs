@@ -27,11 +27,13 @@ use std::os::unix::fs::{self as unix_fs, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
+use tehas_core::call;
 use tehas_core::file::{write_atomic, Temp};
+use tehas_core::git_call::{self, At};
 use tehas_core::home::{Home, State};
 use tehas_core::kept;
 use tehas_core::release::Package;
-use tehas_core::rukas::{reach, Reach, FOLLOW_FLOOR, FOLLOW_LINE};
+use tehas_core::rukas::{reach, Lines, Reach, LINES, LINES_BEFORE_LEAN};
 use tehas_core::{release, version};
 use tehas_ports::{
     Actor, CodeHost, FileName, Got, Outcome, Passing, Release, Scope, Sent, TagName, Unread,
@@ -360,6 +362,23 @@ fn instance_dir() -> String {
         .unwrap_or_else(|| "?".to_string())
 }
 
+/// The major and minor of `version`, `None` for one this cannot read.
+fn line_of(version: &str) -> Option<(u32, u32)> {
+    let mut parts = version.strip_prefix('v').unwrap_or(version).split('.');
+    let mut next = || parts.next().unwrap_or_default().parse::<u32>().ok();
+    Some((next()?, next()?))
+}
+
+/// The pi-rukas lines the sandbox image of `version` runs: from 2.4 those of
+/// lean, the one driver.
+fn lines_of(version: &str) -> &'static Lines {
+    if line_of(version).is_some_and(|v| v < (2, 4)) {
+        &LINES_BEFORE_LEAN
+    } else {
+        &LINES
+    }
+}
+
 /// Whether the sandbox image of `version` cannot run what a follow value of
 /// this reach names. Before 2.1 no image runs `work-classic`, so nothing is
 /// too old. Before 2.2 nothing is too new: that is the way back, and an older
@@ -371,31 +390,26 @@ fn refuses(version: &str, reach: Reach) -> bool {
         Reach::Below => (2, 1),
         Reach::Past => (2, 2),
     };
-    let mut parts = version.strip_prefix('v').unwrap_or(version).split('.');
-    let (Ok(major), Ok(minor)) = (
-        parts.next().unwrap_or_default().parse::<u32>(),
-        parts.next().unwrap_or_default().parse::<u32>(),
-    ) else {
-        return false;
-    };
-    (major, minor) >= since
+    line_of(version).is_some_and(|v| v >= since)
 }
 
 /// The refusal of a `follow` that `target`'s sandbox image cannot run.
 fn follow_refusal(follow: &str, target: &str) -> Option<String> {
-    let reach = reach(follow);
+    let lines = lines_of(target);
+    let reach = reach(follow, lines);
     if !refuses(target, reach) {
         return None;
     }
     let dir = instance_dir();
-    let (major, minor) = FOLLOW_FLOOR;
+    let (major, minor) = lines.floor;
     Some(match reach {
         Reach::Taken => return None,
         Reach::Below => format!(
             "rukas: {dir}/instance.env sets PI_RUKAS_FOLLOW={follow}, whose newest release is older than the v{major}.{minor} a sandbox image of {target} needs; set PI_RUKAS_FOLLOW=release:{major}.{minor} in {dir}/instance.env, or drop the line to follow the pin {target} carries; nothing was switched"
         ),
         Reach::Past => format!(
-            "rukas: {dir}/instance.env sets PI_RUKAS_FOLLOW={follow}, which follows pi-rukas releases this version cannot build its sandbox image on; set PI_RUKAS_FOLLOW={FOLLOW_LINE}, or drop the line to follow the pin {target} carries; nothing was switched"
+            "rukas: {dir}/instance.env sets PI_RUKAS_FOLLOW={follow}, which follows pi-rukas releases this version cannot build its sandbox image on; set PI_RUKAS_FOLLOW={}, or drop the line to follow the pin {target} carries; nothing was switched",
+            lines.follow
         ),
     })
 }
@@ -403,7 +417,7 @@ fn follow_refusal(follow: &str, target: &str) -> Option<String> {
 /// The instance's own `PI_RUKAS_FOLLOW` line, when `instance.env` sets one:
 /// the instance is authoritative over the line of versions.env and over the
 /// pin a release carries (src/settings/load.rs).
-fn instance_follow() -> Option<String> {
+pub(super) fn instance_follow() -> Option<String> {
     let file = kept::INSTANCE_ENV.within(Path::new(&instance_dir()));
     let text = fs::read_to_string(file).ok()?;
     tehas_core::env_file::value(&text, "PI_RUKAS_FOLLOW")
@@ -580,9 +594,7 @@ fn checkout_tag(dir: &Path) -> String {
         return String::new();
     }
     let (rc, tag) = output(
-        timed(API_LIMIT, "git")
-            .arg("-C")
-            .arg(dir)
+        git_call::by(|git| timed(API_LIMIT, git), At::Checkout(dir))
             .args([
                 "describe",
                 "--tags",
@@ -1080,12 +1092,9 @@ enum Reuse {
 
 /// What docker answers for one field of an image, or None.
 fn inspect(image: &str, format: &str) -> Option<String> {
-    let (rc, said) = output(
-        timed(DOCKER_LIMIT, "docker")
-            .args(["image", "inspect", "--format", format, image])
-            .stderr(Stdio::null()),
-    );
-    (rc == 0).then_some(said)
+    let mut cmd = Command::new("docker");
+    cmd.args(["image", "inspect", "--format", format, image]);
+    call::read(cmd, Duration::from_secs(DOCKER_LIMIT.into())).printed()
 }
 
 fn image_id(image: &str) -> Option<String> {
@@ -2223,6 +2232,32 @@ mod tests {
         assert_eq!(settings_hold(&d.0, 30), Held::Yes);
         config(&d, "echo 'tehas: TEHAS_NEW_KNOB is not set' >&2; return 78");
         assert_eq!(settings_hold(&d.0, 30), Held::Missing);
+    }
+
+    #[test]
+    fn the_lines_a_target_takes_are_its_own_on_the_way_there_and_back() {
+        for (target, follow, set) in [
+            ("v2.3.0", "release:0.17", None),
+            ("v2.3.0", "release:1.0", None),
+            ("v2.3.0", "release:2", Some("release:1.0")),
+            ("v2.4.0-alpha.1", "release:1.0", Some("release:2.2")),
+            ("v2.4.0", "release:0", Some("release:2.2")),
+            ("v2.4.0", "release:4", Some("release:3.4")),
+            ("v2.4.0", "release:2", None),
+            // A host that named the line of the first alphas keeps it.
+            ("v2.4.0", "release:3.0", None),
+            ("v2.4.0", "release:3", None),
+            ("v2.4.0", "branch:main", None),
+        ] {
+            let said = follow_refusal(follow, target);
+            assert_eq!(said.is_some(), set.is_some(), "{target} {follow}");
+            if let (Some(said), Some(set)) = (said, set) {
+                assert!(
+                    said.contains(&format!("set PI_RUKAS_FOLLOW={set}")),
+                    "{said}"
+                );
+            }
+        }
     }
 
     #[test]

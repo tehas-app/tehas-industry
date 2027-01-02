@@ -1,0 +1,29 @@
+{
+  "candidate": "A candidate, made by industry from the specification and held to the schemas of that commit. It stays ours: the factory has a schema of this answer and no sample, and beside it stands what the tool over MCP answers.",
+  "factoryCommit": "ee88dab96f7e53298436cf38a41c8f02ac6f384b",
+  "specification": "docs/specs/2026-12-24-read-interface.md",
+  "sentence": "The object is `run`, not `session`. A field with no value is left out.",
+  "answer": {
+    "api": 1,
+    "stale": false,
+    "run": {
+      "id": "work-7-1792485967",
+      "kind": "work",
+      "issue": 7,
+      "started": "2026-10-20T08:46:07Z",
+      "logs": []
+    }
+  },
+  "mcp": {
+    "api": 1,
+    "stale": false,
+    "session": {
+      "id": "work-7-1792485967",
+      "kind": "work",
+      "issue": 7,
+      "started": "2026-10-20T08:46:07Z",
+      "logs": []
+    }
+  },
+  "mcpFrom": "made from the schema of factory_session of the same commit"
+}

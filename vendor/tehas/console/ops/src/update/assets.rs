@@ -15,10 +15,11 @@
 //!
 //! A tag is rewritten only when the file it names is there and holds no
 //! template: Caddy reads `{{` as the start of a template, so a name that comes
-//! from one - the theme file, named `theme-{{ $design }}.css` - keeps the name
-//! it has and is revalidated. A module the page loads by a relative address is
-//! left alone too, because the module imports its own siblings by name and a
-//! hashed page would ask for files none of them is named by. Nothing else is
+//! from one keeps the name it has and is revalidated. So does the theme file,
+//! which `docs/_layout.html` names: only the pages of `PAGES` are rewritten. A
+//! module the page loads by a relative address is left alone too, because the
+//! module imports its own siblings by name and a hashed page would ask for
+//! files none of them is named by. Nothing else is
 //! copied, so a stage holds exactly what a home gets from the checkout, and the
 //! sweep of `console update files --sync` (src/update/files.rs) takes back a
 //! hashed name whose content changed.
@@ -342,12 +343,12 @@ mod tests {
             &d,
             "host/docs/dashboard.frag",
             "<html>\n  <link rel=\"stylesheet\" href=\"/fun/panels.css\">\n  \
-             <link rel=\"stylesheet\" href=\"/fun/theme-{{ $design }}.css\">\n  \
+             <link rel=\"stylesheet\" href=\"/fun/look-{{ $name }}.css\">\n  \
              <script src=\"/fun/panels.js\"></script>\n</html>\n",
         );
         put(&d, "host/fun/panels.css", ".panel { color: green }\n");
         put(&d, "host/fun/panels.js", "// the panel\n");
-        put(&d, "host/fun/theme-pixel.css", "/* pixel */\n");
+        put(&d, "host/fun/look-a.css", "/* a look */\n");
         put(&d, "host/fun/visible.js", "// staged\n");
         put(&d, "host/fun/.hidden.js", "// not staged\n");
         put(&d, "host/docs/host.md", "# The host\n");
@@ -665,23 +666,23 @@ mod tests {
     }
 
     #[test]
-    fn the_theme_link_the_template_names_is_left_as_it_is() {
+    fn a_link_a_template_names_is_left_as_it_is() {
         let d = host("assets-theme");
         assert_eq!(run(&d), 0);
         let page = fs::read_to_string(staged(&d, "docs/dashboard.frag")).unwrap();
         assert!(
-            page.contains("<link rel=\"stylesheet\" href=\"/fun/theme-{{ $design }}.css\">"),
+            page.contains("<link rel=\"stylesheet\" href=\"/fun/look-{{ $name }}.css\">"),
             "{page}"
         );
-        // The theme file itself is staged as it is, under no hashed name, and no
+        // The file itself is staged as it is, under no hashed name, and no
         // copy of it carries the bytes of a template.
         assert_eq!(
-            fs::read_to_string(staged(&d, "fun/theme-pixel.css")).unwrap(),
-            "/* pixel */\n"
+            fs::read_to_string(staged(&d, "fun/look-a.css")).unwrap(),
+            "/* a look */\n"
         );
-        assert!(names(&staged(&d, "fun")).contains(&"theme-pixel.css".to_string()));
+        assert!(names(&staged(&d, "fun")).contains(&"look-a.css".to_string()));
         for name in names(&staged(&d, "fun")) {
-            assert!(!name.starts_with("theme-."), "{name}");
+            assert!(!name.starts_with("look-."), "{name}");
         }
     }
 

@@ -12,8 +12,8 @@ use millwright::check::{Decision, Precedent};
 use millwright::facts::{self, Factory};
 use millwright::marker::{self, Action};
 use millwright::tickets::Index;
-use millwright::{DELTA_MAX, HostStart, Report, sync};
-use model_client::{Prompt, Reply};
+use millwright::{DELTA_MAX, HostStart, NotStarted, Report, sync};
+use model_client::{NoReply, Prompt, Reply};
 use serde_json::Value;
 use tehas_ports::fake::{FakeSite, Fault, Faulty, IdentityOp, Op, TicketsOp, World};
 use tehas_ports::{
@@ -39,7 +39,7 @@ impl Prompt for Canned<'_> {
     fn name(&self) -> &str {
         "test-model"
     }
-    async fn ask(&self, ask: &str, schema: Option<&Value>) -> Result<Reply, String> {
+    async fn ask(&self, ask: &str, schema: Option<&Value>) -> Result<Reply, NoReply> {
         assert!(schema.is_none(), "millwright's answer is free text");
         self.asked.borrow_mut().push(ask.to_owned());
         (self.meanwhile)();
@@ -67,6 +67,7 @@ fn factory() -> Factory {
         // dave can write to the repository but is not on the list.
         allowed: vec!["alice".into(), "carol".into(), "scribe[bot]".into()],
         bot_id: None,
+        needs_spec: false,
     }
 }
 
@@ -431,10 +432,10 @@ async fn nothing_to_decide_asks_no_model() {
 struct NoHostStart;
 
 impl HostStart for NoHostStart {
-    async fn start(&self, project: &str, issue: u64) -> Result<(), String> {
-        Err(format!(
+    async fn start(&self, project: &str, issue: u64) -> Result<(), NotStarted> {
+        Err(NotStarted::Refused(format!(
             "{project}: #{issue}: this run starts nothing from the host"
-        ))
+        )))
     }
 }
 
@@ -442,13 +443,51 @@ impl HostStart for NoHostStart {
 #[derive(Default)]
 struct Host {
     asked: RefCell<Vec<(String, u64)>>,
-    fails: Option<String>,
+    fails: Option<NotStarted>,
 }
 
 impl HostStart for Host {
-    async fn start(&self, project: &str, issue: u64) -> Result<(), String> {
+    async fn start(&self, project: &str, issue: u64) -> Result<(), NotStarted> {
         self.asked.borrow_mut().push((project.to_owned(), issue));
         self.fails.clone().map_or(Ok(()), Err)
+    }
+}
+
+/// A factory of tehas 2.4 skips a host start of an issue without a spec block and says so in
+/// its log alone, so millwright leaves the issue to a person with the reason, park or no park,
+/// and starts nothing. With the block, or on an older factory, it starts as before.
+#[tokio::test(flavor = "current_thread")]
+async fn an_issue_without_a_spec_block_is_a_persons_where_the_factory_needs_one() {
+    let block = "```pi-spec v1\n{\"problem\": \"p\"}\n```\n";
+    let two = format!("{block}\n{block}");
+    for (needs_spec, text, with_marker, starts) in [
+        (true, "Add an export.", true, false),
+        (true, "Add an export.", false, false),
+        (true, "```pi-spec v1\nno json\n```", true, false),
+        (true, two.as_str(), true, false),
+        (true, block, true, true),
+        (false, "Add an export.", true, true),
+    ] {
+        let w = parked(world(), 7, with_marker).ticket(7, |t| t.text(text));
+        let s = site(&w);
+        let index = synced(&s, BASE).await;
+        let host = Host::default();
+        let f = Factory {
+            needs_spec,
+            ..factory()
+        };
+        let model = canned(RETRY);
+        millwright::run(&s, &Said::default(), &model, &index, &f, &host)
+            .await
+            .unwrap();
+        assert_eq!(host.asked.borrow().len(), usize::from(starts), "{text}");
+        let all = writes(&w);
+        let (_, said, _) = note_of(&all[0]).unwrap();
+        assert_eq!(said.contains("`pi-spec v1` block"), !starts, "{said}");
+        let left = all
+            .iter()
+            .any(|x| matches!(x, Write::Mark { mark, .. } if *mark == facts::LEFT_TO_PERSON));
+        assert_eq!(left, !starts, "{text}");
     }
 }
 
@@ -461,7 +500,7 @@ async fn a_failed_host_start_fails_the_run_and_marks_nothing() {
     let index = synced(&s, BASE).await;
     let model = canned(RETRY);
     let host = Host {
-        fails: Some("tehas start 7: exit 1".into()),
+        fails: Some(NotStarted::Refused("tehas start 7: exit 1".into())),
         ..Host::default()
     };
     let e = run(&s, &model, &index, &host).await.0.unwrap_err();
@@ -1985,16 +2024,11 @@ async fn two_edited_stops_of_one_sig_are_a_persons() {
 /// is not one without a marker.
 #[tokio::test(flavor = "current_thread")]
 async fn the_question_about_an_edited_stop_says_it_was_edited() {
-    for (approval, markers, says) in [
-        (facts::APPROVE, vec![park(7)], facts::EDITED_PARK_QUESTION),
-        (
-            facts::ASK_REFINE,
-            vec![park(7)],
-            facts::EDITED_PARK_REFINE_QUESTION,
-        ),
-        (facts::APPROVE, Vec::new(), facts::NO_PARK_QUESTION),
+    for (markers, says) in [
+        (vec![park(7)], facts::EDITED_PARK_QUESTION),
+        (Vec::new(), facts::NO_PARK_QUESTION),
     ] {
-        let w = told(approval, &[], &[(APP, markers, Some(Some("dave")))]);
+        let w = told(facts::APPROVE, &[], &[(APP, markers, Some(Some("dave")))]);
         let (_, _, report) = run_of(&w, APP, RETRY).await;
         assert_eq!(report.done, [(7, Action::Ask)]);
         let writes = writes(&w);

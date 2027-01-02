@@ -1,7 +1,10 @@
 //! The fixtures and stubs the workshop's test files share.
 
+use factory_read::{Cert, CertPin, HttpsRoad, KeyId, Keys, Pinned, Reader, Record, Writing};
 use queue::{Item, State};
 use serde_json::{Value, json};
+use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
 use std::sync::Mutex;
 use workshop_auth::Person;
 use workshop_sessions::{Input, Sink};
@@ -27,6 +30,14 @@ pub const JULES: Whose<'_> = Whose {
 pub fn person(login: &str, token: &str) -> Person {
     let number = format!("id-{login}");
     Person::signed_in(login.into(), number, token.into(), i64::MAX)
+}
+
+/// The good `handle` of a sign-in in a session's cookie, by both names that one
+/// has. A cookie names nobody at the workshop's own doors.
+pub fn cookie_of_a_handle(handle: &str) -> String {
+    ["industry_session", "__Host-industry_session"]
+        .map(|name| format!("{name}={handle}"))
+        .join("; ")
 }
 
 /// The grants the rigs give Obeya: every one a person's route asks, so
@@ -73,19 +84,6 @@ impl Sink for Quiet {
 pub fn page_file(name: &str) -> String {
     let path = std::path::Path::new(workshop::ASSETS_DIR).join(name);
     std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
-}
-
-/// The code in the frame page's script.
-pub fn code_in(page: &str) -> String {
-    let at = page.find("{code:\"").expect("a code in the page") + "{code:\"".len();
-    page[at..at + 64].to_owned()
-}
-
-pub fn frame_path(origin: &str, challenge: &str) -> String {
-    format!(
-        "/auth/frame?origin={}&challenge={challenge}",
-        workshop_auth::form(origin)
-    )
 }
 
 /// The made-up GitHub app's key, the one fixture the served programs'
@@ -173,4 +171,89 @@ where
     let status = answer.split(' ').nth(1).unwrap().parse().unwrap();
     let (_, body) = answer.split_once("\r\n\r\n").unwrap();
     (status, body.to_owned())
+}
+
+/// How the host has a factory read: its record, and the keys of the workshop's
+/// watch and console.
+pub struct Reads(testing::TestDir);
+
+/// The key of `reader`, made up, and its id.
+pub fn read_key(reader: Reader) -> (KeyId, String) {
+    let id = match reader {
+        Reader::Watch => "0a1b2c30",
+        Reader::Console => "0a1b2c31",
+        Reader::Session => "0a1b2c32",
+    };
+    let key = format!("tehasr_{id}_{}key", "made-up_".repeat(5));
+    (KeyId::new(id).unwrap(), key)
+}
+
+impl Reads {
+    /// The record of `factory` says MCP, as each factory's first does.
+    pub fn over_mcp(factory: &str) -> Reads {
+        let reads = Reads(testing::TestDir::new("workshop-reads"));
+        for folder in [reads.records(), reads.keys()] {
+            std::fs::create_dir(&folder).unwrap();
+            std::fs::set_permissions(&folder, PermissionsExt::from_mode(0o755)).unwrap();
+        }
+        let held = Writing::take_now(&reads.records(), factory).unwrap();
+        Record::first_mcp(&held, factory_read::Before::NoKey, chrono::Utc::now()).unwrap();
+        reads
+    }
+
+    pub fn records(&self) -> PathBuf {
+        self.0.join("records")
+    }
+
+    pub fn keys(&self) -> PathBuf {
+        self.0.join("keys")
+    }
+
+    /// `factory` as the watch reads it, with its MCP server at `url`.
+    pub fn factory(&self, factory: &str, url: &str) -> factory_read::Factory {
+        self.factory_of(Reader::Watch, factory, url)
+    }
+
+    /// The record of `factory` says MCP again.
+    pub fn go_back_to_mcp(&self, factory: &str) {
+        let held = Writing::take_now(&self.records(), factory).unwrap();
+        let without = factory_read::Features::Without;
+        Record::back_to_mcp(&held, without, chrono::Utc::now()).unwrap();
+    }
+
+    /// The same as `reader` reads it.
+    pub fn factory_of(&self, reader: Reader, factory: &str, url: &str) -> factory_read::Factory {
+        let mcp = (url.to_owned(), redact::Secret::new(testing::fake_mcp::KEY));
+        let (records, keys) = (self.records(), self.keys());
+        factory_read::Factory::new(records, factory, reader, keys, Some(mcp))
+    }
+
+    /// The record of `factory` says HTTPS from here on, at `fake`.
+    pub fn go_over_https(&self, factory: &str, fake: &testing::FakeRead) {
+        for reader in [Reader::Watch, Reader::Console] {
+            let (id, key) = read_key(reader);
+            let file = self.keys().join(reader.key_file(factory, &id));
+            settings::write_atomic(&file, key.as_bytes(), 0o600).unwrap();
+        }
+        let now = chrono::DateTime::from_timestamp(seconds(), 0).unwrap();
+        let cert = Cert {
+            pin: CertPin::new(&fake.pin).unwrap(),
+            made: now,
+            ends: now + chrono::TimeDelta::days(30),
+            certificate: String::new(),
+        };
+        let road = HttpsRoad {
+            at: fake.at,
+            pin: Some(Pinned::take(&cert, now).unwrap()),
+            waiting: None,
+            keys: Keys {
+                watch: read_key(Reader::Watch).0,
+                console: read_key(Reader::Console).0,
+                session: read_key(Reader::Session).0,
+            },
+            compared: now,
+        };
+        let held = Writing::take_now(&self.records(), factory).unwrap();
+        Record::https(factory, road).write(&held, now).unwrap();
+    }
 }

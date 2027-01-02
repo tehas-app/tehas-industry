@@ -1,15 +1,20 @@
 //! What the crates' tests share: the helper that writes a script and then
 //! runs it, a scratch directory that removes itself, a held port, a fake
 //! host that answers command lines and records them, and the runner of the
-//! scripts' Node tests, the way to a real Caddy, and the reading of a directory's files for a pure
+//! scripts' Node tests, the check that a reading takes time near a line's length, the way to a
+//! real Caddy, and the reading of a directory's files for a pure
 //! crate. With
 //! the `fakes` feature, the fake servers too: a factory's MCP server and a
-//! plain server that answers each path what the test gives it, and a paused
-//! clock that stands while real sockets are at work. One of each,
+//! plain server that answers each path what the test gives it, a paused
+//! clock that stands while real sockets are at work, and what stands round a
+//! workshop on a host ([`Units`]). One of each,
 //! so a test of any crate stands them in the same way. The fake GitHub is
 //! the adapter's own, `github_client::fake` behind its `fake` feature (I4
 //! slice 23); the host's commands meet tehas's fake site over a `World`
 //! instead (I4 slice 22c).
+//! With the `read` feature, a factory's read interface over TLS too.
+//! With the `read-commands` feature, the commands that such a factory has for it.
+//! With the `read-scenes` feature, the table that holds those commands to the factory's.
 //! With the `schema` feature, a check of JSON against the schemas in
 //! `api/`.
 //!
@@ -24,6 +29,7 @@
 //! no fork of the test process can hold it.
 
 mod caddy;
+mod calls;
 #[cfg(feature = "fakes")]
 mod clock;
 pub mod fake_host;
@@ -31,53 +37,52 @@ pub mod fake_host;
 pub mod fake_http;
 #[cfg(feature = "fakes")]
 pub mod fake_mcp;
+#[cfg(feature = "read")]
+mod fake_read;
 mod keep_rules;
+mod linear;
 pub mod node;
 #[cfg(feature = "fakes")]
 mod port;
+#[cfg(feature = "read-commands")]
+mod read_commands;
+#[cfg(feature = "read-scenes")]
+mod read_scenes;
 #[cfg(feature = "schema")]
 mod schema;
 #[cfg(feature = "fakes")]
-pub use port::Port;
+mod units;
+#[cfg(feature = "read")]
+pub use fake_read::{FakeRead, ReadScript, ReadSeen};
+#[cfg(feature = "fakes")]
+pub use port::{Door, Port};
+#[cfg(feature = "read-commands")]
+pub use read_commands::{ReadCert, ReadCommands, ReadStart, read_key};
+#[cfg(feature = "read-scenes")]
+pub use read_scenes::{
+    READ_COMMANDS, READ_STATES, ReadScene, ReadSeenScene, read_changes, read_commit, read_played,
+    read_scene, read_scenes, read_signs, read_stand_in, read_table, read_table_lacks, read_then,
+    read_unfit,
+};
 #[cfg(feature = "schema")]
 pub use schema::check;
 
 pub use caddy::{CADDY_REQUIRED, RealCaddy, real_caddy};
+pub use calls::calls_answered;
 #[cfg(feature = "fakes")]
 pub use clock::standing;
 pub use keep_rules::{Keeper, keeps_as_the_store_does};
+pub use linear::near_linear;
+#[cfg(feature = "fakes")]
+pub use units::{
+    ANSWERS, AS_ROOT, Sockets, Units, WITHIN, lacks_sandbox, own_address, sandboxed, signal,
+    until_said,
+};
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
-
-/// Runs the test `name` of this binary once more, in a process of its own that may
-/// open `files` files, and says false when it passed there. In that process it says
-/// true, and the test goes on. So the lower limit meets no other test, also where
-/// all run in one process.
-pub fn again_with_files(files: usize, name: &str) -> bool {
-    const CHILD: &str = "TESTING_AGAIN_WITH_FILES";
-    if std::env::var_os(CHILD).is_some_and(|n| n == name) {
-        return true;
-    }
-    let out = Command::new("/bin/sh")
-        .arg("-c")
-        .arg(format!("ulimit -Sn {files} && exec \"$0\" \"$@\""))
-        .arg(std::env::current_exe().unwrap())
-        .args(["--exact", name, "--nocapture"])
-        .env(CHILD, name)
-        .output()
-        .unwrap();
-    let said = String::from_utf8_lossy(&out.stdout);
-    assert!(
-        out.status.success() && said.contains("1 passed"),
-        "{}: {said}{}",
-        out.status,
-        String::from_utf8_lossy(&out.stderr)
-    );
-    false
-}
 
 /// Lets this process open `files` files at least, for a test with many
 /// connections in a shell that allows fewer. The limit is never lowered.
@@ -157,9 +162,17 @@ impl AsRef<std::ffi::OsStr> for TestDir {
     }
 }
 
+/// A process that the test started can write once more while the directory goes. The
+/// removal ends at a file that came behind it then, so it is begun again for a while.
 impl Drop for TestDir {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while let Err(e) = std::fs::remove_dir_all(&self.0)
+            && e.kind() == std::io::ErrorKind::DirectoryNotEmpty
+            && std::time::Instant::now() < until
+        {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
     }
 }
 

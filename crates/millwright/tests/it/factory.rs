@@ -26,7 +26,7 @@ if [ "$1" = gate ]; then
   case "$2" in
     "factory hold "*) cat "$STUB/gate.hold" 2>/dev/null ;;
     "factory disk "*) cat "$STUB/gate.disk" 2>/dev/null ;;
-    "factory clean "*) echo "freed 5 bytes" ;;
+    "factory clean "*) if [ -e "$STUB/gate.clean" ]; then cat "$STUB/gate.clean"; else echo "freed 5 bytes"; fi ;;
     "factory api "*) cat "$STUB/gate.api" 2>/dev/null ;;
     "status --json") cat "$STUB/gate.status" 2>/dev/null ;;
   esac
@@ -34,6 +34,7 @@ if [ "$1" = gate ]; then
 fi
 [ ! -e "$STUB/host-down" ] || { echo 'ssh: no route to host' >&2; exit 255; }
 cmd=${@: -1}
+if [ -e "$STUB/host.said" ]; then cat "$STUB/host.said"; cat "$STUB/host.said" >&2; exit "$(cat "$STUB/host.rc" 2>/dev/null || echo 0)"; fi
 # follow tails the logs until killed; here it reads them once.
 cmd=${cmd//tail -q -n0 -F/cat}
 cd "$STUB/home" && HOME=$STUB/home PATH=$STUB/hostbin:$PATH exec bash -c "$cmd"
@@ -494,6 +495,103 @@ fn the_factory_s_status_comes_on_with_no_secret() {
     );
 }
 
+/// What a read of the host brings is shown with every shape of secret hidden,
+/// on both ends, and plain lines as they were: a key block of several lines
+/// from its first line on, a line that does not end, and the token at the end
+/// of a very long one.
+#[test]
+fn the_host_s_lines_come_on_with_no_secret() {
+    let f = F::new();
+    let hidden = |text: &str, s: &redact::Sample| {
+        assert!(!s.shows_in(text), "{:?}: {text}", s.shape);
+        assert!(text.contains(redact::HIDDEN), "{:?}: {text}", s.shape);
+    };
+    for s in redact::secret_samples() {
+        f.put("host.said", &s.text);
+        let o = f.run(&["decisions"]);
+        assert_eq!(o.code, 0, "{:?}", s.shape);
+        hidden(&o.out, &s);
+        hidden(&o.err, &s);
+    }
+    let plain = format!("{}\n", redact::plain_lines().join("\n"));
+    f.put("host.said", &plain);
+    let o = f.run(&["decisions"]);
+    assert_eq!((o.out, o.err), (plain.clone(), plain));
+
+    let block = redact::secret_samples()
+        .into_iter()
+        .find(|s| s.shape == redact::Shape::PrivateKey)
+        .unwrap();
+    f.put(
+        "host.said",
+        &format!("{}\n{}", "word ".repeat(9000), block.text),
+    );
+    let o = f.run(&["park-evidence", "12"]);
+    let at = o.out.find("== failing checks").unwrap();
+    hidden(&o.out[at..], &block);
+    assert_eq!(o.out[at..].matches("BEGIN").count(), 0);
+    assert_eq!(o.out[at..].matches(redact::HIDDEN).count(), 1);
+}
+
+/// A read that broke off, by ssh's loss of the host or a signal that ended
+/// the host's command, shows what had come, masked, but for a line that did
+/// not end: that may be the first half of a secret, which no mask knows. It
+/// is never a section with nothing under it.
+#[test]
+fn what_came_before_a_read_broke_off_is_shown_with_no_half_of_a_secret() {
+    let f = F::new();
+    let whole = redact::secret_samples().swap_remove(0);
+    f.put("host.said", &format!("one\n{}\ntoken ghp_hal", whole.text));
+    for (rc, why) in [
+        (
+            "255",
+            "ssh ended with 255: the host was not reached, or was lost",
+        ),
+        ("137", "signal 9 ended it"),
+    ] {
+        f.put("host.rc", rc);
+        let o = f.run(&["decisions"]);
+        assert_eq!(o.code, 1, "{rc}");
+        let shown = format!("one\nfound {} in the log\n", redact::HIDDEN);
+        let left_out = "(a line that did not end is left out)\n";
+        assert_eq!(o.out, format!("{shown}{left_out}"), "{rc}");
+        assert!(
+            o.err.starts_with(&format!("{shown}{left_out}")),
+            "{}",
+            o.err
+        );
+        assert!(o.err.contains(why), "{}", o.err);
+        let o = f.run(&["park-evidence", "12"]);
+        assert_eq!(o.code, 2, "{rc}");
+        let under = format!("{shown}{left_out}NOT READ TO THE END: {why}\n");
+        assert_eq!(o.out.matches(&under).count(), 1, "{}", o.out);
+    }
+}
+
+/// The gate's last lines, `disk` and `clean` over MCP, and `clean`'s over
+/// ssh: hidden before they are cut to the last 60, so a block whose first
+/// line is cut off is hidden too.
+#[test]
+fn the_last_lines_of_disk_and_clean_come_on_with_no_secret() {
+    let f = F::new();
+    f.mcp(&["MW_GATE=gate"]);
+    for s in redact::secret_samples() {
+        for (file, args) in [("gate.disk", ["disk"]), ("gate.clean", ["clean"])] {
+            f.put(file, &s.text);
+            let o = f.run(&args);
+            assert_eq!(o.code, 0, "{}", o.err);
+            assert!(!s.shows_in(&o.out), "{args:?} {:?}: {}", s.shape, o.out);
+            assert!(o.out.contains(redact::HIDDEN), "{args:?} {:?}", s.shape);
+        }
+    }
+    let line = "TWFkZVVwS2V5Qm9keU5vdEFSZWFsS2V5QXRBbGwwMDAw\n";
+    let begin = "-----BEGIN RSA PRIVATE KEY-----\n";
+    f.put("gate.disk", &format!("{begin}{}freed 1\n", line.repeat(70)));
+    let o = f.run(&["disk"]);
+    assert!(!o.out.contains(line.trim_end()), "{}", o.out);
+    assert_eq!(o.out.lines().last(), Some("freed 1"));
+}
+
 #[test]
 fn bare_status_names_the_traits_with_no_file() {
     let f = F::new();
@@ -598,6 +696,21 @@ fn park_evidence_reads_the_disk_and_the_runs_and_fails_closed_on_github() {
     assert_eq!(o.out.lines().nth(1), Some("disk unknown"));
 }
 
+/// A host that ssh does not reach gives no checks, and says so: it does not
+/// read as a run with nothing to show.
+#[test]
+fn park_evidence_says_of_the_failing_checks_that_the_host_was_not_reached() {
+    let f = F::new();
+    f.put("host-down", "");
+    let o = f.run(&["park-evidence", "12"]);
+    assert_eq!(o.code, 2, "{}", o.err);
+    let not = "NOT READ TO THE END: ssh ended with 255: the host was not reached, or was lost";
+    let at = o.out.find("== failing checks").unwrap();
+    let sections: Vec<&str> = o.out[at..].lines().collect();
+    assert_eq!(sections.len(), 4, "{sections:?}");
+    assert_eq!([sections[1], sections[3]], [not, NOT_READ]);
+}
+
 #[test]
 fn park_evidence_names_the_failing_lines_of_the_newest_run() {
     let f = F::new();
@@ -635,6 +748,13 @@ echo "gitdir: /work/.git/worktrees/{tree}" >.git"#
     assert!(made.status.success(), "{made:?}");
 }
 
+/// The lines of `park-evidence 12` from the failing checks on.
+fn evidence(f: &F) -> Vec<String> {
+    let o = f.run(&["park-evidence", "12"]);
+    let at = o.out.find("== failing checks").unwrap();
+    o.out[at..].lines().map(|l| l.trim().to_owned()).collect()
+}
+
 /// No verb starts a program in a workspace that a cycle left. Every verb is
 /// run, over a host that has such a workspace of each driver.
 #[test]
@@ -670,6 +790,17 @@ fn no_verb_starts_a_program_in_a_kept_workspace() {
         assert!(sent.contains("tehas/work/*-12"), "{sent}");
         assert_eq!(f.read("started.log"), "", "{sent}");
     }
+}
+
+#[test]
+fn park_evidence_names_the_failing_lines_of_the_lean_drivers_record() {
+    let f = F::new();
+    f.put("home/tehas/logs/work-12-1.jsonl", "{}\n");
+    f.put(
+        "home/tehas/work/acme-web-12/.pi/lean-state/12.json",
+        r#"{"schema":1,"issue":12,"steps":[{"state":"ci","outcome":{"kind":"red","reason":"full tier\nFAILED: test/a_test.sh: one\nmore"}}]}"#,
+    );
+    assert_eq!(evidence(&f)[2], "1 FAILED: test/a_test.sh: one");
 }
 
 #[test]

@@ -10,19 +10,30 @@ publish.workspace = true
 [features]
 # The fake MCP server and the plain fake server. Behind a
 # feature so a crate that needs none of them builds no HTTP server.
-# The check of JSON against a schema in api/.
-schema = ["dep:serde_json"]
 fakes = ["dep:bytes", "dep:http-body-util", "dep:hyper", "dep:hyper-util", "dep:serde_json", "dep:tokio"]
+# The check of JSON against a schema in api/.
+schema = ["dep:regex", "dep:serde_json"]
+# The commands of a factory's read interface, and the table of scenes that holds them
+# to the factory's programs.
+read-commands = ["dep:chrono", "dep:serde_json"]
+read-scenes = ["read-commands", "schema", "dep:serde"]
+# A factory's read interface over TLS, for those who read one.
+read = ["fakes", "dep:rustls", "dep:tokio-rustls"]
 
 [dependencies]
-# A terminal of a test's own ([`terminal`]).
-nix = { workspace = true, features = ["fs", "term"] }
+# A terminal of a test's own ([`terminal`]), and the processor time of a thread.
+nix = { workspace = true, features = ["fs", "term", "time"] }
 bytes = { workspace = true, optional = true }
+chrono = { workspace = true, optional = true }
 http-body-util = { workspace = true, optional = true }
 hyper = { workspace = true, optional = true }
 hyper-util = { workspace = true, optional = true }
+regex = { workspace = true, optional = true }
+rustls = { workspace = true, optional = true }
+serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true }
+tokio-rustls = { workspace = true, optional = true }
 
 [lints]
 workspace = true

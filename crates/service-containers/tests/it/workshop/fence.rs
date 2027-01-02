@@ -1,6 +1,8 @@
 //! The network fence of the workshop's container: which user reaches what,
 //! when `create` loads it, and what stops where it cannot be loaded.
 
+use service_containers::{NFTABLES_BOUND, nftables_unavailable};
+
 use super::rows::{
     API, BACKLOG, SETTINGS, WEB, after, first, id, millwright_says, next, pin, pin_is, rows_world,
 };
@@ -71,6 +73,7 @@ fn each_fenced_user_reaches_its_own_addresses_and_ports_alone() {
         [
             "ip daddr 127.0.0.1 tcp dport 47810 accept",
             "ip daddr 192.0.2.1 tcp dport 80 accept",
+            "ip daddr 192.0.2.1 tcp dport 8483 accept",
             "counter reject",
         ]
     );
@@ -203,8 +206,7 @@ fn the_annexes_port_is_open_to_all_but_the_fenced() {
     }
     let w = full_world();
     let f = made_anew(&w);
-    let on = service_containers::workshop::ServedBy::Program;
-    crate::program::run_served_by(on, &f, &w).unwrap();
+    crate::program::run_on(&f, &w).unwrap();
     let text = f.input_of(FENCE).unwrap();
     assert!(!text.contains("811"), "the fence names the port: {text}");
     // The kernel's `reject` is a module, as above.
@@ -637,7 +639,7 @@ fn the_words_of_the_container_stand_in_quotes() {
             said: words.to_owned(),
         })
     });
-    let line = service_containers::nftables_unavailable(&f).unwrap();
+    let line = nftables_unavailable(&f, NFTABLES_BOUND).unwrap();
     let quoted = format!("(the container said \"{words}\"). Nothing was changed");
     assert!(line.contains(&quoted), "{line}");
 }
@@ -662,7 +664,7 @@ fn only_a_clear_no_says_that_the_workshop_cannot_have_nftables() {
     ] {
         let f = running();
         f.answer(&["--download-only"], code, "");
-        let said = service_containers::nftables_unavailable(&f);
+        let said = nftables_unavailable(&f, NFTABLES_BOUND);
         assert_eq!(said.is_some(), clear, "{code}: {said:?}");
         if let Some(line) = said {
             assert!(line.contains("nftables"), "{line}");
@@ -673,7 +675,7 @@ fn only_a_clear_no_says_that_the_workshop_cannot_have_nftables() {
     // No workshop: it is asked nothing.
     let none = fake();
     fresh(&none);
-    assert_eq!(service_containers::nftables_unavailable(&none), None);
+    assert_eq!(nftables_unavailable(&none, NFTABLES_BOUND), None);
     assert!(!none.every_line().iter().any(|l| l.contains("nft")));
 }
 
@@ -686,7 +688,7 @@ fn the_question_for_nftables_ends_in_time_and_installs_nothing() {
     let f = fake();
     f.port()
         .machine(&Target::Service(ON), provision::Presence::Running);
-    service_containers::nftables_unavailable(&f);
+    nftables_unavailable(&f, NFTABLES_BOUND);
     let asked = f.port().calls().into_iter().find_map(|c| match c {
         provision::Call::Exec(_, run, _) => run.cmd.args().last().cloned(),
         _ => None,

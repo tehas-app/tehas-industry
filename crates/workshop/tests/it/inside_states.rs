@@ -1,8 +1,7 @@
-//! The workshop's answers and the Interface's program's, in the states in which
-//! a page looks different: a ticket that runs, one that asks something, one that
-//! is held, names that have to be escaped, and so on. The states are those that
-//! the templates tell apart. How the two may differ is the one list of
-//! `inside_routes.rs`.
+//! The answers of the Interface's program over this workshop, in the states in
+//! which a page looks different: a ticket that runs, one that asks something, one
+//! that is held, names that have to be escaped, and so on. The states are those
+//! that the templates tell apart. How each call is answered is recorded.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -19,11 +18,9 @@ use workshop_sync::ticket_chat::Fut;
 use workshop_sync::{ChatKind, Floor, GatePlace, Whose};
 
 use crate::annex_door::settings_with;
-use crate::inside::{ACCOUNT, PERSON, Workshop};
-use crate::inside_routes::{
-    Both, FAILED_SIGN_IN, Got, Known, Met, PRESS_AWAITED, VIEW_KEEPS_ITS_QUERY, VIEW_NOT_THEIRS,
-    VIEW_OF_NOTHING_THEIRS, Who, request_of,
-};
+use crate::inside::{ACCOUNT, PERSON, Workshop, live_line};
+use crate::inside_recorded::Recorded;
+use crate::inside_routes::{Front, Got, Question, Who, host, press_in_doubt, request_of};
 use crate::inside_state_boards::{NOBODYS, know_nobodys};
 use crate::pages_frozen::{BAD, ODD};
 use crate::ports_fake;
@@ -47,76 +44,45 @@ pub(crate) const NASTY: &str = "zebra \"'><b>&amp;</script><!-- \u{e4}";
 /// The same of what is no factory's, as a model, a pool or an annex is.
 const NASTY_OF_ALL: &str = "quagga \"'><b>&amp;</script><!-- \u{e4}";
 
-/// What the two say of one state, and which words were met.
+/// What the program says of some states.
 #[derive(Default)]
 pub(crate) struct Found {
+    /// Every body, drawn pages among them.
     said: String,
-    asked: usize,
-    /// How the two differed, and which of the known differences were met.
-    wrong: String,
-    known: Met,
-    /// Those that these states alone may meet.
-    aside: Vec<&'static Known>,
-}
-
-/// Asks both for `path`, once: an answer that wavers is a difference.
-pub(crate) async fn same(
-    both: &mut Both,
-    (site, f): (Site, &str),
-    (handler, method, path): (Handler, &str, &str),
-    more: &[(&str, &str)],
-    cookies: &[Option<String>; 2],
-) -> [Got; 2] {
-    let asked = (handler, method, path);
-    both.ask_at((site, f), asked, cookies, more).await
+    recorded: Recorded,
 }
 
 impl Found {
-    /// Keeps the two answers `got` to `who`, and looks at each: where [`TOLD`]
-    /// stands, and that a page has no text of somebody else's as it is.
-    pub(crate) fn keep(&mut self, who: Who, got: &[Got; 2]) {
-        for (side, got) in ["workshop", "program"].into_iter().zip(got) {
-            self.said += &got.body;
-            let page = got.headers.iter().any(|(_, v)| v.starts_with("text/html"));
-            for text in [NASTY, NASTY_OF_ALL, BAD, LABEL] {
-                let raw = text.split('&').next().unwrap();
-                assert!(
-                    !page || !got.body.contains(raw),
-                    "{raw} by the {side}: {got:?}"
-                );
-            }
-            let whole = format!("{got:?}");
-            if matches!(who, Who::Stranger | Who::Nobody) && whole.contains(TOLD) {
-                panic!("TOLD {who:?} by the {side}: {whole}");
-            }
+    /// Keeps the answer `got` to `who`, and looks at it: where [`TOLD`] stands, and
+    /// that a page has no text of somebody else's as it is.
+    pub(crate) fn keep(&mut self, who: Who, got: &Got) {
+        self.said += &got.body;
+        let page = got.headers.iter().any(|(_, v)| v.starts_with("text/html"));
+        for text in [NASTY, NASTY_OF_ALL, BAD, LABEL] {
+            let raw = text.split('&').next().unwrap();
+            assert!(!page || !got.body.contains(raw), "{raw}: {got:?}");
         }
-        self.asked += 1;
+        let whole = format!("{got:?}");
+        if matches!(who, Who::Stranger | Who::Nobody) && whole.contains(TOLD) {
+            panic!("TOLD {who:?}: {whole}");
+        }
     }
 
-    /// All was asked of `both`.
-    pub(crate) async fn over(&mut self, both: Both) {
-        self.wrong += &both.wrong;
-        self.known.extend(both.met);
-        self.aside.extend(both.aside);
-        both.program.stop().await;
+    /// All was asked of `front`.
+    pub(crate) async fn over(&mut self, front: Front) {
+        self.recorded.extend(front.recorded);
+        front.program.stop().await;
     }
 
-    /// The two said the same, and each difference that these states may meet is
-    /// still there, on each of its routes.
-    pub(crate) fn same(&self) {
-        self.same_but(|known| known.gone(&self.known));
+    /// What `more` found, after what is here.
+    pub(crate) fn extend(&mut self, more: Found) {
+        self.said += &more.said;
+        self.recorded.extend(more.recorded);
     }
 
-    /// The same where only the routes `asked` were asked.
-    pub(crate) fn same_on(&self, asked: &[Handler]) {
-        self.same_but(|known| known.gone_of(asked, &self.known));
-    }
-
-    fn same_but(&self, gone: impl Fn(&Known) -> Option<String>) {
-        let (asked, wrong) = (self.asked, &self.wrong);
-        assert!(wrong.is_empty(), "of {asked} answers:\n{wrong}");
-        let gone: BTreeSet<_> = self.aside.iter().filter_map(|known| gone(known)).collect();
-        assert!(gone.is_empty(), "no more: {gone:#?}");
+    /// Each answer is as the recording `name` has it.
+    pub(crate) fn is(&self, name: &str) {
+        self.recorded.is(name);
     }
 
     /// Each of `words` was drawn at least once: one that is not is a state that
@@ -163,7 +129,7 @@ fn moment() -> String {
 impl Floor for Floors {
     fn status<'a>(&'a self, _: &'a str, _: GatePlace) -> Fut<'a, factory_api::Status> {
         Box::pin(async {
-            // One moment for both, whenever each asks.
+            // One moment, whenever it is asked for.
             let since = "2026-11-04T09:00:00Z";
             let status = json!({
                 "api": 1, "time": moment(), "age": 1, "stale": false, "state": "pass",
@@ -351,22 +317,22 @@ pub(crate) fn queue_of(title: impl Fn(u64) -> String) -> View {
     view
 }
 
-/// Both in front of a factory whose commands answer as [`Floors`] says.
-pub(crate) async fn with_floors(who: Who) -> Both {
-    let both = Both::of(who).await;
-    let app = &both.r.w.app;
+/// The program in front of a factory whose commands answer as [`Floors`] says.
+pub(crate) async fn with_floors(who: Who) -> Front {
+    let front = Front::of(who).await;
+    let app = &front.r.w.app;
     app.keep_floor(Arc::new(Floors), Arc::default());
     app.board().answer_read(FACTORY, true);
-    let world = both.r.world.clone();
+    let world = front.r.world.clone();
     let may = tehas_ports::Standing::Write;
     let _ = world.with_account("person-2", AccountKind::Person, may);
-    both
+    front
 }
 
-/// Both in front of the tickets of [`tickets`].
-async fn with_tickets(who: Who) -> Both {
-    let both = with_floors(who).await;
-    let r = &both.r;
+/// The program in front of the tickets of [`tickets`].
+async fn with_tickets(who: Who) -> Front {
+    let front = with_floors(who).await;
+    let r = &front.r;
     let app = &r.w.app;
     let all = tickets();
     for v in &all {
@@ -410,23 +376,23 @@ async fn with_tickets(who: Who) -> Both {
         at: net::now(),
     };
     store.set_pending(FACTORY, PENDING, &press).unwrap();
-    both
+    front
 }
 
 /// A ticket in each state, by whoever may give the factory work, whoever may
 /// read it alone, and by those who may not: its data on every site, with the
 /// buttons that the state offers and why one may not be pressed.
 #[tokio::test]
-async fn a_ticket_is_the_same_from_both_in_every_state() {
+async fn a_ticket_is_answered_as_recorded_in_every_state() {
     let mut found = Found::default();
     let mut buttons = BTreeMap::new();
     let numbers = tickets();
     let numbers = numbers.iter().map(|v| v["number"].as_u64().unwrap());
     let numbers: Vec<u64> = numbers.chain([NOWHERE]).collect();
     for who in EVERYBODY {
-        let mut both = with_tickets(who).await;
+        let mut front = with_tickets(who).await;
         for site in Site::ALL {
-            let cookies = both.cookies(site).await;
+            let cookie = front.cookie(site).await;
             for route in core_routes(site) {
                 use Handler::{ChatTicketPage, HostTicketPage, ShellTicketPage, TicketJson};
                 let of_ticket = [ChatTicketPage, HostTicketPage, ShellTicketPage, TicketJson];
@@ -437,11 +403,11 @@ async fn a_ticket_is_the_same_from_both_in_every_state() {
                 let shape = shape.replace("{factory}", FACTORY);
                 for n in &numbers {
                     let path = shape.replace("{n}", &n.to_string());
-                    let asked = (route.handler, "GET", path.as_str());
-                    let got = same(&mut both, (site, FACTORY), asked, &[], &cookies).await;
+                    let asked = ("GET", path.as_str());
+                    let got = front.ask_at((site, FACTORY), asked, &cookie, &[]).await;
                     found.keep(who, &got);
-                    if route.handler == TicketJson && got[0].status == 200 {
-                        let v: Value = serde_json::from_str(&got[0].body).unwrap();
+                    if route.handler == TicketJson && got.status == 200 {
+                        let v: Value = serde_json::from_str(&got.body).unwrap();
                         let seen = buttons
                             .entry((format!("{who:?}"), *n))
                             .or_insert(Value::Null);
@@ -450,9 +416,9 @@ async fn a_ticket_is_the_same_from_both_in_every_state() {
                 }
             }
         }
-        found.over(both).await;
+        found.over(front).await;
     }
-    found.same();
+    found.is("a_ticket_in_every_state");
     let offered = |who: Who, n: u64| -> Vec<String> {
         let all = buttons[&(format!("{who:?}"), n)].as_array().unwrap().iter();
         let on = all.filter(|a| a["enabled"] == true);
@@ -500,15 +466,15 @@ async fn a_ticket_is_the_same_from_both_in_every_state() {
 
 // --- the sign-in ----------------------------------------------------------------
 
-/// A sign-in that fails, as a browser asks for it and as a program does.
+/// A sign-in that fails, as a program asks for it and as a browser does, which reads
+/// the same sentence on a page with a way to sign in again.
 #[tokio::test]
-async fn a_failed_sign_in_is_the_same_from_both() {
+async fn a_failed_sign_in_says_why() {
     let mut found = Found::default();
     for who in [Who::Operator, Who::Nobody] {
-        let mut both = Both::of(who).await;
-        both.aside = &[&FAILED_SIGN_IN];
+        let mut front = Front::of(who).await;
         for site in Site::ALL {
-            let cookies = both.cookies(site).await;
+            let cookie = front.cookie(site).await;
             for route in core_routes(site) {
                 use Handler::{AuthCallback, AuthFrame, AuthPass, AuthTake};
                 if ![AuthCallback, AuthFrame, AuthPass, AuthTake].contains(&route.handler) {
@@ -523,19 +489,31 @@ async fn a_failed_sign_in_is_the_same_from_both() {
                     "?to=%2F%2Felsewhere.example&code=c",
                     "?nonce=%3Cb%3E&back=https%3A%2F%2Felsewhere.example%2F",
                 ] {
-                    for accept in ["text/html,application/xhtml+xml", "application/json"] {
-                        let path = format!("{at}{query}");
-                        let asked = (route.handler, "GET", path.as_str());
+                    let path = format!("{at}{query}");
+                    let mut two = Vec::new();
+                    for accept in ["application/json", "text/html,application/xhtml+xml"] {
                         let more = [("accept", accept)];
-                        let got = same(&mut both, (site, FACTORY), asked, &more, &cookies).await;
+                        let asked = ("GET", path.as_str());
+                        let got = front.ask_at((site, FACTORY), asked, &cookie, &more).await;
                         found.keep(Who::Operator, &got);
+                        two.push(got);
                     }
+                    let what = format!("{who:?} {site:?} {path}: {two:?}");
+                    assert_eq!(two[0].status, two[1].status, "{what}");
+                    assert!(two[0].status >= 400, "{what}");
+                    let title: Value = serde_json::from_str(&two[0].body).unwrap();
+                    let title = title["title"].as_str().unwrap();
+                    let page = title.replace('\'', "&#39;");
+                    assert!(two[1].body.contains(&page), "{what}");
+                    // A host that has no such step has no way to begin it either.
+                    let again = two[1].body.contains("class=\"signin-button\"");
+                    assert_eq!(again, two[0].status == 400, "{what}");
                 }
             }
         }
-        found.over(both).await;
+        found.over(front).await;
     }
-    found.same();
+    found.is("a_failed_sign_in");
 }
 
 // --- names ----------------------------------------------------------------------
@@ -543,13 +521,13 @@ async fn a_failed_sign_in_is_the_same_from_both() {
 /// Every name and text that somebody else writes, as one that has to be escaped,
 /// on every page and in all that a page reads.
 #[tokio::test]
-async fn odd_names_are_escaped_the_same_by_both() {
+async fn odd_names_are_escaped() {
     let mut found = Found::default();
     for who in EVERYBODY {
-        let mut both = with_tickets(who).await;
-        odd_board(&both).await;
+        let mut front = with_tickets(who).await;
+        odd_board(&front).await;
         for site in Site::ALL {
-            let cookies = both.cookies(site).await;
+            let cookie = front.cookie(site).await;
             for route in core_routes(site) {
                 if !route.registration.methods.admits("GET") || route.handler == Handler::Events {
                     continue;
@@ -561,14 +539,14 @@ async fn odd_names_are_escaped_the_same_by_both() {
                     .replace("{id}", "1")
                     .replace("{part}", "obeya")
                     .replace("{view}", "room");
-                let asked = (route.handler, "GET", path.as_str());
-                let got = same(&mut both, (site, FACTORY), asked, &[], &cookies).await;
+                let asked = ("GET", path.as_str());
+                let got = front.ask_at((site, FACTORY), asked, &cookie, &[]).await;
                 found.keep(who, &got);
             }
         }
-        found.over(both).await;
+        found.over(front).await;
     }
-    found.same();
+    found.is("odd_names");
     found.met(&["zebra &quot;&#39;&gt;&lt;b&gt;&amp;amp;&lt;/script&gt;"]);
 }
 
@@ -598,7 +576,7 @@ pub(crate) fn odd(v: Value, of_factory: bool) -> Value {
 }
 
 /// `used` with as many models as there are colours: which of more go without one
-/// hangs on what each of the two has drawn before.
+/// hangs on what was drawn before.
 pub(crate) fn few_models(mut used: Value) -> Value {
     for rows in used.as_object_mut().unwrap().values_mut() {
         if let Some(rows) = rows.as_array_mut() {
@@ -613,9 +591,9 @@ pub(crate) fn few_models(mut used: Value) -> Value {
 }
 
 /// Odd names and texts, in all that the board holds of the factory.
-async fn odd_board(both: &Both) {
+async fn odd_board(front: &Front) {
     use crate::pages_frozen::{acts, full_status, full_usage};
-    let app = &both.r.w.app;
+    let app = &front.r.w.app;
     app.draw_at(crate::pages_frozen::NOW);
     app.set_status(serde_json::from_value(odd(full_status(), false)).unwrap());
     let now = crate::pages_frozen::NOW;
@@ -642,7 +620,7 @@ async fn odd_board(both: &Both) {
     let text = format!(
         "What waits:\n\n- #9 https://github.com/{REPO}/pull/9 {NASTY} choices: {NASTY} | Leave it\n"
     );
-    let store = &both.r.w.store;
+    let store = &front.r.w.store;
     let mut held = store.waits(FACTORY).unwrap();
     held.record(workshop_sessions::waits_of(&text, net::now()));
     store.set_waits(FACTORY, &held).unwrap();
@@ -654,19 +632,19 @@ async fn odd_board(both: &Both) {
 /// what it shows, and each press from a window without control, which names who
 /// has it.
 #[tokio::test]
-async fn a_window_without_control_is_told_the_same_by_both() {
+async fn a_window_without_control_is_told_who_has_it() {
     let mut found = Found::default();
     for who in EVERYBODY {
-        let mut both = Both::of(who).await;
-        let app = &both.r.w.app;
+        let mut front = Front::of(who).await;
+        let app = &front.r.w.app;
         app.board().paused(FACTORY, format!("the board: {NASTY}"));
         app.note(FACTORY, NASTY);
-        let cookies = both.cookies(Site::Chat).await;
+        let cookie = front.cookie(Site::Chat).await;
         let here = (Site::Chat, FACTORY);
         let first = [("x-viewer", "w9123456789abcdef01234567")];
         let take = format!("/api/{FACTORY}/control");
-        let asked = (Handler::Control, "POST", take.as_str());
-        let got = both.ask_at(here, asked, &cookies, &first).await;
+        let asked = ("POST", take.as_str());
+        let got = front.ask_at(here, asked, &cookie, &first).await;
         found.keep(who, &got);
         for route in core_routes(Site::Chat) {
             let path = route.registration.prefix.as_str();
@@ -676,8 +654,7 @@ async fn a_window_without_control_is_told_the_same_by_both() {
             let posts = route.registration.methods.admits("POST");
             let path = path.replace("{factory}", FACTORY).replace("{id}", "1");
             if !posts {
-                let asked = (route.handler, "GET", path.as_str());
-                let got = same(&mut both, here, asked, &[], &cookies).await;
+                let got = front.ask_at(here, ("GET", &path), &cookie, &[]).await;
                 found.keep(who, &got);
                 continue;
             }
@@ -689,15 +666,14 @@ async fn a_window_without_control_is_told_the_same_by_both() {
                 r#"{"issue": 1260}"#,
                 r#"{"kind": "pin", "pin": {"issue": 9}, "at": 0}"#,
             ] {
-                both.says = says;
-                let asked = (route.handler, "POST", path.as_str());
-                let got = same(&mut both, here, asked, &[], &cookies).await;
+                front.says = says;
+                let got = front.ask_at(here, ("POST", &path), &cookie, &[]).await;
                 found.keep(who, &got);
             }
         }
-        found.over(both).await;
+        found.over(front).await;
     }
-    found.same();
+    found.is("a_window_without_control");
     found.met(&[
         "\"status\":423",
         "has control of this chat.",
@@ -740,8 +716,8 @@ fn copies_in(dir: &Path) -> PathBuf {
     views
 }
 
-/// Both in front of a factory with Obeya, a copy of whose views is vouched for.
-async fn with_views(who: Who, dir: &TestDir) -> Both {
+/// The program in front of a factory with Obeya, a copy of whose views is vouched for.
+async fn with_views(who: Who, dir: &TestDir) -> Front {
     let _ = settings_with(dir, &[], None);
     let repo = dir.join("repo");
     std::fs::write(repo.join("release.pub"), b"key").unwrap();
@@ -754,25 +730,20 @@ async fn with_views(who: Who, dir: &TestDir) -> Both {
     // Nothing here asks at the door.
     let door = std::net::SocketAddr::from(([127, 0, 0, 1], 9));
     let w = Workshop::read_with_lists(&[FACTORY], ViewListAnnexes::of(&s, &repo), door).await;
-    w.0.app.annex_views_in(views.clone());
-    Both::in_front_of(w, who, &views).await
+    w.app.annex_views_in(views.clone());
+    Front::in_front_of(w, who, &views).await
 }
 
 /// The page that frames a view, the bar that leads to it or frames one itself,
 /// and the view's own files.
 #[tokio::test]
-async fn a_framed_view_is_the_same_from_both() {
+async fn a_framed_view_opens_for_whom_it_is() {
     let mut found = Found::default();
     for who in EVERYBODY {
         let dir = TestDir::new("inside-states-views");
-        let mut both = with_views(who, &dir).await;
-        both.aside = &[
-            &VIEW_KEEPS_ITS_QUERY,
-            &VIEW_NOT_THEIRS,
-            &VIEW_OF_NOTHING_THEIRS,
-        ];
-        let cookies = both.cookies(Site::Landing).await;
-        let at = |f: &str| (Site::Landing, f.to_owned());
+        let mut front = with_views(who, &dir).await;
+        let cookie = front.cookie(Site::Landing).await;
+        let here = (Site::Landing, FACTORY);
         for path in [
             "/v/obeya/room".to_owned(),
             format!("/v/obeya/room?factory={FACTORY}"),
@@ -783,23 +754,12 @@ async fn a_framed_view_is_the_same_from_both() {
             format!("/v/obeya/wall?factory={FACTORY}"),
             format!("/v/obeya/hall?factory={FACTORY}"),
             format!("/v/memo/room?factory={FACTORY}"),
+            "/".to_owned(),
+            format!("/factory/{FACTORY}"),
+            format!("/factory/{FACTORY}/milestones"),
+            format!("/f/{FACTORY}/t/9"),
         ] {
-            let (site, f) = at(FACTORY);
-            let asked = (Handler::ViewPage, "GET", path.as_str());
-            let got = same(&mut both, (site, &f), asked, &[], &cookies).await;
-            found.keep(who, &got);
-        }
-        for (handler, path) in [
-            (Handler::Landing, "/".to_owned()),
-            (Handler::FactoryPage, format!("/factory/{FACTORY}")),
-            (
-                Handler::MilestonesPage,
-                format!("/factory/{FACTORY}/milestones"),
-            ),
-            (Handler::ShellTicketPage, format!("/f/{FACTORY}/t/9")),
-        ] {
-            let asked = (handler, "GET", path.as_str());
-            let got = same(&mut both, (Site::Landing, FACTORY), asked, &[], &cookies).await;
+            let got = front.ask_at(here, ("GET", &path), &cookie, &[]).await;
             found.keep(who, &got);
         }
         let site = "obeya-view.example.org";
@@ -812,16 +772,13 @@ async fn a_framed_view_is_the_same_from_both() {
             "/_v/0000000000000000/plugin/room/dist/view/room.js",
         ] {
             for more in [&[][..], &[("sec-fetch-mode", "navigate")]] {
-                let asked = (Handler::ViewPage, "GET", path);
-                let got = both
-                    .ask_on((site, FACTORY), asked, &[None, None], more)
-                    .await;
-                found.keep(Who::Operator, &got);
+                let got = front.ask_on(site, ("GET", path), &None, more).await;
+                found.keep(Who::Operator, &got.got);
             }
         }
-        found.over(both).await;
+        found.over(front).await;
     }
-    found.same();
+    found.is("a_framed_view");
     found.met(&[
         "<tehas-plugin-view class=\"plugin-page-view\"",
         "<tehas-plugin-view class=\"shell-nav-view\"",
@@ -842,19 +799,18 @@ pub(crate) fn good(handler: Handler) -> &'static str {
     }
 }
 
-/// Asks both for every route of each site, by the first method that it takes, of
-/// each of `names` where it is of one factory and else once. The sign-out is left out,
-/// which ends the sign-in of the rest. Each press says what is taken of who may press.
-/// Gives the two answers at each route of [`FACTORY`].
+/// Asks for every route of each site, by the first method that it takes, of each of
+/// `names` where it is of one factory and else once. The sign-out is left out, which
+/// ends the sign-in of the rest. Each press says what is taken of who may press.
+/// Gives the answers at each route of one factory, one for each name.
 pub(crate) async fn whole(
     found: &mut Found,
-    both: &mut Both,
-    cookies: &[[Option<String>; 2]; 3],
+    front: &mut Front,
+    cookies: &[Option<String>; 3],
     names: &[&str],
-) -> BTreeMap<String, [Got; 2]> {
-    let who = both.who;
-    let mut said = BTreeMap::new();
-    for (site, cookies) in Site::ALL.into_iter().zip(cookies) {
+) -> BTreeMap<String, Vec<Got>> {
+    let (mut asked, mut of_one) = (Vec::new(), Vec::new());
+    for (site, cookie) in Site::ALL.into_iter().zip(cookies) {
         for route in core_routes(site) {
             let named = route.registration.prefix.as_str().contains("{factory}");
             if route.handler == Handler::AuthSignout {
@@ -865,16 +821,24 @@ pub(crate) async fn whole(
                 if route.handler == Handler::Events {
                     path += "?viewer=w0123456789abcdef01234567";
                 }
-                let asked = (route.handler, method, path.as_str());
-                both.says = good(route.handler);
-                let got = same(both, (site, f), asked, &[], cookies).await;
-                both.says = "{}";
-                found.keep(who, &got);
-                if *f == FACTORY {
-                    let at = format!("{site:?} {method} {:?}", route.handler);
-                    said.insert(at, got);
-                }
+                asked.push(Question {
+                    method,
+                    at: host(site, f),
+                    path,
+                    cookie: cookie.clone(),
+                    says: good(route.handler),
+                });
+                // Those of no one factory are at addresses of their own.
+                let is = named || site == Site::Host;
+                of_one.push(is.then(|| format!("{site:?} {method} {:?}", route.handler)));
             }
+        }
+    }
+    let mut said: BTreeMap<_, Vec<_>> = BTreeMap::new();
+    for (at, got) in of_one.into_iter().zip(front.ask_all(&asked).await) {
+        found.keep(front.who, &got);
+        if let Some(at) = at {
+            said.entry(at).or_default().push(got);
         }
     }
     said
@@ -882,7 +846,8 @@ pub(crate) async fn whole(
 
 /// What of a factory is for a person who may read it, also where its repository is
 /// public.
-const FOR_ITS_READERS: [&str; 20] = [
+const FOR_ITS_READERS: [&str; 21] = [
+    "Landing GET FactoryHeld",
     "Landing GET ChatRedirect",
     "Landing POST PressMilestone",
     "Landing GET TicketJson",
@@ -925,17 +890,15 @@ fn pressed(at: &str) -> bool {
 }
 
 /// Whom the code host refuses the question who may read the repository hears the same
-/// from both, at each try, and stays signed in at both. Of a private one it is the
-/// refusal of the workshop's own page, on every page. A public one opens for them where
-/// it does for anybody, and what is for its readers does not. Every press of either is
-/// told that the right could not be checked.
-async fn refused_by_the_code_host(who: Who) {
+/// at each try, and stays signed in. Of a private one it is a refusal, on every page.
+/// A public one opens for them where it does for anybody, and what is for its readers
+/// does not. Every press of either is told that the right could not be checked.
+async fn refused_by_the_code_host(who: Who, recording: &str) {
     let mut found = Found::default();
-    let mut both = Both::of(who).await;
-    let cookies = both.signed_in().await;
-    know_nobodys(&both);
-    both.r.persons.facts_fail(Some(Outcome::Forbidden));
-    both.aside = &[&PRESS_AWAITED];
+    let mut front = Front::of(who).await;
+    let cookies = front.signed_in().await;
+    know_nobodys(&front);
+    front.r.persons.facts_fail(Some(Outcome::Forbidden));
     let private = who != Who::Guest;
     let shut: BTreeSet<_> = FOR_ITS_READERS
         .into_iter()
@@ -943,94 +906,85 @@ async fn refused_by_the_code_host(who: Who) {
         .filter(|at| !pressed(at))
         .collect();
     for turn in 0..3 {
+        // A line of the gate is drawn for half a minute.
+        let line = serde_json::from_value(live_line(false)).unwrap();
+        front.r.w.app.board().set_live(line, net::now());
         let names = &[FACTORY, NOBODYS][..if turn == 0 { 2 } else { 1 }];
-        let said = whole(&mut found, &mut both, &cookies, names).await;
-        let refused = said
-            .iter()
-            .filter(|(_, said)| said.iter().all(|got| got.status == 403));
+        let said = whole(&mut found, &mut front, &cookies, names).await;
+        let refused = said.iter().filter(|(_, got)| got[0].status == 403);
         let refused: BTreeSet<_> = refused.map(|(at, _)| at.as_str()).collect();
         assert_eq!(refused, shut, "{who:?}, turn {turn}");
         // No press is refused for what it says, or for the list of the factory.
         let presses: Vec<_> = said.iter().filter(|(at, _)| pressed(at)).collect();
         assert_eq!(presses.len(), 8, "{who:?}, turn {turn}");
-        for (at, said) in presses {
-            for (got, status) in said.iter().zip([502, 503]) {
-                let why = "What your account may do could not be checked.";
-                assert!(
-                    got.status == status && got.body.contains(why),
-                    "{who:?}, turn {turn}: {at}: {got:?}"
-                );
-            }
+        for (at, got) in presses {
+            assert_eq!(got[0], press_in_doubt(), "{who:?}, turn {turn}: {at}");
         }
         for at in FOR_ANYBODY.into_iter().filter(|_| !private) {
-            let said = said[at].each_ref().map(|got| got.status);
-            assert_eq!(said, [200; 2], "{who:?}, turn {turn}: {at}");
+            assert_eq!(said[at][0].status, 200, "{who:?}, turn {turn}: {at}");
         }
     }
-    let cookies = both.cookies(Site::Landing).await;
-    let asked = (Handler::Landing, "GET", "/");
-    let got = same(&mut both, (Site::Landing, FACTORY), asked, &[], &cookies).await;
-    assert!(got.iter().all(|got| got.status == 200), "{got:?}");
-    found.over(both).await;
-    found.same();
+    let got = front.ask_at((Site::Landing, FACTORY), ("GET", "/"), &cookies[0], &[]);
+    let got = got.await;
+    assert_eq!(got.status, 200, "{got:?}");
+    assert!(!got.asks_to_sign_in(), "{got:?}");
+    found.over(front).await;
+    found.is(recording);
     found.met(&["GitHub does not let you read the repository"]);
 }
 
 #[tokio::test]
-async fn whom_the_code_host_refuses_hears_the_same_from_both() {
-    refused_by_the_code_host(Who::Operator).await;
+async fn whom_the_code_host_refuses_hears_so_everywhere() {
+    refused_by_the_code_host(Who::Operator, "an_operator_refused").await;
 }
 
 /// The same of a reader who is no operator.
 #[tokio::test]
-async fn a_reader_whom_the_code_host_refuses_hears_the_same_from_both() {
-    refused_by_the_code_host(Who::Reader).await;
+async fn a_reader_whom_the_code_host_refuses_hears_so_everywhere() {
+    refused_by_the_code_host(Who::Reader, "a_reader_refused").await;
 }
 
 /// The same of a public repository.
 #[tokio::test]
-async fn whom_the_code_host_refuses_hears_the_same_of_a_public_one_from_both() {
-    refused_by_the_code_host(Who::Guest).await;
+async fn whom_the_code_host_refuses_has_of_a_public_one_what_anybody_has() {
+    refused_by_the_code_host(Who::Guest, "a_guest_refused").await;
 }
 
 /// The presses that the refusal above keeps out are such as are done: each is taken of
-/// the same person, by either way, once the code host answers of them. The one on the
-/// milestones comes past every question of right and of form, to a workshop that has no
-/// way to them here.
+/// the same person once the code host answers of them. The one on the milestones comes
+/// past every question of right and of form, to a workshop that has no way to them
+/// here.
 #[tokio::test]
-async fn whom_the_code_host_answers_again_presses_by_both() {
+async fn whom_the_code_host_answers_again_presses() {
     let mut not = Vec::new();
-    for (side, name) in ["workshop", "program"].into_iter().enumerate() {
-        let both = Both::of(Who::Operator).await;
-        let cookies = both.signed_in().await;
-        for facts in [Some(Outcome::Forbidden), None] {
-            let refused = facts.is_some();
-            both.r.persons.facts_fail(facts);
-            for (site, cookies) in Site::ALL.into_iter().zip(&cookies) {
-                for route in core_routes(site) {
-                    let (method, path) = request_of(&route, FACTORY);
-                    if !pressed(&format!("{site:?} {method} {:?}", route.handler)) {
-                        continue;
+    let front = Front::of(Who::Operator).await;
+    let cookies = front.signed_in().await;
+    let mut asked = 0;
+    for facts in [Some(Outcome::Forbidden), None] {
+        let refused = facts.is_some();
+        front.r.persons.facts_fail(facts);
+        for (site, cookie) in Site::ALL.into_iter().zip(&cookies) {
+            for route in core_routes(site) {
+                let (method, path) = request_of(&route, FACTORY);
+                if !pressed(&format!("{site:?} {method} {:?}", route.handler)) {
+                    continue;
+                }
+                asked += 1;
+                let got = front.press(site, &path, cookie, good(route.handler)).await;
+                let is = match route.handler {
+                    _ if refused => got == press_in_doubt(),
+                    Handler::PressMilestone => {
+                        got.status == 503 && got.body.contains("GitHub is not set up here")
                     }
-                    let says = good(route.handler);
-                    let got = both.press((side, site), &path, &cookies[side], says).await;
-                    let want = match route.handler {
-                        _ if refused => [502, 503][side],
-                        Handler::PressMilestone => 503,
-                        _ => 200,
-                    };
-                    let why = match refused {
-                        true => "What your account may do could not be checked.",
-                        false => "GitHub is not set up here",
-                    };
-                    let there = want == 200 || got.body.contains(why);
-                    if got.status != want || !there {
-                        not.push(format!("{name}: {site:?} {:?}: {got:?}", route.handler));
-                    }
+                    _ => got.status == 200,
+                };
+                if !is {
+                    not.push(format!("{site:?} {:?}: {got:?}", route.handler));
                 }
             }
         }
-        both.program.stop().await;
     }
+    front.program.stop().await;
+    assert_eq!(asked, 16);
     assert!(not.is_empty(), "{}", not.join("\n"));
 }

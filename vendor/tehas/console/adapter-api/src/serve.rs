@@ -29,7 +29,7 @@ use std::io::{self, ErrorKind, Read};
 use std::net::IpAddr;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -1966,9 +1966,11 @@ fn meter_sum(site: &dyn p::Site) -> u64 {
 
 /// The five caller sockets of one directory, each answered from one site:
 /// what the adapter host serves, and what a test hands a program under
-/// test as its operator-given source. The sockets go when it is dropped.
+/// test as its operator-given source. The sockets go when it is dropped, and
+/// the threads that accept on them.
 pub struct Served {
     dir: PathBuf,
+    ended: Arc<AtomicBool>,
 }
 
 impl Served {
@@ -2010,14 +2012,17 @@ impl Served {
         credential: Option<Arc<dyn crate::credential::CredentialHost>>,
     ) -> io::Result<Served> {
         let make: Arc<Make> = Arc::new(make);
+        let ended = Arc::new(AtomicBool::new(false));
         for (socket, listener) in sockets::bind(dir)?.into_bound() {
             let make = make.clone();
             let credential = credential.clone();
             let live = Arc::new(AtomicUsize::new(0));
-            std::thread::spawn(move || accept(&listener, socket, &make, credential, live));
+            let ended = ended.clone();
+            std::thread::spawn(move || accept(&listener, socket, &make, credential, live, &ended));
         }
         Ok(Served {
             dir: dir.to_path_buf(),
+            ended,
         })
     }
 
@@ -2073,7 +2078,12 @@ impl Drop for Served {
     fn drop(&mut self) {
         // The folder goes whole, sockets and all: what a run left in it
         // must not outlive the guard, on the failure path as on the
-        // passing one.
+        // passing one. A connection wakes each thread that accepts, and it
+        // ends: a process of many tests would keep them all.
+        self.ended.store(true, Ordering::SeqCst);
+        for name in sockets::NAMES {
+            let _ = UnixStream::connect(self.dir.join(name));
+        }
         let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
@@ -2166,8 +2176,12 @@ fn accept(
     make: &Arc<Make>,
     given: Option<Arc<dyn crate::credential::CredentialHost>>,
     live: Arc<AtomicUsize>,
+    ended: &AtomicBool,
 ) {
     for stream in listener.incoming() {
+        if ended.load(Ordering::SeqCst) {
+            return;
+        }
         match stream {
             Ok(stream) => {
                 if live.fetch_add(1, Ordering::Relaxed) >= MAX_CONNECTIONS {
@@ -3625,11 +3639,7 @@ mod tests {
 
     /// Every method word this file answers, on any port, read from its own
     /// match arms, so a method added later is in the law below unasked.
-    fn world_words() -> BTreeSet<&'static str> {
-        let source = include_str!("serve.rs");
-        let (host, _) = source
-            .split_once("\n#[cfg(test)]\nmod tests {")
-            .expect("the tests stand last");
+    fn world_words(host: &str) -> BTreeSet<&str> {
         let mut words: BTreeSet<&str> = host
             .lines()
             .filter_map(|l| l.trim_start().strip_prefix('"')?.split_once("\" =>"))
@@ -3652,7 +3662,8 @@ mod tests {
         let world = person_world();
         let site = FakeSite::new(&world);
         let desk = Desk::new(RENEW);
-        let words = world_words();
+        let host = tehas_core::testing::product_code(include_str!("serve.rs"));
+        let words = world_words(&host);
         let mut served = 0;
         for port in [
             Port::Site,

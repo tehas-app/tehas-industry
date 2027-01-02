@@ -147,6 +147,24 @@ when the server refuses a request.
 | `merges` | unchanged: `industry-millwright` reads only the adapter, so it answers in the chat where a factory file read would exit 69 |
 | `titles` | reads `tehas api` through industry's gate, `ssh $MW_GATE factory api <project>`, with no tool on the server; without an answer, or with one of another repository, it writes no title, exit 3. While a pull request that changes the title rule is open, read and write no title |
 
+In a session of industry's workshop the same verbs go by the factory's record: where
+that says HTTPS, `industry-mcp` reads the factory's read interface with a key of the
+session's own, and never falls back to MCP. The workshop sets `MW_READ_RECORDS` and
+`MW_READ_KEYS` for it; set neither by hand. One without the other is 78, and what MCP
+needs is asked for only where the record says MCP. Each verb of the table is there on both
+roads, with these differences:
+
+- `industry-mcp call <tool>` has no such read over HTTPS and exits 69. That does not
+  pass: do not ask again, use the verb for it, or say in the report what was not read.
+- There is no health page to read in place of a refused status.
+- 78 is what industry's host has to put in order, a record or a key that cannot be
+  used. A session cannot mend it: say so in the report, with the line it printed.
+- A key that the host renews while a session runs is taken by the next verb.
+
+On both roads a list of runs can be old or have gaps, when the factory left damaged runs
+out. `history` then says so on the error output, and the sweep says `not read <n>` for
+a stop, since the newest run may be missing.
+
 The server does not say how many slots are free. The sweep's `free` is 0
 while the factory is paused, stale or without a usable limit, or while a
 cycle is building and an issue is in line (the line may be waiting for that
@@ -205,7 +223,8 @@ industry's secret `INDUSTRY_MCP_KEY_<FACTORY>`, the key `industry init`
 makes for each factory in `[workshop]`, which `industry factory create` gives
 the factory's server. A session of a person's own places
 `<factory>.mcp-key` by hand. A missing URL, a missing or unreadable key file,
-or one named for another factory stops the verb with 78 before any call.
+or one named for another factory stops the verb with 78 before any call. In a session
+that has `MW_READ_RECORDS` they are asked for only where the factory's record says MCP.
 
 ### Who starts a cycle
 
@@ -246,35 +265,47 @@ exempt, and it has its own retry rule. So what follows a stop is:
   rewrite or a split), is the owner's: a change to the body ends the
   approval. Propose it to the owner the same way.
 
-## A person's refine
+## A cycle parked as `too-large` or `underspecified`
 
-`tehas:refine` from an account in `TEHAS_ALLOWED_LABELERS` asks for a
-refining session: a planning session that files the request as one issue a
-cycle can finish (tehas `host/docs/operating.md`, "Refining a request"). It
-is always actionable (owner decision, 2026-11-01): the newest `tehas:ready`
-or `tehas:refine` from an allowed account is the approval, and an edit to
-the body since ends it, as for `tehas:ready`. While the label is on, the
-session is asked for or running: the issue is busy, leave it alone.
+Neither is the factory's fault, and a start as it is parks the same way.
+Read why the cycle stopped (the bot's last comments,
+`industry-millwright issue <n> --comments`), then:
 
-A refine that failed or parked (a planning turn with exit 2, a handoff
-with `needs-human-attention`) is the millwright's to pick up. The
-millwright binary reads it as approved and offers only `person` and `ask`:
-its `tehas:ready` would build the unrefined request, and its own
-`tehas:refine` starts nothing outside an epic made ready. So what it may do on a refine is:
+- `too-large`: split it. Shape the first half as an issue a cycle can finish
+  and block the rest on it (the `millwright-shape` skill, and `planning.md`,
+  "Planning a split or a new issue").
+- `underspecified`: add what the code settles (a path, a name, a test that
+  shows it is done), and ask the person the rest as one named question. What
+  the body should ask for is theirs to say.
 
-- read why the session stopped (the bot's last comments,
-  `industry-millwright issue <n> --comments`; `planning.md`);
-- ask the owner one named question when a choice holds it (the request
-  reads two ways, a part is the owner's to decide);
-- hand it to the owner in the chat with its link and the one step to take:
-  apply `tehas:refine` again (a planner failure, exit 40), change the
-  request first (`draft-invalid`, a body the planner cannot ground), or
-  change a people-only file (`triage.md`, "Where each verdict goes");
-- once the session filed, read the filed issue and ask the owner's
-  `tehas:ready` for it, as for any issue a person has not approved.
+A changed body ends the approval, so the owner approves it again with
+`tehas:ready`.
 
-Never leave a failed refine parked with no word: every pick-up ends in a
-filed issue or a named ask.
+### An issue that still carries `tehas:refine`
+
+`tehas:refine` is no approval, and no step of yours. The factory starts
+nothing for it. While it is on an issue it holds a start by `tehas:ready`,
+`tehas:blocked` or `tehas start`, and the start again after an outage of the
+model's provider. An answered retry of a park, a refresh and `tehas:finish`
+go on. The factory keeps what waits, and starts it at the first poll after
+`tehas:refine` is taken off. So ask the owner what they want:
+
+- **no cycle:** leave `tehas:refine` on;
+- **a plan:** leave `tehas:refine` on and apply `tehas:plan`. The session opens
+  all the same, and a cycle that the finished plan would start is held too;
+- **the cycle:** take `tehas:refine` off.
+
+Who wants the label off and no cycle takes back first whatever waits. For an
+approval by `tehas start` that is `tehas start <n> --clear`.
+
+One case differs. Where the factory ends an old session of refine after the
+update, `tehas:ready`, `tehas:blocked`, the approval of `tehas start` and what
+an outage left waiting come off, and its comment names them. What else waited
+there to start by itself is dropped too, and the comment names each.
+
+For you alone, an approval from before the `tehas:refine` no longer counts:
+`industry-millwright` passes the issue over as `not-approved` until the owner
+applies `tehas:ready` anew. That changes nothing of what the factory starts.
 
 ## Epics made ready
 
@@ -320,8 +351,8 @@ the label to apply (`tehas:plan` or `tehas:ready`).
 | --- | --- |
 | run | cycle |
 | stop, park | handoff with a cap (`needs-human-attention`, often `tehas:question`) |
-| approve, queue | the label `tehas:ready`, applied by an account in `TEHAS_ALLOWED_LABELERS`; `tehas:refine` from such an account approves too, for a refining session |
-| in review | an open PR from `feature/issue-<n>-*` that closes the issue |
+| approve, queue | the label `tehas:ready`, applied by an account in `TEHAS_ALLOWED_LABELERS` |
+| in review | an open PR that closes the issue. The factory's own come from `lean/issue-<n>`, from `finish/issue-<n>` (a draft of a stopped cycle's work), and before tehas 2.4 from `feature/issue-<n>-*` |
 | owns the issue | `tehas:running` |
 | block | `tehas:blocked` plus `<!-- tehas:blocked by=12,34 -->` in a comment |
 | refresh | a cycle that brings a conflicting cycle PR up to the default branch, in its own lane: industry asks, the factory runs it |
@@ -332,15 +363,15 @@ the label to apply (`tehas:plan` or `tehas:ready`).
 - **A cycle sees only the issue title and body.** Comments never reach it,
   a millwright marker comment included.
 - **The label approves the body as it is at labelling time.** Edit the body,
-  then label. A person's `tehas:refine` approves the same way (see "A
-  person's refine"). The dispatcher reads label events and checks who applied the
+  then label. The dispatcher reads label events and checks who applied the
   label; a label that is already there makes no event. To re-approve, remove
   `tehas:ready` first, then add it.
 - Test for a label with `any(.labels[].name; . == "tehas:running")`, never
   `index(...)` on the list: it answered "running" for an issue that was not,
   and a chain of edits then skipped the body but kept the relabel.
 - `tehas:ready` from an allowed labeller starts a fresh cycle whatever other
-  labels the issue carries.
+  labels the issue carries, but for `tehas:refine`, which holds that start
+  until it is taken off.
 - The dispatcher starts the ranked ready issues in the start order, then
   refreshes, then other ready issues lowest number first; with `--only`,
   which the workshop sends with every order it sends, ready issues outside
@@ -380,7 +411,7 @@ the label to apply (`tehas:plan` or `tehas:ready`).
   Flag it to the owner: mark it ready, or rebase it. Where the factory's
   notes let the millwright mark such a draft ready itself, the caps in
   SKILL.md ("Feed the line") decide which drafts it may take.
-- `tehas:question` hides an issue from refine and plan. A handoff applies it
+- `tehas:question` hides an issue from the planner. A handoff applies it
   with `needs-human-attention`. Taking `tehas:question` off an issue in
   review is the owner's call (the auto mode refused it).
 - The refresh takes a draft and a handed-off pull request alike since
@@ -414,7 +445,8 @@ the label to apply (`tehas:plan` or `tehas:ready`).
   one alone, and `factory stale` reads it `also=<new>`, `takeover=no`.
   `factory stale` reads the stopped
   (`needs-human-attention`) and questioned (`tehas:question`) issues with no
-  open pull request, and the bot's pull requests from `feature/issue-<n>-*`;
+  open pull request, and the bot's pull requests from its own branches (`lean/issue-<n>`,
+  `finish/issue-<n>`, `feature/issue-<n>-*`);
   an issue with `tehas:running` is never stale. Industry asks for a refresh
   only while the issue carries `tehas:awaiting-merge` or
   `needs-human-attention`, so a pull request whose issue carries only
@@ -449,8 +481,8 @@ issues only, so the same names on a pull request are not counted as issues.
 The `WIP: ` / `HALT: ` / `STUCK: ` title prefixes these replace are only taken
 off, never written. A title that is nothing but a prefix is a `left` line.
 
-It holds only for the factory's own pull requests: head `feature/issue-<n>-*`,
-author the account `MW_FACTORY_LOGIN` names (told by its id, never by the
+It holds only for the factory's own pull requests: head `lean/issue-<n>`,
+`finish/issue-<n>` or `feature/issue-<n>-*`, author the account `MW_FACTORY_LOGIN` names (told by its id, never by the
 login's text), closing issue `<n>`. A person's is never touched.
 A cycle's pull request that does not close the issue its branch names is a
 `left` line: its state is not known, so nothing is written. When `tehas api`

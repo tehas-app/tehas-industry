@@ -96,9 +96,9 @@ const PROOFS_IF: &str =
     "${{ !contains(github.ref_name, '-alpha.') && !contains(github.ref_name, '-beta.') }}";
 /// When the release runs. `!cancelled()` takes the place of the success()
 /// that GitHub puts before a condition without a status function, which
-/// a skipped job does not meet, so the success of the gate and of the build
-/// is asked for by name.
-const RELEASE_IF: &str = "${{ !cancelled() && needs.gate.result == 'success' && needs.build.result == 'success' && (needs.proofs.result == 'success' || (needs.proofs.result == 'skipped' && (contains(github.ref_name, '-alpha.') || contains(github.ref_name, '-beta.')))) }}";
+/// a skipped job does not meet, so the success of the gate, of the build and of
+/// the hops is asked for by name.
+const RELEASE_IF: &str = "${{ !cancelled() && needs.gate.result == 'success' && needs.build.result == 'success' && needs.hops.result == 'success' && (needs.proofs.result == 'success' || (needs.proofs.result == 'skipped' && (contains(github.ref_name, '-alpha.') || contains(github.ref_name, '-beta.')))) }}";
 
 /// The lines that run the proofs, each whole: every crate named is proved,
 /// with every feature, none is missed without a word, and a red proof is
@@ -114,7 +114,7 @@ const PROOFS_RUN: [&str; 7] = [
 ];
 
 /// What stands wrong between the job `release` of a workflow and the jobs
-/// `proofs`, `gate` and `build` before it: each condition is held whole, since a word more or less in
+/// `proofs`, `gate`, `build` and `hops` before it: each condition is held whole, since a word more or less in
 /// it releases without proofs, or releases nothing.
 fn gate_faults(flow: &str) -> Vec<String> {
     let jobs = workflow_jobs(flow);
@@ -126,8 +126,9 @@ fn gate_faults(flow: &str) -> Vec<String> {
     };
     let (proofs, release) = (lines("proofs"), lines("release"));
     let mut faults = Vec::new();
-    if !release.contains(&"    needs: [proofs, gate, build]") {
-        faults.push("the release job does not need the proofs, the gate and the build".to_owned());
+    if !release.contains(&"    needs: [proofs, gate, build, hops]") {
+        let of = "the proofs, the gate, the build and the hops";
+        faults.push(format!("the release job does not need {of}"));
     }
     for (job, body, want) in [
         ("proofs", &proofs, PROOFS_IF),
@@ -178,12 +179,14 @@ fn the_release_is_gated_on_the_kani_proofs() {
 
     assert_eq!(gate_faults(&flow), Vec::<String>::new());
     // Each change that would release a candidate on red or unrun proofs,
-    // any tag on a red gate or build, or no alpha and beta at all, is told.
+    // any tag on a red gate, build or hop, or no alpha and beta at all, is told.
     for (from, to) in [
-        ("    needs: [proofs, gate, build]\n", ""),
-        ("[proofs, gate, build]", "[proofs, build]"),
+        ("    needs: [proofs, gate, build, hops]\n", ""),
+        ("[proofs, gate, build, hops]", "[proofs, build, hops]"),
+        ("[proofs, gate, build, hops]", "[proofs, gate, build]"),
         ("needs.gate.result == 'success' && ", ""),
         ("needs.build.result == 'success' && ", ""),
+        ("needs.hops.result == 'success' && ", ""),
         ("--output-format=terse\n", "--output-format=terse || true\n"),
         ("          cargo kani \"", "          # cargo kani \""),
         ("!cancelled() && needs", "needs"),

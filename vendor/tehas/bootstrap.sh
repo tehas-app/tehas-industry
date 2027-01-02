@@ -42,7 +42,7 @@
 #                                     run in, its unit and the udev rule that
 #                                     reloads systemd when memory is added
 #   ./bootstrap.sh user               the rest, as the tehas user, under that
-#                                     user's home; ends with pi-rukas's installer
+#                                     user's home; ends with pi-rukas
 #                                     once a console is there to name its commit:
 #                                     a release's, or the one install.sh puts in
 #                                     ~/tehas/libexec, so a checkout runs it again
@@ -178,6 +178,7 @@ do_root() {
   plugin_apply "$user"
   if [ "$only" = --root-only ]; then
     echo "bootstrap: root part done. Next, as $user: ./bootstrap.sh user"
+    docker_group_services "$user"
     plugin_last_word
     return 0
   fi
@@ -189,8 +190,25 @@ do_root() {
     die "the user part failed; run it again as $user: $root/bootstrap.sh user${rc:+. Beside that, $rc}"
   }
   echo "bootstrap: done. A shell $user already had open gets the docker group at its next login."
+  docker_group_services "$user"
   # The host is set up whole, and what it does not give is the last word.
   plugin_last_word
+}
+
+# The services of $1 run under its user manager. One that ran before this
+# script gave the group docker keeps its old groups, and Docker refuses every
+# service of it. Starting it again ends the user's services, so that is left to
+# a person. Says nothing where the manager has the group or does not run.
+docker_group_services() { # <user>
+  local uid pid gid manager groups
+  uid=$(passwd_of "$1" | cut -d: -f3)
+  gid=$(group_of docker | cut -d: -f3)
+  manager=user@$uid.service
+  pid=$(unit_show "$manager" -p MainPID) || return 0
+  pid=${pid#MainPID=}
+  [ -n "$gid" ] && groups=$(grep ^Groups: "/proc/${pid:-0}/status" 2>/dev/null) || return 0
+  ! grep -qE "[[:space:]]$gid([[:space:]]|\$)" <<<"$groups" || return 0
+  echo "bootstrap: the services of $1 may not use Docker yet: $manager ran before $1 was in the group docker. Run sudo systemctl restart $manager before the factory is started. It ends every service of $1, a running cycle too: where a factory runs, first tehas drain --wait 3600 as $1, go on only when it ends with \"drained: no cycle is running\" and tehas status shows no planning turn, and tehas limit clear after it. It worked when this names docker: sudo systemd-run --quiet --pipe --wait --user --machine=$1@ id -nG"
 }
 
 # Docker on cgroup v2 with the cgroupfs driver cannot put a container in a
@@ -1170,7 +1188,7 @@ EOF
     esac
   done <<<"$out"
   [ "$removed" = 0 ] ||
-    echo "bootstrap: removed the drop ins tehas-adapter.conf and the adapter socket file adapter-sock.env of the instance $3 from ~/.config/systemd/user and ~/.config/tehas of $user; a daemon-reload of $user's user manager and a restart of its dispatcher, cycles, MCP server and plugin gate are $user's to do"
+    echo "bootstrap: removed the drop ins tehas-adapter.conf and the adapter socket file adapter-sock.env of the instance $3 from ~/.config/systemd/user and ~/.config/tehas of $user; a daemon-reload of $user's user manager and a restart of its dispatcher, cycles, MCP server and plugin gate are $user's to do; a login shell of $user that is open keeps the old socket directory until its next login"
 }
 
 # The one login user the rule of <id> names, or nothing.
@@ -2141,9 +2159,44 @@ found_rust() {
 found_vipune() { version_of vipune version; }
 found_oo() { version_of oo --version; }
 found_cbm() { version_of codebase-memory-mcp --version; }
+# git in <checkout>, with no hook and no file system monitor. The words are those
+# of console/core/src/git_pins.rs, and console/xtask/tests/git_starts.rs holds
+# them and the one text of this function.
+pinned_git() { # <checkout> <word>...
+  local dir=$1 name pins=(-c core.hooksPath=/dev/null -c core.fsmonitor=false
+    -c fetch.recurseSubmodules=false -c submodule.recurse=false)
+  shift
+  for name in applypatch-msg pre-applypatch post-applypatch pre-commit \
+    pre-merge-commit prepare-commit-msg commit-msg post-commit pre-rebase \
+    post-checkout post-merge pre-push pre-receive update proc-receive \
+    post-receive post-update reference-transaction push-to-checkout pre-auto-gc \
+    post-rewrite sendemail-validate fsmonitor-watchman p4-changelist \
+    p4-prepare-changelist p4-post-changelist p4-pre-submit post-index-change; do
+    pins+=(-c "hook.$name.enabled=false")
+  done
+  while IFS= read -r -d '' name; do
+    name=${name#hook.}
+    case $name in *.*) name=${name%.*} ;; *) name= ;; esac
+    pins+=("--config-env=hook.$name.enabled=TEHAS_HOOK_OFF")
+  done < <(unset GIT_CONFIG && git -C "$dir" config --name-only -z --get-regexp '^hook\.')
+  # 1 says that the settings hold none.
+  wait "$!" || [ "$?" = 1 ] || return 128
+  TEHAS_HOOK_OFF=false git -C "$dir" "${pins[@]}" "$@"
+}
+# What git says of the host's pi-rukas clone.
+rukas_git() { pinned_git "$TEHAS_HOME/repos/pi-rukas" "$@"; }
+# pi-rukas counts as there when the link Pi finds it by leads to the bundles of
+# the clone, which are newer than its files but the hidden ones and those a build
+# makes, and those are the commit's. A run takes that link away before it moves
+# the clone and sets it last, so one that stopped halfway is made again.
 found_rukas() {
-  [ -e "$HOME/.pi/agent/extensions/pi-rukas" ] || return 0
-  git -C "$TEHAS_HOME/repos/pi-rukas" rev-parse HEAD 2>/dev/null || true
+  local dir=$TEHAS_HOME/repos/pi-rukas built
+  built=$dir/extension/aot/.built
+  [ "$HOME/.pi/agent/extensions/pi-rukas" -ef "$dir/extension/aot" ] && [ -f "$built" ] || return 0
+  [ -z "$(find "$dir" \( -name '.*' -o -name node_modules -o -path "$dir/dist" -o -path "$dir/extension/aot" \) -prune \
+    -o -type f -newer "$built" -print -quit 2>/dev/null)" ] || return 0
+  rukas_git diff --quiet HEAD >/dev/null 2>&1 || return 0
+  rukas_git rev-parse HEAD 2>/dev/null || true
 }
 # The instance's PI_RUKAS_FOLLOW and PI_RUKAS_REPO win over versions.env's, as
 # in sandbox/build.sh, so the clone follows the pi-rukas the image does. The
@@ -2172,7 +2225,7 @@ rukas_head() {
   console=$(console_of)
   [ -x "$console" ] || { echo "after install.sh: no console names the commit"; return 2; }
   target=$("$console" rukas target "${PI_RUKAS_FOLLOW:-}" "${PI_RUKAS_REPO:-}") ||
-    { echo "no pi-rukas commit for PI_RUKAS_FOLLOW=${PI_RUKAS_FOLLOW:-} in ${PI_RUKAS_REPO:-}"; return 1; }
+    { echo "no pi-rukas commit answers to PI_RUKAS_FOLLOW in the repository of PI_RUKAS_REPO"; return 1; }
   printf '%s\n' "${target%% *}"
 }
 
@@ -2188,6 +2241,18 @@ found_npm() { # <tree name> <found function> <lockfile sha256>
 found_pi_tree() { found_npm pi found_pi "$PI_LOCK_SHA256"; }
 found_ctx7_tree() { found_npm ctx7 found_ctx7 "$CTX7_LOCK_SHA256"; }
 found_parallel_tree() { found_npm parallel-web-cli found_parallel "$PARALLEL_CLI_LOCK_SHA256"; }
+
+# The newest git that tehas was tried with, as console/core/src/git_pins.rs has
+# it. `check` says one that is newer; it changes no exit status.
+git_tried=2.56
+git_note() { # <version found>
+  local found=${1%.*}
+  if [ -z "$found" ]; then
+    echo "note: the version of git could not be read"
+  elif [ "$found" != "$git_tried" ] && [ "$(printf '%s\n' "$found" "$git_tried" | sort -V | tail -n 1)" = "$found" ]; then
+    echo "note: git $1 is newer than $git_tried, the newest that tehas was tried with"
+  fi
+}
 
 do_check() {
   local rc=0 name want found tool part
@@ -2224,6 +2289,7 @@ EOF
       rc=1
     fi
   done
+  ! command -v git >/dev/null 2>&1 || git_note "$(version_of git --version)"
   check() { # name command...
     local name=$1
     shift
@@ -2477,39 +2543,77 @@ install_cbm() {
   # The installer script from the release's tag, verified here; it in turn
   # checks the archive against the release's own checksum list.
   fetch "https://raw.githubusercontent.com/DeusData/codebase-memory-mcp/v$CBM_VERSION/install.sh" "$CBM_INSTALLER_SHA256" "$dl/cbm-install.sh"
-  # --skip-config: pi-rukas registers the server with Pi; nothing else is configured.
+  # --skip-config: install.sh registers the server with Pi (host/pi/mcp.json).
   # The installer downloads the archive, so a break runs the verified script again.
   again "codebase-memory-mcp $CBM_VERSION" \
     env CBM_DOWNLOAD_URL="https://github.com/DeusData/codebase-memory-mcp/releases/download/v$CBM_VERSION" \
     bash "$dl/cbm-install.sh" --skip-config >/dev/null
 }
+# git's words in $why name the repository, and its address may hold a password or, alone
+# before the @, a token: the console takes it out.
+rukas_reason() {
+  why=$(PI_RUKAS_REPO=$PI_RUKAS_REPO "$(console_of)" rukas reason <<<"$why") || why="its reason is not shown"
+}
 install_rukas() {
-  local dir=$TEHAS_HOME/repos/pi-rukas why
+  local dir=$TEHAS_HOME/repos/pi-rukas agent=$HOME/.pi/agent log=$TEHAS_HOME/tmp/pi-rukas-install.log why role skill link
+  local loads=$agent/extensions/pi-rukas
+  if [ -e "$loads" ] && [ ! -L "$loads" ]; then
+    die "$loads is no link, and Pi has to load pi-rukas from there: move it away and run ./bootstrap.sh user again"
+  fi
   if [ -d "$dir/.git" ]; then
     # A clone made before the repository changed still points at the old one.
-    why=$(git -C "$dir" remote set-url origin "$PI_RUKAS_REPO" 2>&1) ||
-      die "cannot point the pi-rukas clone in $dir at $PI_RUKAS_REPO: ${why:-git gave no reason}"
+    why=$(rukas_git remote set-url origin "$PI_RUKAS_REPO" 2>&1) ||
+      { rukas_reason; die "cannot point the pi-rukas clone in $dir at the repository of PI_RUKAS_REPO: ${why:-git gave no reason}"; }
     # --force: upstream re-points a release tag now and then, and git refuses
     # one that would move a tag the clone already has. The clone is only a copy
     # of upstream, so its tags follow upstream. Git's own words are the report.
-    again "the pi-rukas tags" with_why git -C "$dir" fetch --tags --force origin ||
-      die "git fetch --tags --force failed for the pi-rukas clone in $dir: ${why:-git gave no reason}"
+    again "the pi-rukas tags" with_why rukas_git fetch --tags --force origin ||
+      { rukas_reason; die "git fetch --tags --force failed for the pi-rukas clone in $dir: ${why:-git gave no reason}"; }
   else
     mkdir -p "$TEHAS_HOME/repos"
     why=$(git clone --tags "$PI_RUKAS_REPO" "$dir" 2>&1) ||
-      die "git clone failed for $PI_RUKAS_REPO in $dir: ${why:-git gave no reason}"
+      { rukas_reason; die "git clone failed for the repository of PI_RUKAS_REPO in $dir: ${why:-git gave no reason}"; }
   fi
   # A release's pin may be on no tag or branch upstream any more.
   # It asks upstream only when the clone does not hold the commit already.
   again "pi-rukas $rukas_want" with_why "$(console_of)" rukas fetch "$dir" "$rukas_want" || die "$why"
-  why=$(git -C "$dir" checkout -q "$rukas_want" 2>&1) ||
+  # From here to the last line Pi finds no pi-rukas (found_rukas).
+  why=$(rm -f "$loads" 2>&1) || die "cannot take away the link $loads: $why"
+  why=$(rukas_git checkout -q "$rukas_want" 2>&1) ||
     die "git checkout of $rukas_want failed in the pi-rukas clone in $dir: ${why:-git gave no reason}"
-  # A login shell exports PI_ENSEMBLE_IMAGE as the tehas sandbox image. The
-  # installer would pull that name, fail, and build upstream's image over it.
-  # Its image step runs only when Docker's daemon answers: with none at
-  # DOCKER_HOST it pulls no floating :latest of its own, which tehas never runs.
-  (cd "$dir" && env -u PI_ENSEMBLE_IMAGE DOCKER_HOST=unix:///dev/null ./install.sh >"$TEHAS_HOME/tmp/pi-rukas-install.log" 2>&1) ||
-    die "pi-rukas's installer failed, see $TEHAS_HOME/tmp/pi-rukas-install.log"
+  why=$(rukas_git rev-parse HEAD 2>&1) || true
+  [ "$why" = "$rukas_want" ] || die "the pi-rukas clone in $dir is on ${why:-no commit}, not on $rukas_want"
+  rukas_git diff --quiet HEAD ||
+    die "files of the pi-rukas clone in $dir are not those of $rukas_want: move the clone away and run ./bootstrap.sh user again"
+  # The steps the base image takes (host/sandbox/base.Dockerfile), the same for
+  # 2.2.0, the last pi-rukas with an installer of its own, and for a later one.
+  # That installer could also move the clone to another release; nothing here
+  # does, and step asks for the commit once more at the end.
+  (cd "$dir" && rm -rf dist/prompts &&
+    PI_ENSEMBLE_BASE=$dir PROMPTS_DIR=$dir/dist/prompts bash build.sh standard &&
+    for role in developer explore code-review-specialist; do
+      [ -s "dist/prompts/standard/$role.md" ] || { echo "build.sh did not write dist/prompts/standard/$role.md"; exit 1; }
+    done &&
+    cd extension && bun install --frozen-lockfile && bun run build:aot) >"$log" 2>&1 ||
+    die "pi-rukas $rukas_want did not build in $dir, see $log"
+  # A link for each skill of this commit, and none to a skill it no longer has.
+  # A folder of the person's own that has a skill's name stays; the link to that
+  # skill that pi-rukas's own installer put inside it goes. Last the one link Pi
+  # loads the extension by, its bundles.
+  why=$(mkdir -p "$agent/extensions" "$agent/skills" 2>&1 &&
+    find "$agent/skills" -maxdepth 2 -xtype l -lname "$dir/skill/*" -delete 2>&1) ||
+    die "cannot link pi-rukas into $agent: ${why:-no reason given}"
+  for skill in "$dir"/skill/*/; do
+    skill=${skill%/}
+    link=$agent/skills/${skill##*/}
+    if [ -d "$link" ] && [ ! -L "$link" ]; then
+      [ "$(readlink "$link/${skill##*/}")" != "$skill" ] || rm -f "$link/${skill##*/}"
+      echo "bootstrap: $link is a folder of your own, so pi-rukas's skill of that name is not linked"
+      continue
+    fi
+    why=$(ln -sfnT "$skill" "$link" 2>&1) || die "cannot link a skill of pi-rukas: $why"
+  done
+  why=$(ln -sfnT "$dir/extension/aot" "$loads" 2>&1) || die "cannot link pi-rukas: $why"
 }
 
 # step for a pinned tool: present means the version is right and the tree under

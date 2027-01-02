@@ -1,103 +1,39 @@
-//! The frozen pages (tehas-app/tehas-interface#20): the whole HTML of every
-//! page and panel for fixed inputs, and each served file's type, cache rule
-//! and sha256, compared with `tests/fixtures/pages-frozen.json`. The pages'
-//! drawing moves to the Interface's crates, and this test, unchanged and
-//! with the same fixture, shows that the move changes no byte.
+//! What industry draws itself with the Interface's crates, for fixed inputs, held
+//! to `tests/fixtures/pages-frozen.json` byte for byte: the parts of a ticket's
+//! page, which its stream sends, and the Markdown. A move of the Interface's pin
+//! that changes one of them is told here. The pages and the served files are the
+//! Interface's, which has frozen them by the same names.
 //!
-//! So it calls only what stays when they move: the router for everything
-//! drawn from industry's own types (the landing page with its panels, a
-//! factory's page, the JSON a page swaps its panels from), and for the rest
-//! the names `workshop` and `site` keep, re-exported then: `workshop::pages`
-//! (`chat`, `ticket`, `ticket_at`, `signin`, `room`, `factory`,
-//! `milestones`, `releases`, `view_page`, `Shell`), `workshop::parts`, `workshop::Sent`,
-//! `site::markdown`, `site::escape`. The served files are looked for in the
-//! sources of whichever crates draw the pages ([`paths_written`]).
+//! The made-up status, token use and activity that other tests draw from stand here
+//! too.
 //!
-//! What makes the bytes the same on every run: `App::draw_at` fixes the
-//! moment the pages are drawn at, and every input is written here or in a
-//! fixture. The foot names industry's version; [`masked`] puts `{version}`
-//! in its place only where it is the one `crates/industry/Cargo.toml` says,
-//! so a version bump changes nothing here and a foot with another version,
-//! or none, fails.
-//!
-//! What no case here reaches, and why:
-//! - in the Markdown, the depth limit of marks inside marks, since a mark
-//!   cannot hold itself and there are fewer kinds than the limit, and the
-//!   link found inside a link's text, since that text ends at the first `]`
-//!   and a link needs one;
-//! - the chart's axis with no round number above its highest bar, which
-//!   saturation rules out, and a dashboard stylesheet that lacks a shared
-//!   rule, which is fixed when the crate is built;
-//! - the sign-in page of a frame or a hand-off asked of the router: the same
-//!   page with no bar is drawn directly;
-//! - a served file whose path is joined in code, or written whole in none of
-//!   the crates of [`DRAWING`], the fonts apart;
-//! - what the files of [`ADDED`] hold: only their names, sites and type are
-//!   checked;
-//! - a ticket link's own trim of a landing origin that ends in `/`: the
-//!   sign-in's sites trim it first, so only the loss of both is seen;
-//! - a landing page whose bar frames a plugin's view: the router needs an
-//!   annex's vouched copy for that, so the bar is drawn on the other pages;
-//! - the link to Obeya's room in a factory's row, for the same reason: its
-//!   own test is with the vouched copies (`src/web/view_lists.rs`);
-//! - the pop-up that hands a frame its code, which is `web.rs`'s own and
-//!   holds a random code (`route_snapshots.rs` pins its answer).
+//! What no case here reaches: in the Markdown, the depth limit of marks inside marks,
+//! since a mark cannot hold itself and there are fewer kinds than the limit, and the
+//! link found inside a link's text, since that text ends at the first `]` and a link
+//! needs one.
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use http_body_util::{BodyExt, Empty};
-use hyper::Request;
-use hyper::body::Bytes;
-use hyper_util::rt::TokioIo;
 use serde_json::{Map, Value, json};
-use sha2::Digest;
 use site::markdown::{self, Refs};
-use testing::TestDir;
-use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
-use workshop::pages::{self, MenuEntry, PluginFrame, Shell, TicketHome};
 use workshop::web::App;
-use workshop_auth::{Auth, Person, Sites};
-use workshop_sessions::Sink;
-use workshop_sync::obeya::ObeyaAccess;
-use workshop_sync::{Act, Failure, FailureKind, Known, Store};
+use workshop_sync::{Act, Failure, FailureKind, Store};
 
-use crate::route_snapshots::{hand_off, raw, take_hand_off};
-use crate::support::{FACTORY as WEB, OFF as API, Quiet, REPO};
+use crate::support::{FACTORY as WEB, OFF as API};
 
-/// 2026-11-03T12:00:00Z, when every page here is drawn.
+/// 2026-11-03T12:00:00Z, when everything here is drawn.
 pub(crate) const NOW: i64 = 1_793_707_200;
 const MIN: i64 = 60;
 const HOUR: i64 = 3_600;
 const DAY: i64 = 86_400;
-
-const INDUSTRY: &str = "industry.example.org";
-const CHAT: &str = "chat.example.org";
-const HOST: &str = "acme-web-host.example.org";
 
 /// Text that must never become markup, in every field a person or another
 /// program writes.
 pub(crate) const BAD: &str = "<img src=x onerror=alert(1)> & \"two\" 'one'";
 /// A factory no settings would take, which a status may still name.
 pub(crate) const ODD: &str = "odd<b>&\"'";
-
-/// The crates the pages and the files they load are written in, before and
-/// after the move.
-const DRAWING: [&str; 4] = [
-    "workshop",
-    "site",
-    "tehas-interface-pages",
-    "tehas-interface-site",
-];
-
-/// Files the pages may come to serve beside the frozen ones, on the chat's
-/// and the landing site, by their name before the hash. The Interface's own
-/// scripts for its feature flags: they come with its crate, and no page
-/// that industry serves loads them.
-const ADDED: [&str; 2] = ["/features.pure", "/flags.pure"];
 
 // --- the fixture ---------------------------------------------------------------
 
@@ -111,33 +47,15 @@ fn fixture(name: &str) -> Value {
     serde_json::from_str(&text).unwrap()
 }
 
-/// `html` with industry's version masked where the foot writes it.
-fn masked(html: &str) -> String {
-    let version = include_str!("../../../industry/Cargo.toml")
-        .lines()
-        .find_map(|l| l.strip_prefix("version = \"")?.strip_suffix('"'))
-        .expect("industry's version");
-    html.replace(
-        &format!("tehas industry v{version}</footer>"),
-        "tehas industry v{version}</footer>",
-    )
-}
-
-/// The cases as they are drawn: each a name of its own and its record.
+/// The cases as they are drawn, each by a name of its own: its lines, so a change
+/// shows in a diff where it is. Joined by "\n" they are the bytes.
 #[derive(Default)]
 struct Drawn(Map<String, Value>);
 
 impl Drawn {
-    fn put(&mut self, name: &str, mut record: Value, html: &str) {
-        // A list of lines, so a change shows in a diff where it is. Joined
-        // by "\n" they are the page's bytes.
-        record["html"] = masked(html).split('\n').collect();
-        let was = self.0.insert(name.to_owned(), record);
-        assert!(was.is_none(), "two cases are called {name}");
-    }
-
     fn html(&mut self, name: &str, html: &str) {
-        self.put(name, json!({}), html);
+        let was = self.0.insert(name.to_owned(), html.split('\n').collect());
+        assert!(was.is_none(), "two cases are called {name}");
     }
 }
 
@@ -171,130 +89,78 @@ fn apart(want: &Value, got: &Value) -> String {
     )
 }
 
-/// Every record of `got` is the one the fixture's `part` holds under its
-/// name, and the fixture holds no other.
-fn same(part: &str, got: &Map<String, Value>) {
-    let want = &fixture("pages-frozen.json")[part];
-    let want = want.as_object().expect("a part of the fixture");
-    // Read back as the fixture is, since a number may lose its last bit on
-    // the way through text.
-    let got = serde_json::to_string(got).unwrap();
-    let got: Map<String, Value> = serde_json::from_str(&got).unwrap();
+fn drawn() -> Drawn {
+    // A workshop that starts names the code host to what is drawn.
+    let dir = testing::TestDir::new("parts-frozen");
+    let store = Arc::new(Store::open(&dir.path().join("chat.db")).unwrap());
+    let _started = App::new(store, broadcast::channel(1).0, Vec::new());
+    let mut d = Drawn::default();
+    ticket_parts(&mut d);
+    markdown_drawn(&mut d);
+    d.html("escape", &site::escape(BAD));
+    d
+}
+
+#[test]
+fn every_part_and_the_markdown_are_drawn_as_frozen() {
+    let (want, got) = (fixture("pages-frozen.json"), drawn().0);
+    let want = want.as_object().unwrap();
     let mut said = Vec::new();
-    for (name, w) in want {
-        let Some(g) = got.get(name) else {
-            said.push(format!("{name}: gone"));
-            continue;
-        };
-        for key in w
-            .as_object()
-            .unwrap()
-            .keys()
-            .chain(g.as_object().unwrap().keys())
-        {
-            if w.get(key) != g.get(key) {
-                let none = Value::Null;
-                let of = |v: &Value| v.get(key).unwrap_or(&none).clone();
-                said.push(format!("{name}: {key}{}", apart(&of(w), &of(g))));
-            }
+    for (name, want) in want {
+        match got.get(name) {
+            None => said.push(format!("{name}: gone")),
+            Some(got) if got != want => said.push(format!("{name}{}", apart(want, got))),
+            Some(_) => {}
         }
     }
-    said.extend(
-        got.keys()
-            .filter(|n| !want.contains_key(*n))
-            .map(|n| format!("{n}: not in the fixture")),
-    );
-    said.dedup();
+    let new = got.keys().filter(|name| !want.contains_key(*name));
+    said.extend(new.map(|name| format!("{name}: not in the fixture")));
+    let many = said.len();
     assert!(
         said.is_empty(),
-        "{} of {part} are not as frozen:\n{}",
-        said.len(),
+        "{many} are not as frozen:\n{}",
         said.join("\n")
     );
 }
 
-#[tokio::test]
-async fn every_page_and_panel_is_drawn_as_frozen() {
-    same("pages", &pages_drawn().await.0);
-}
-
-#[tokio::test]
-async fn every_file_is_served_as_frozen() {
-    let frozen = fixture("pages-frozen.json");
-    let paths = paths_written();
-    for path in frozen["assets"].as_object().unwrap().keys() {
-        assert!(paths.contains(path), "{path} is written in no source");
-    }
-    let mut served = assets_served(paths).await;
-    served.retain(|path, file| {
-        let known = added(path) && file["sites"] == json!(["chat", "landing"]);
-        if known {
-            let script = "text/javascript; charset=utf-8";
-            assert_eq!(file["type"], script, "{path} ends as a script");
-        }
-        !known
-    });
-    same("assets", &served);
-    // A file a page or a style came to load is a served file too.
-    let mut loaded = BTreeSet::new();
-    for page in frozen["pages"].as_object().unwrap().values() {
-        for line in page["html"].as_array().unwrap() {
-            loaded.extend(named(line.as_str().unwrap(), &[".js", ".css", ".svg"]));
-        }
-    }
-    for path in loaded.clone() {
-        if path.ends_with(".css") {
-            let (_, css) = pages::asset(&path).unwrap_or_else(|| panic!("{path} is not served"));
-            loaded.extend(named(&String::from_utf8_lossy(css), &[".woff2", ".svg"]));
-        }
-    }
-    assert!(loaded.len() > 30, "{loaded:?}");
-    for path in loaded {
-        assert!(
-            !frozen["assets"][&path].is_null(),
-            "{path} is loaded and not in the fixture"
-        );
-    }
-}
-
-/// Whether `path` is one of [`ADDED`], under its plain name or its hashed one.
-fn added(path: &str) -> bool {
-    ADDED.iter().any(|name| {
-        let rest = path.strip_prefix(name).and_then(|r| r.strip_suffix(".js"));
-        rest.is_some_and(|hash| {
-            hash.is_empty()
-                || hash
-                    .strip_prefix('.')
-                    .is_some_and(|h| h.len() == 8 && h.bytes().all(|b| b.is_ascii_hexdigit()))
-        })
-    })
-}
-
 /// Writes the fixture: `PAGES_FROZEN=write cargo test -p workshop --test it
 /// pages_frozen:: -- --ignored`. Only for a change that means to change what
-/// a person sees or loads, never for a move or a repin, which this proves.
-#[tokio::test]
+/// a person sees, never for a repin alone, which this is to tell of.
+#[test]
 #[ignore]
-async fn dump_the_frozen_pages() {
-    if std::env::var("PAGES_FROZEN").as_deref() != Ok("write") {
-        return;
+fn dump_the_frozen_pages() {
+    if std::env::var("PAGES_FROZEN").as_deref() == Ok("write") {
+        let text = serde_json::to_string_pretty(&drawn().0).unwrap();
+        std::fs::write(file(), format!("{text}\n")).unwrap();
     }
-    let mut assets = assets_served(paths_written()).await;
-    assets.retain(|path, _| !added(path));
-    let v = json!({"pages": pages_drawn().await.0, "assets": assets});
-    let text = serde_json::to_string_pretty(&v).unwrap();
-    std::fs::write(file(), format!("{text}\n")).unwrap();
 }
 
-/// The quoted paths of `text` that start at the root and end as `ends`.
-fn named(text: &str, ends: &[&str]) -> BTreeSet<String> {
-    let plain = |b: u8| b.is_ascii_alphanumeric() || b"/._-".contains(&b);
-    text.split('"')
-        .map(|s| s.trim_end_matches('\\'))
-        .filter(|s| s.starts_with('/') && s.bytes().all(plain))
-        .filter(|s| ends.iter().any(|e| s.ends_with(e)))
-        .map(str::to_owned)
-        .collect()
+/// The texts that name the adapter take its label, and the rest a fixed
+/// word: no line but a comment writes a provider's name in the workshop's
+/// files that hold them. The pages' templates and scripts are the
+/// Interface's, which holds the same rule over them.
+#[test]
+fn the_labelled_texts_name_no_provider() {
+    let mut named = Vec::new();
+    for (file, text) in [
+        ("web.rs", include_str!("../../src/web.rs")),
+        (
+            "web/ticket_port.rs",
+            include_str!("../../src/web/ticket_port.rs"),
+        ),
+        (
+            "web/debug_output.rs",
+            include_str!("../../src/web/debug_output.rs"),
+        ),
+        ("ticket_acts.rs", include_str!("../../src/ticket_acts.rs")),
+    ] {
+        for (n, line) in text.lines().enumerate() {
+            if line.contains("GitHub") && !line.trim_start().starts_with("//") {
+                named.push(format!("{file}:{}: {}", n + 1, line.trim()));
+            }
+        }
+    }
+    assert!(named.is_empty(), "{}:\n{}", named.len(), named.join("\n"));
 }
 
 /// The platform this test runs on, as the compiler names it.
@@ -335,392 +201,11 @@ pub(crate) fn sources(crates: &[&str]) -> Vec<PathBuf> {
         .collect()
 }
 
-/// Every path of a file that the sources of [`DRAWING`] write whole, and the
-/// fonts': what a site could serve, so a file it came to serve is found.
-fn paths_written() -> BTreeSet<String> {
-    const ENDS: [&str; 13] = [
-        ".js", ".mjs", ".css", ".svg", ".png", ".jpg", ".ico", ".woff", ".woff2", ".txt", ".map",
-        ".wasm", ".json",
-    ];
-    let mut folders = sources(&DRAWING);
-    let mut out: BTreeSet<String> = [site::theme::LICENCE_NAME]
-        .into_iter()
-        .chain(site::theme::FONTS.map(|(n, _)| n))
-        .map(|n| format!("/fonts/{n}"))
-        .collect();
-    while let Some(folder) = folders.pop() {
-        for entry in std::fs::read_dir(folder).unwrap() {
-            let path = entry.unwrap().path();
-            if path.is_dir() {
-                folders.push(path);
-            } else if path.extension().is_some_and(|e| e == "rs") {
-                out.extend(named(&std::fs::read_to_string(path).unwrap(), &ENDS));
-            }
-        }
-    }
-    out
-}
-
-// --- the served files ----------------------------------------------------------
-
-/// Each of `paths` as the chat's, the landing and a host site serve it, the
-/// same on each that does.
-async fn assets_served(paths: BTreeSet<String>) -> Map<String, Value> {
-    let r = Rig::new(true).await;
-    let mut out = Map::new();
-    for path in paths {
-        let mut sites = Vec::new();
-        let mut record = json!(null);
-        for (site, host) in [("chat", CHAT), ("landing", INDUSTRY), ("host", HOST)] {
-            let (status, headers, body) = raw(r.addr, "GET", host, &path, &[], None).await;
-            if status != 200 {
-                continue;
-            }
-            let head = |k: &str| headers.get(k).map(|v| v.to_str().unwrap().to_owned());
-            // The sign-in page, at a path that is no open file's.
-            if head("content-type").is_some_and(|t| t.starts_with("text/html")) {
-                continue;
-            }
-            let hash = sha2::Sha256::digest(&body);
-            let got = json!({
-                "type": head("content-type"),
-                "cache": head("cache-control"),
-                "sha256": hash.iter().map(|b| format!("{b:02x}")).collect::<String>(),
-            });
-            assert!(record.is_null() || record == got, "{path} on {site}");
-            record = got;
-            sites.push(site);
-        }
-        if !record.is_null() {
-            record["sites"] = json!(sites);
-            out.insert(path, record);
-        }
-    }
-    out
-}
-
-// --- the server the pages are asked of -----------------------------------------
-
-/// The code host of every factory of [`known`], all in `world`.
-fn sites(world: &tehas_ports::fake::World) -> BTreeMap<String, Arc<dyn tehas_ports::Site>> {
-    let site = |f: &str| -> (String, Arc<dyn tehas_ports::Site>) {
-        let site = tehas_ports::fake::FakeSite::new(world);
-        (f.to_owned(), Arc::new(site))
-    };
-    [
-        WEB,
-        API,
-        ODD,
-        "plans",
-        "broken",
-        "gone",
-        "stuck",
-        "stuck-too",
-    ]
-    .map(site)
-    .into()
-}
-
-/// The ticket pages of `factory`, which takes work from `people`.
-fn taking(factory: &str, people: &[&str]) -> workshop_sync::ticket_chat::Setup {
-    workshop_sync::ticket_chat::Setup {
-        factory: factory.into(),
-        repo: REPO.into(),
-        tickets: settings::Tickets::Labels,
-        markers: people.iter().map(|p| (*p).to_owned()).collect(),
-        machine: Default::default(),
-    }
-}
-
-struct Rig {
-    _dir: TestDir,
-    app: Arc<App>,
-    addr: SocketAddr,
-    cookie: Option<String>,
-}
-
-impl Rig {
-    /// A workshop of two factories, drawn at [`NOW`], with a person signed
-    /// in when `signed`, else with no sign-in set up.
-    async fn new(signed: bool) -> Rig {
-        let origin = signed.then(|| format!("http://{INDUSTRY}"));
-        Rig::of(origin, &[WEB, API]).await
-    }
-
-    /// The same, of `factories`, with the sign-in of the landing site at
-    /// `origin` when there is one.
-    async fn of(origin: Option<String>, factories: &[&str]) -> Rig {
-        let dir = TestDir::new("pages-frozen");
-        let store = Arc::new(Store::open(&dir.path().join("chat.db")).unwrap());
-        let (notify, _) = broadcast::channel(64);
-        let tabs = factories
-            .iter()
-            .map(|f| ((*f).to_owned(), Arc::new(Quiet) as Arc<dyn Sink>));
-        let app = App::new(store, notify, tabs.collect());
-        app.draw_at(NOW);
-        let mut cookie = None;
-        if let Some(origin) = origin {
-            let auth = Auth::new(Sites { origin })
-                .with_factories([WEB.to_owned()])
-                .with_host_sites(true);
-            // A session is checked against the clock, not the pages' moment.
-            let person = Person::new("jules".into(), "gho_not_real".into());
-            let world = tehas_ports::fake::World::new()
-                .private()
-                .person(person.key(), "jules");
-            let id = auth.session_for(person, net::now()).unwrap();
-            cookie = Some(format!("industry_session={id}"));
-            app.sign_in_with(Arc::new(auth));
-            world.clone().ticket(42, |t| t.title("Pressed here"));
-            app.keep_tickets(vec![taking(WEB, &["jules"])], sites(&world));
-        }
-        // The workshop knows no repository of this one: its pages are its
-        // labellers'.
-        let instance = dir.path().join("instance.env");
-        std::fs::write(&instance, "TEHAS_ALLOWED_LABELERS=jules\n").unwrap();
-        app.read_labellers(&[workshop::web::Chatless {
-            setup: workshop_sync::ticket_chat::Setup {
-                factory: API.into(),
-                repo: String::new(),
-                tickets: settings::Tickets::Labels,
-                markers: Default::default(),
-                machine: Default::default(),
-            },
-            instance,
-        }]);
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        tokio::spawn(app.clone().serve(listener));
-        Rig {
-            _dir: dir,
-            app,
-            addr,
-            cookie,
-        }
-    }
-
-    async fn ask(&self, host: &str, path: &str, cookie: Option<&str>) -> (Value, String) {
-        let with: Vec<(&str, &str)> = cookie.map(|c| ("cookie", c)).into_iter().collect();
-        let (status, headers, body) = raw(self.addr, "GET", host, path, &with, None).await;
-        assert_eq!(status, 200, "{host}{path}");
-        let kept: Map<String, Value> = [
-            "cache-control",
-            "content-security-policy",
-            "content-type",
-            "x-content-type-options",
-        ]
-        .into_iter()
-        .filter_map(|k| Some((k.to_owned(), json!(headers.get(k)?.to_str().unwrap()))))
-        .collect();
-        let body = String::from_utf8(body.to_vec()).unwrap();
-        (json!({ "headers": kept }), body)
-    }
-
-    /// The page at `path` of `host`, for the rig's person when it has one.
-    async fn page(&self, d: &mut Drawn, name: &str, host: &str, path: &str) {
-        let (record, html) = self.ask(host, path, self.cookie.as_deref()).await;
-        d.put(name, record, &html);
-    }
-
-    async fn landing(&self, d: &mut Drawn, name: &str) {
-        self.page(d, &format!("landing, {name}"), INDUSTRY, "/")
-            .await;
-    }
-
-    /// The panels a JSON answer carries for the page to swap in, and what
-    /// else it says.
-    async fn panels(&self, d: &mut Drawn, name: &str, path: &str) {
-        let (_, text) = self.ask(INDUSTRY, path, self.cookie.as_deref()).await;
-        let mut rest: Value = serde_json::from_str(&text).unwrap();
-        if let Some(html) = rest.as_object_mut().unwrap().remove("panel") {
-            let name = format!("{path} panel, {name}");
-            d.put(&name, json!({}), html.as_str().unwrap());
-        }
-        if rest != json!({}) {
-            d.put(&format!("{path} beside the panel, {name}"), rest, "");
-        }
-    }
-
-    /// What `ask` gets while `line` is the live line. The line is dropped 30
-    /// seconds after it was read, by the clock, so an ask that took longer is
-    /// made again with the line handed in anew.
-    async fn while_live<T>(&self, line: &Value, ask: impl AsyncFn() -> T) -> T {
-        for _ in 0..3 {
-            let at = net::now();
-            let live = serde_json::from_value(line.clone()).unwrap();
-            self.app.board().set_live(live, at);
-            let got = ask().await;
-            if net::now() - at < 30 {
-                return got;
-            }
-        }
-        panic!("three asks with a live line took 30 seconds or more each");
-    }
-
-    /// The two blocks the first event of the stream at `path` carries.
-    async fn seconds(&self, path: &str) -> Value {
-        let io = TokioIo::new(TcpStream::connect(self.addr).await.unwrap());
-        let (mut tx, conn) = hyper::client::conn::http1::handshake(io).await.unwrap();
-        tokio::spawn(conn);
-        let req = Request::get(path).header("host", INDUSTRY);
-        let req = req.body(Empty::<Bytes>::new()).unwrap();
-        let mut body = tx.send_request(req).await.unwrap().into_body();
-        let mut text = String::new();
-        while !text.contains("\n\n") {
-            let frame = body.frame().await.expect("an event").unwrap();
-            text.push_str(&String::from_utf8_lossy(&frame.into_data().unwrap()));
-        }
-        let data = text.split_once("data: ").expect("an event's data").1;
-        serde_json::from_str(data.trim_end()).unwrap()
-    }
-}
-
-// --- every page and panel ------------------------------------------------------
-
-async fn pages_drawn() -> Drawn {
-    let mut d = Drawn::default();
-    // The router first: its App is what names the version the foots say.
-    signed_in(&mut d).await;
-    not_read(&mut d).await;
-    statuses(&mut d).await;
-    token_use(&mut d).await;
-    fewer(&mut d).await;
-    each_page(&mut d);
-    ticket_parts(&mut d);
-    markdown_drawn(&mut d);
-    d
-}
-
-/// Every page as the sites serve it to a person, all of it read, and what
-/// someone who is not signed in gets.
-async fn signed_in(d: &mut Drawn) {
-    let r = Rig::new(true).await;
-    let app = &r.app;
-    let mut all = known();
-    all.repos.insert(API.to_owned(), REPO.to_owned());
-    let settings = all.clone();
-    for stuck in ["stuck", "stuck-too"].map(str::to_owned) {
-        all.repos.insert(stuck.clone(), REPO.to_owned());
-        all.factories.insert(stuck);
-    }
-    app.set_known(all);
-    app.set_status(status(full_status()));
-    app.set_usage(serde_json::from_value(full_usage()).unwrap(), NOW - 20)
-        .unwrap();
-    app.board().set_activity(acts(), NOW - 20);
-    app.obeya_with(
-        ObeyaAccess::new("http://obeya.tehas".into(), "obeya-key-not-real".into())
-            .with_factories([WEB.to_owned()]),
-    );
-    app.keep_milestones(
-        vec![workshop_sync::milestones::Setup {
-            factory: WEB.to_owned(),
-            repo: REPO.to_owned(),
-            release: None,
-            mode: settings::Milestones::Industry,
-            control: None,
-            allowed: Default::default(),
-        }],
-        BTreeMap::new(),
-    );
-    for (name, host, path) in [
-        ("landing, everything read", INDUSTRY, "/"),
-        ("factory, with its history", INDUSTRY, "/factory/acme-web"),
-        ("factory, without history", INDUSTRY, "/factory/acme-api"),
-        ("milestones", INDUSTRY, "/factory/acme-web/milestones"),
-        ("releases, framed", INDUSTRY, "/factory/acme-web/releases"),
-        ("sign-in's own page", INDUSTRY, "/signin"),
-        ("room", INDUSTRY, "/room"),
-        ("ticket in the shell", INDUSTRY, "/f/acme-web/t/42"),
-        ("chat", CHAT, "/"),
-        ("ticket on the chat's site", CHAT, "/acme-web/ticket/42"),
-    ] {
-        // Its page is there for who may read its repository, which is known
-        // for this page alone.
-        let mut now = known();
-        if path == "/factory/acme-api" {
-            now.repos.insert(API.to_owned(), REPO.to_owned());
-        }
-        // The landing page shows what the settings name and no more.
-        if path == "/" && host == INDUSTRY {
-            for f in ["broken", "gone", "stuck", "stuck-too"] {
-                now.factories.insert(f.to_owned());
-                now.repos.insert(f.to_owned(), REPO.to_owned());
-            }
-        }
-        app.set_known(now);
-        r.page(d, name, host, path).await;
-    }
-    r.panels(d, "everything read", "/usage.json").await;
-    r.panels(d, "with its history", "/factory/acme-web/usage.json")
-        .await;
-
-    let cookie = r.cookie.as_deref().unwrap();
-    let (nonce, code) = hand_off(r.addr, cookie, HOST, "/ticket/42").await;
-    let host_cookie = take_hand_off(r.addr, HOST, &nonce, &code).await;
-    let (record, html) = r.ask(HOST, "/ticket/42", Some(&host_cookie)).await;
-    d.put("ticket on its host site", record, &html);
-
-    // An origin that ends in `/` gives a ticket's link no second one.
-    let slashed = Rig::of(Some(format!("http://{INDUSTRY}/")), &[WEB]).await;
-    slashed.app.set_known(settings);
-    slashed
-        .app
-        .board()
-        .set_activity(acts()[..1].to_vec(), NOW - 20);
-    slashed
-        .landing(d, "on an origin that ends in a slash")
-        .await;
-
-    for path in ["/", "/factory/acme-web?a=%3Cb%3E&c=1", "/signin"] {
-        let (record, html) = r.ask(INDUSTRY, path, None).await;
-        d.put(&format!("signed out, {path}"), record, &html);
-    }
-}
+// --- what is drawn --------------------------------------------------------------
 
 /// A read that failed twenty seconds before the pages are drawn.
 pub(crate) fn failed(kind: FailureKind) -> Failure {
     Failure { kind, at: NOW - 20 }
-}
-
-/// Nothing read yet, and reads that failed before one worked.
-async fn not_read(d: &mut Drawn) {
-    let r = Rig::new(false).await;
-    r.landing(d, "nothing read, no sign-in").await;
-    r.panels(d, "not read", "/usage.json").await;
-    r.app.set_known(known());
-    r.app.board().usage_failed(failed(FailureKind::NoAnswer));
-    r.app.board().activity_failed(failed(FailureKind::Other));
-    r.landing(d, "every first read failed").await;
-    r.page(d, "factory, nothing read", INDUSTRY, "/factory/acme-web")
-        .await;
-    r.page(d, "room, no sign-in", INDUSTRY, "/room").await;
-    r.page(d, "chat, no sign-in", CHAT, "/").await;
-
-    // What the host's name gives: the title and the links beside a factory.
-    let one = json!({"api": 2, "at": NOW, "pools": [{"name": "main", "ceiling": 1, "max_wait": 60,
-        "factories": [{"name": WEB, "priority": "high", "tag": "v2.1.0", "running": 0, "held": 0}]}]});
-    for (chats, name) in [(vec![WEB], "with a chat"), (Vec::new(), "with no chat")] {
-        let r = Rig::of(None, &chats).await;
-        r.app.set_status(status(one.clone()));
-        for (on, host) in [
-            ("a port", "industry.example.org:8443"),
-            ("a name alone", "industry"),
-        ] {
-            r.page(d, &format!("landing, on {on}, {name}"), host, "/")
-                .await;
-        }
-    }
-}
-
-/// The panels drawn from the status alone, each state on a landing page with
-/// nothing else on it.
-async fn statuses(d: &mut Drawn) {
-    let r = Rig::new(false).await;
-    for (name, v) in each_status() {
-        r.app.set_status(status(v));
-        r.landing(d, name).await;
-    }
 }
 
 /// Each state of the status, by its name.
@@ -795,171 +280,6 @@ pub(crate) fn blank(over: Value) -> Value {
         v[k] = x.clone();
     }
     v
-}
-
-/// The token panel in each state of its answer.
-async fn token_use(d: &mut Drawn) {
-    let r = Rig::new(false).await;
-    let set = |v: Value, read: i64| {
-        let answer = serde_json::from_value(v).unwrap();
-        r.app.set_usage(answer, read).unwrap();
-    };
-    set(blank(json!({})), NOW - 121);
-    r.panels(d, "empty and old", "/usage.json").await;
-    set(
-        blank(json!({"behind_bytes": 1, "in_flight": [], "unreadable": 1})),
-        NOW - 3 * HOUR,
-    );
-    r.app.board().usage_failed(failed(FailureKind::NoAnswer));
-    r.panels(
-        d,
-        "still catching up, and the last ask failed",
-        "/usage.json",
-    )
-    .await;
-
-    // One model, its usage never known, all of it a person's.
-    let person = json!({"hours": [span("2026-11-03T11", WEB, "small", [2, 2, 90, 10, 0], "jules", [0, 0])],
-        "last_5m": [flow(WEB, "small", [2, 2, 90, 10, 0], [0, 0])],
-        "in_flight": [flight(WEB, "small", 1)]});
-    set(blank(person), NOW);
-    r.panels(d, "one model with no speed", "/usage.json").await;
-
-    // Counts no gate means, one that rounds to no rate, and more models in
-    // flight than colours with no speed at all.
-    let most = u64::MAX;
-    let nonsense = json!({"hours": [
-            span("2026-11-03T10", WEB, "small", [1, 0, most, most, most], "-", [1, 1]),
-            span("2026-11-03T10", WEB, "tiny", [1, 0, 0, 1, 0], "-", [1, 250_000])],
-        "in_flight": (0..7).map(|i| flight(WEB, &format!("new-{i}"), 1))
-            .chain([flight(WEB, "small", 3), flight(WEB, "tiny", 2)]).collect::<Vec<_>>()});
-    set(blank(nonsense), NOW - 2 * DAY);
-    r.panels(d, "counts past the end", "/usage.json").await;
-
-    // Six models hold the colours; the next answer's take the ones no
-    // longer shown.
-    set(full_usage(), NOW);
-    let later = |m: &str, n: u64| span("2026-11-03", WEB, m, [1, 0, n, 0, 0], "-", [0, 0]);
-    set(
-        blank(json!({"days": [later("new-a", 30), later("new-b", 20), later("large", 10)]})),
-        NOW,
-    );
-    r.panels(d, "new models take the free colours", "/usage.json")
-        .await;
-
-    let both = |d: &mut Drawn, name: &str, path: &str, blocks: Value| {
-        for block in ["flight", "html"] {
-            let html = blocks[block].as_str().unwrap();
-            d.html(&format!("{path} {block}, {name}"), html);
-        }
-    };
-    set(full_usage(), NOW);
-    let per_second: Vec<u64> = (0..300).map(|i| (i * 37) % 211).collect();
-    let seconds = |tokens: &[u64]| {
-        json!({"end": "2026-11-03T12:00:00Z", "rows": [
-            {"factory": WEB, "person": "-", "pool": "main", "model": "large", "tokens": tokens},
-            {"factory": API, "person": "-", "pool": "main", "model": "small", "tokens": tokens}]})
-    };
-    for (name, in_flight, seconds) in [
-        (
-            "a live line",
-            json!([flight(WEB, "large", 2), flight(API, "small", 5)]),
-            seconds(&per_second),
-        ),
-        ("a live line of nothing", json!(null), seconds(&[0; 300])),
-        ("a live line with no seconds", json!([]), json!(null)),
-    ] {
-        let line = json!({"at": "2026-11-03T12:00:00Z", "live_at": null,
-                          "in_flight": in_flight, "seconds": seconds});
-        let blocks = r.while_live(&line, async || r.seconds("/live").await).await;
-        both(d, name, "/live", blocks);
-    }
-    r.app.set_known(known());
-    let line = json!({"at": "2026-11-03T12:00:00Z", "live_at": null,
-        "in_flight": [flight(WEB, "large", 2), flight(API, "small", 5)],
-        "seconds": seconds(&per_second)});
-    let path = "/factory/acme-web/live";
-    let blocks = r.while_live(&line, async || r.seconds(path).await).await;
-    both(d, "its own line alone", path, blocks);
-    let page = r.while_live(&line, async || r.ask(INDUSTRY, "/", None).await);
-    let (record, html) = page.await;
-    d.put("landing, with a live line", record, &html);
-}
-
-/// A landing page whose activity did not read after it once did, and one of
-/// a single factory, which has no switch between factories.
-async fn fewer(d: &mut Drawn) {
-    let r = Rig::new(false).await;
-    r.app.set_known(known());
-    r.app.board().set_activity(Vec::new(), NOW - 50);
-    r.app.board().activity_failed(failed(FailureKind::Locked));
-    r.landing(d, "the last reads failed").await;
-
-    let r = Rig::new(false).await;
-    r.app.set_known(Known {
-        factories: [WEB.to_owned()].into(),
-        ..Known::default()
-    });
-    r.landing(d, "one factory").await;
-}
-
-/// Each page's own function under a person's bar, whose menu frames a plugin's
-/// view, and those a site serves with no bar, as in a frame or on the way to
-/// the sign-in. The rest of the pages with no one's bar are the router's.
-fn each_page(d: &mut Drawn) {
-    let entry = |label: &str, href: &str, current: bool, view: Option<PluginFrame>| MenuEntry {
-        label: label.to_owned(),
-        href: href.to_owned(),
-        current,
-        annex: None,
-        view,
-    };
-    let frame = PluginFrame {
-        name: BAD.to_owned(),
-        origin: "https://obeya-view.example.org".to_owned(),
-        version: "v1".to_owned(),
-        src: format!("https://obeya-view.example.org/_v/v1/{BAD}"),
-        annex: BAD.to_owned(),
-        view: BAD.to_owned(),
-    };
-    let person = Shell::bar(
-        Some("äiti<b>"),
-        vec![
-            entry("Industry", "/", true, None),
-            entry(BAD, &format!("/{BAD}"), false, None),
-            entry(BAD, "/framed", true, Some(frame.clone())),
-        ],
-    );
-    let (shell, login) = (Some(&person), person.login.as_deref());
-    let host = TicketHome::Host;
-    let signin = format!("/a?b={BAD}");
-    for (name, html) in [
-        ("chat", pages::chat(login, shell)),
-        ("ticket", pages::ticket(ODD, 7, login, shell)),
-        ("ticket, host", pages::ticket_at(host, WEB, 7, login, shell)),
-        ("sign-in", pages::signin(&signin, shell)),
-        ("room", pages::room(shell)),
-        ("factory", pages::factory(ODD, "<i>use</i>", true, shell)),
-        (
-            "factory, no milestones",
-            pages::factory(WEB, "", false, shell),
-        ),
-        ("milestones", pages::milestones(ODD, Some(BAD), shell)),
-        ("milestones, GitHub's", pages::milestones(WEB, None, shell)),
-        ("releases", pages::releases(ODD, Some(BAD), shell)),
-        ("view", pages::view_page(&frame, BAD, Some(ODD), shell)),
-    ] {
-        d.html(&format!("drawn, {name}, a person's bar"), &html);
-    }
-    for (name, html) in [
-        ("chat", pages::chat(None, None)),
-        ("ticket", pages::ticket(ODD, 7, None, None)),
-        ("sign-in", pages::signin(&signin, None)),
-        ("releases, GitHub's", pages::releases(WEB, None, None)),
-    ] {
-        d.html(&format!("drawn, {name}, no bar"), &html);
-    }
-    d.html("escape", &site::escape(BAD));
 }
 
 /// The ticket page's parts from its JSON.
@@ -1091,25 +411,6 @@ https://example.org/path). http://example.org <https://example.org/a> https://..
 | a | b **c** |\n|:--|--:|\n| 1 | 2 | 3 |\n| <i> |\n|| no table\n\n| a |\nnot a divider\n\n```\nleft open <b>";
 
 // --- what the pages are drawn from ---------------------------------------------
-
-fn known() -> Known {
-    let endpoint = |pool: &str, models: &[&str]| settings::view::Endpoint {
-        pool: pool.to_owned(),
-        url: format!("https://gateway.example.org/{pool}"),
-        models: models.iter().map(|m| (*m).to_owned()).collect(),
-    };
-    Known {
-        factories: [WEB, API, ODD, "plans"].map(str::to_owned).into(),
-        repos: [WEB, ODD, "plans"]
-            .map(|f| (f.to_owned(), REPO.to_owned()))
-            .into(),
-        endpoints: vec![endpoint("main", &["small", "<b>"]), endpoint("<i>", &[])],
-    }
-}
-
-fn status(v: Value) -> wire::View {
-    serde_json::from_value(v).expect("a status")
-}
 
 /// A factory's line as its last pass, at `at`, left it.
 fn line(factory: &str, at: i64) -> Value {

@@ -1,6 +1,6 @@
 [package]
 name = "industry"
-version = "2.3.6"
+version = "2.4.0-rc.1"
 description = "The industry command: the loop that shares a pool's model time between factories"
 edition.workspace = true
 rust-version.workspace = true
@@ -16,14 +16,13 @@ factory-api = { path = "../factory-api" }
 # The gate's own words its clients share: the reason of a start order.
 gate-client = { path = "../gate-client" }
 net = { path = "../net" }
-# `industry fleet`: the host side of industry-fleet's unlock and status.
-# fleet does not depend back on this crate.
-fleet = { path = "../fleet" }
 # A factory's machine: create, adopt, the lifecycle, the disk guard, the
 # archive, and the host's layout.
 provision = { path = "../provision" }
 # The services' containers, the toolchain and the host's names.
 service-containers = { path = "../service-containers" }
+# This host's mark in the names of the keys to the factories' read interface.
+factory-read = { path = "../factory-read" }
 # The host's parts: init, the check, the upgrade, the secrets, the GitHub
 # setup, bootstrap and the factory commands' list, which host::cli runs.
 industry-host = { path = "../industry-host" }

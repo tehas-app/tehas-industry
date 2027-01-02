@@ -1,0 +1,65 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/tehas-app/tehas-factory/api/read-key-make.schema.json",
+  "title": "tehas read-key make --json",
+  "description": "What tehas read-key make --json prints, version 1. It is the one time that the key is shown. The object is closed, so a field tehas adds must be added here too; a program that reads it still accepts fields it does not know. console/tests/read_contract.rs holds the samples beside this file to it, and the tests of console/ops/src/read_key.rs to what the command prints.",
+  "type": "object",
+  "required": [
+    "api",
+    "id",
+    "name",
+    "rights",
+    "made",
+    "ends",
+    "key",
+    "sameName"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "api": {
+      "const": 1
+    },
+    "id": {
+      "description": "The key's id. It is no secret.",
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}$"
+    },
+    "name": {
+      "description": "The name of the reader it is for.",
+      "type": "string",
+      "pattern": "^[a-z0-9._-]{1,64}$"
+    },
+    "rights": {
+      "description": "What it may read.",
+      "type": "array",
+      "items": {
+        "enum": [
+          "status",
+          "events",
+          "runs",
+          "logs"
+        ]
+      }
+    },
+    "made": {
+      "description": "When it was made. UTC, in whole seconds.",
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"
+    },
+    "ends": {
+      "description": "When it stops working. UTC, in whole seconds.",
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"
+    },
+    "key": {
+      "description": "The key itself. It is kept nowhere and never shown again.",
+      "type": "string",
+      "pattern": "^tehasr_[0-9a-f]{8}_[A-Za-z0-9_-]{43}$"
+    },
+    "sameName": {
+      "description": "How many keys the name had already.",
+      "type": "integer",
+      "minimum": 0
+    }
+  }
+}

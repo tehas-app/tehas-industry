@@ -12,7 +12,7 @@ const NEW: &str = "new-0123456789-0123456789-0123456789";
 const AGAIN: [Does; 3] = [Does::Drain, Does::Create, Does::Undrain];
 
 /// The factory's secrets: the app's key, and `keys`.
-fn secrets(d: &Dirs, keys: &[(&str, &str)]) {
+pub(super) fn secrets(d: &Dirs, keys: &[(&str, &str)]) {
     let mut text = key_line();
     for (name, value) in keys {
         text.push_str(&format!("{name}={value}\n"));
@@ -89,29 +89,31 @@ async fn a_create_replaces_a_gateway_key_once_there_is_a_new_one() {
     assert!(!holding(&f, NEW).is_empty());
 }
 
+/// The workshop shows factory `a`, by the settings on the disk too.
+pub(super) fn shown(d: &mut Dirs) {
+    with_workshop(d);
+    // With `--tag` the settings are read again from the checkout.
+    let toml = d.repo.join("industry.toml");
+    let mut text = std::fs::read_to_string(&toml).unwrap();
+    text.push_str(
+        "\n[gateway]\nlisten = \"192.0.2.1:8480\"\nurl = \"http://192.0.2.1:8480\"\n\n\
+             [[pool.main.servers]]\nurl = \"http://192.0.2.9/v1\"\n\n\
+             [workshop]\nlisten = \"127.0.0.1:8490\"\nfactories = [\"a\"]\nmodel = \"m\"\n\
+             pool = \"main\"\n",
+    );
+    let models = r#"{"providers":{"local":{"models":[{"id":"m","contextWindow":131072}]}}}"#;
+    std::fs::write(d.repo.join("models.json"), models).unwrap();
+    std::fs::write(&toml, text).unwrap();
+    let env = "MW_MCP_URL=https://a.example.org/mcp\n";
+    std::fs::write(d.repo.join("factories/a/millwright.env"), env).unwrap();
+}
+
 /// The chat's key, renewed: the install is marked as `secrets renew` marks it,
 /// and the upgrade to the tag the factory runs replaces the key.
 #[tokio::test(start_paused = true)]
 async fn an_upgrade_replaces_an_mcp_key_that_was_renewed() {
     const NAME: &str = "INDUSTRY_MCP_KEY_A";
-    let (f, mut d) = running(NAME, |d| {
-        with_workshop(d);
-        // With `--tag` the settings are read again from the checkout.
-        let toml = d.repo.join("industry.toml");
-        let mut text = std::fs::read_to_string(&toml).unwrap();
-        text.push_str(
-            "\n[gateway]\nlisten = \"192.0.2.1:8480\"\nurl = \"http://192.0.2.1:8480\"\n\n\
-             [[pool.main.servers]]\nurl = \"http://192.0.2.9/v1\"\n\n\
-             [workshop]\nlisten = \"127.0.0.1:8490\"\nfactories = [\"a\"]\nmodel = \"m\"\n\
-             pool = \"main\"\n",
-        );
-        let models = r#"{"providers":{"local":{"models":[{"id":"m","contextWindow":131072}]}}}"#;
-        std::fs::write(d.repo.join("models.json"), models).unwrap();
-        std::fs::write(&toml, text).unwrap();
-        let env = "MW_MCP_URL=https://a.example.org/mcp\n";
-        std::fs::write(d.repo.join("factories/a/millwright.env"), env).unwrap();
-    })
-    .await;
+    let (f, mut d) = running(NAME, shown).await;
     let l = provision::layout::Layout::under(&d.root);
     let (lock, there) = provision::lifecycle::begin_again(&f, &l, "a", TAG).unwrap();
     assert!(there);

@@ -579,8 +579,8 @@ pub struct Factory {
     /// turn: the factory is held on purpose. Default: see [`Snapshot`].
     #[serde(default)]
     pub hold: Option<Hold>,
-    /// What the analytics copy needs said: a copy older than seven days,
-    /// copies that wait, the warehouse's refusal. None while all is well
+    /// What the analytics copy needs said: a last copy older than seven
+    /// days, or a state that cannot be read. None while all is well
     /// or without `[archive]`. Default: see [`Snapshot`].
     #[serde(default)]
     pub analytics: Option<String>,

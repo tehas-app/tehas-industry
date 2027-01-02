@@ -2033,7 +2033,7 @@ quick-xml	#3129
 \bgroup_mode_ok\b	#3232
 
 # The end of every session of a login: a sign-in ends by one rule,
-# Auth::end_sign_in, and a refusal goes by the number of the account.
+# People::end_refused, and a refusal goes by the number of the account.
 \bend_login\b	#2926
 
 # What only tests called, and the typed forms that only tests read.
@@ -2048,3 +2048,104 @@ quick-xml	#3129
 \bof_a_create\b	#3488
 \bkeeps_key\b	#3488
 \bedited_past_millwright\b	#3488
+
+# industry-fleet, the laptop's program, left in 2.4: its crate, the settings'
+# view of its table and its place in the host's layout. The program's own name
+# is not here, since an upgrade back to a release that carries it leaves it
+# out by name. Nor are its public names, which stand without effect until 3.0
+# (api/frozen-2.x.txt).
+crates/fleet	2.4
+fleet::unlock	2.4
+fleet::approval	2.4
+fleet::rollout	2.4
+view::fleet	2.4
+\bFleetFile\b	2.4
+\bFleetIndustryFile\b	2.4
+\bfleet_command\b	2.4
+\bFLEET_UNLOCK\b	2.4
+Goes::Laptop	2.4
+
+# The post of the analytics copies and what read its answers. The public names
+# are not here: they stand without effect until 3.0 (api/frozen-2.x.txt).
+\bpost_one\b	#3474
+\banalytics_answer_of\b	#3474
+\bAnalyticsRefusal\b	#3474
+\bANALYTICS_REASON_MAX\b	#3474
+\bWarehouseFile\b	#3474
+
+# Refine: its press, and the millwright's question about one that failed. The
+# label stays, so that an old ticket's history reads.
+Action::Refine	#3472
+\bASK_REFINE\b	#3472
+NO_PARK_REFINE	#3472
+
+# The prototype of the pages and its oracle, which are the Interface's, and
+# what served the oracle industry's own pages.
+prototype/oracle	tehas-app/tehas-interface#186
+oracle-fixture	tehas-app/tehas-interface#186
+ViewListAnnexes::one_at	tehas-app/tehas-interface#186
+
+# The workshop's old web server: the pages it drew, its bar, its relay for a
+# page, its files of the annexes' views and its shares of live streams. The
+# Interface's program answers people.
+App::usage_json	tehas-app/tehas-interface#186
+\bWORKSHOP_MOST\b	tehas-app/tehas-interface#186
+\bWORKSHOP_KEPT\b	tehas-app/tehas-interface#186
+\bCORE_MENU\b	tehas-app/tehas-interface#186
+\bCORE_PART\b	tehas-app/tehas-interface#186
+\bCoreItem\b	tehas-app/tehas-interface#186
+\bCoreShown\b	tehas-app/tehas-interface#186
+\bOfferedAt\b	tehas-app/tehas-interface#186
+\bMETHOD_HEADER\b	tehas-app/tehas-interface#186
+\bACCOUNT_HEADER\b	tehas-app/tehas-interface#186
+\bOTHER_PERSON_HEADER\b	tehas-app/tehas-interface#186
+\bticket_links\b	tehas-app/tehas-interface#186
+\bh_landing\b	tehas-app/tehas-interface#186
+\bh_landing_live\b	tehas-app/tehas-interface#186
+\bh_factory_page\b	tehas-app/tehas-interface#186
+\bh_milestones_page\b	tehas-app/tehas-interface#186
+\bh_releases_page\b	tehas-app/tehas-interface#186
+\bh_chat_data\b	tehas-app/tehas-interface#186
+\bh_view_page\b	tehas-app/tehas-interface#186
+\bh_usage_json\b	tehas-app/tehas-interface#186
+\bh_signin\b	tehas-app/tehas-interface#186
+\bh_signout\b	tehas-app/tehas-interface#186
+\bh_callback\b	tehas-app/tehas-interface#186
+\blanding_router\b	tehas-app/tehas-interface#186
+\bchat_router\b	tehas-app/tehas-interface#186
+\bfactory_router\b	tehas-app/tehas-interface#186
+\bhost_router\b	tehas-app/tehas-interface#186
+\bauth_router\b	tehas-app/tehas-interface#186
+\bshell_bar\b	tehas-app/tehas-interface#186
+\bframing_policy\b	tehas-app/tehas-interface#186
+\bplugin_views\b	tehas-app/tehas-interface#186
+\brelay_session\b	tehas-app/tehas-interface#186
+\bstream_place\b	tehas-app/tehas-interface#186
+\bstart_sign_in\b	tehas-app/tehas-interface#186
+\bfinish_sign_in\b	tehas-app/tehas-interface#186
+site::gzip	tehas-app/tehas-interface#186
+
+# The workshop's own sign-in of a browser: the sessions by cookie, the hand-offs
+# between its sites, the frames of such a session, and the share of one address.
+# The Interface's program signs people in, and a person is known by its handle.
+workshop_auth::Auth	tehas-app/tehas-interface#186
+workshop_auth::Seat	tehas-app/tehas-interface#186
+workshop_auth::IdSource	tehas-app/tehas-interface#186
+\bend_sign_in\b	tehas-app/tehas-interface#186
+\bheld_by_handle\b	tehas-app/tehas-interface#186
+\bframe_trade\b	tehas-app/tehas-interface#186
+\bTRADES_EACH\b	tehas-app/tehas-interface#186
+\bHOST_COOKIE\b	tehas-app/tehas-interface#186
+\bHOST_NONCE\b	tehas-app/tehas-interface#186
+\bSTATE_TTL\b	tehas-app/tehas-interface#186
+\bHANDOFF_TTL\b	tehas-app/tehas-interface#186
+\bFRAMES_EACH\b	tehas-app/tehas-interface#186
+\bSystemIds\b	tehas-app/tehas-interface#186
+\bsession_for\b	tehas-app/tehas-interface#186
+\bsign_out_named\b	tehas-app/tehas-interface#186
+\btake_path\b	tehas-app/tehas-interface#186
+\bwants_data\b	tehas-app/tehas-interface#186
+\bcookie_names\b	tehas-app/tehas-interface#186
+\bnonce_cookie\b	tehas-app/tehas-interface#186
+\bclear_nonce\b	tehas-app/tehas-interface#186
+\bcurrent_run\b	tehas-app/tehas-industry#3401

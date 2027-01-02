@@ -391,7 +391,10 @@ fn a_call_that_has_waited_a_while_finds_a_short_gap() {
             for gap in [375, 475, 575, 675] {
                 at(gap);
                 side.execute_batch("COMMIT").unwrap();
-                at(gap + 5);
+                // From here and not to a time from the start: a thread that wakes
+                // late, where the whole machine stood still, would close the gap at
+                // once and leave none to find.
+                std::thread::sleep(Duration::from_millis(5));
                 side.execute_batch("BEGIN IMMEDIATE").unwrap();
                 if done.load(Ordering::SeqCst) {
                     side.execute_batch("COMMIT").unwrap();

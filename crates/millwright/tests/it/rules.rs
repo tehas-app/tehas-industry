@@ -9,7 +9,8 @@ use millwright::facts::{self, Factory, Facts, Read, Skip};
 use millwright::marker::{self, Action};
 use millwright::{markers, question_of, render};
 use tehas_ports::{
-    BlueprintNo, Marker, MarkerKind, MillwrightAction, MillwrightMarker, ParkMarker, Sha256,
+    Act, BlueprintNo, Mark, Marker, MarkerKind, MillwrightAction, MillwrightMarker, ParkMarker,
+    Sha256,
 };
 
 use super::item::{self, Comment, Event, EventKind, Issue};
@@ -25,6 +26,7 @@ fn factory() -> Factory {
         me: "acme-millwright".into(),
         allowed: vec!["alice".into(), "carol".into()],
         bot_id: Some(tehas_ports::AccountId::new("id-acme-bot")),
+        needs_spec: false,
     }
 }
 
@@ -94,7 +96,7 @@ fn ready_word() -> String {
 }
 
 fn refine_word() -> String {
-    item::word(&facts::ASK_REFINE)
+    item::word(&Mark::Act(Act::Refine))
 }
 
 fn escalated_word() -> String {
@@ -362,82 +364,62 @@ fn a_body_edited_since_the_approval_breaks_the_grant() {
     decide(&i);
 }
 
-/// Issue 7 as alice asked for a refine of it at :01, and the session parked.
-fn refined() -> Issue {
+/// Only `tehas:ready` approves: a `tehas:refine` does not, whoever put it on.
+#[test]
+fn a_refine_approves_nothing() {
+    for who in ["alice", "mallory", "acme-millwright"] {
+        let mut i = parked();
+        i.events = vec![labeled(&refine_word(), who, 1)];
+        assert_eq!(skip(&i), Skip::NotApproved, "{who}");
+        i.labels.push(refine_word());
+        assert_eq!(skip(&i), Skip::NotApproved, "{who}, still on");
+    }
+}
+
+/// An approval beneath a later `tehas:refine` no longer counts, whoever put
+/// that on and whether or not it is still there. The next approval does.
+#[test]
+fn a_refine_after_an_approval_ends_it_until_the_next() {
+    for who in ["alice", "mallory", "acme-millwright"] {
+        let mut i = parked();
+        i.events.push(labeled(&refine_word(), who, 20));
+        assert_eq!(skip(&i), Skip::NotApproved, "{who}");
+        i.labels.push(refine_word());
+        assert_eq!(skip(&i), Skip::NotApproved, "{who}, still on");
+        i.events.push(labeled(&ready_word(), "mallory", 30));
+        assert_eq!(skip(&i), Skip::NotApproved, "{who}, no approval since");
+        i.events.push(labeled(&ready_word(), "alice", 40));
+        assert!(decide(&i).actions.contains(&Action::Retry), "{who}");
+    }
+}
+
+#[test]
+fn a_refine_left_on_an_issue_does_not_make_it_busy() {
     let mut i = parked();
-    i.events = vec![labeled(&refine_word(), "alice", 1)];
-    i
-}
-
-#[test]
-fn a_person_s_refine_approves_the_issue_for_a_note_or_a_question() {
-    let f = decide(&refined());
-    assert_eq!(f.approval, facts::REFINE);
-    assert_eq!(f.actions, [Action::Person, Action::Ask]);
-    assert_eq!(f.since, t(10));
-    assert_eq!(decide(&parked()).approval, facts::READY);
-}
-
-#[test]
-fn a_refine_from_outside_the_allowed_list_approves_nothing() {
-    let mut i = refined();
-    i.events = vec![labeled(&refine_word(), "mallory", 1)];
-    assert_eq!(skip(&i), Skip::NotApproved);
-    i.events = vec![labeled(&refine_word(), "acme-millwright", 1)];
-    assert_eq!(skip(&i), Skip::NotApproved);
-}
-
-#[test]
-fn a_body_edited_since_the_refine_breaks_the_grant() {
-    let mut i = refined();
-    i.edited_at = Some(t(5));
-    assert_eq!(skip(&i), Skip::Changed);
-    i.edited_at = Some(t(0));
-    decide(&i);
-}
-
-#[test]
-fn a_pending_refine_is_busy() {
-    let mut i = refined();
+    i.events.insert(0, labeled(&refine_word(), "alice", 0));
     i.labels.push(refine_word());
-    assert_eq!(skip(&i), Skip::Busy(facts::ASK_REFINE));
+    assert_eq!(decide(&i).actions, decide(&parked()).actions);
 }
 
+/// The kind a cycle parked with is told, and changes nothing of what may be
+/// decided.
 #[test]
-fn the_newest_approval_decides_between_ready_and_refine() {
-    let mut i = parked();
-    i.events.push(labeled(&ready_word(), "acme-millwright", 12));
-    i.events.push(labeled(&refine_word(), "alice", 20));
-    let f = decide(&i);
-    assert_eq!((f.approval.as_str(), f.starts), (facts::REFINE, 0));
-    i.events.push(labeled(&ready_word(), "alice", 40));
-    let f = decide(&i);
-    assert_eq!(f.approval, facts::READY);
-    assert!(f.actions.contains(&Action::Retry));
-}
-
-#[test]
-fn a_refine_stop_with_no_park_marker_asks_for_a_person_s_refine() {
-    let mut i = refined();
-    i.comments.clear();
-    let f = decide(&i);
-    assert_eq!(
-        f.script_question.as_deref(),
-        Some(facts::NO_PARK_REFINE_QUESTION)
-    );
-    let d = check::script_ask(&f).unwrap();
-    assert_eq!(d.options, facts::NO_PARK_REFINE_OPTIONS);
-}
-
-#[test]
-fn a_retry_on_a_refine_goes_to_a_person_with_the_reason() {
-    let f = decide(&refined());
-    let d = checked(
-        r#"{"decisions": [{"issue": 7, "action": "retry", "why": "x", "precedent": [{"issue": 3}]}]}"#,
-        &f,
-    );
-    assert_eq!(d[0].action, Action::Person);
-    assert!(d[0].demoted.as_deref().unwrap().contains("tehas:refine"));
+fn a_park_as_too_large_or_underspecified_is_read_like_any_other() {
+    let any = decide(&parked());
+    for kind in ["too-large", "underspecified"] {
+        let mut i = parked();
+        let Marker::Park(mut p) = park_marker(7, SIG_A, false) else {
+            unreachable!("a park marker")
+        };
+        p.kind = tehas_ports::MarkerWord::new(kind).expect("a word");
+        let body = park(7, SIG_A, false).replace("kind=test", &format!("kind={kind}"));
+        item::marked(&body, &[Marker::Park(p)]);
+        i.comments = vec![said(100, "acme-bot", 10, &body)];
+        let mut f = decide(&i);
+        assert_eq!(f.parks[0].park.kind, kind);
+        f.parks.clone_from(&any.parks);
+        assert_eq!(f, any, "{kind}");
+    }
 }
 
 #[test]
@@ -662,11 +644,7 @@ fn the_bot_and_millwright_are_known_by_either_spelling() {
     assert_eq!(x.asked.len(), 1, "the question is millwright's");
     assert_eq!(x.starts, 1, "the label is millwright's");
     assert_eq!(x.answer.unwrap().by, "carol");
-    assert_eq!(
-        x.approval,
-        facts::READY,
-        "Alice's approval counts as alice's"
-    );
+    assert_eq!(x.approved_by, "alice", "Alice's approval counts as alice's");
 }
 
 #[test]
@@ -744,19 +722,15 @@ fn an_older_change_still_counts_as_a_start() {
     );
 }
 
-/// Neither question the script asks promises that millwright applies
-/// `tehas:ready`: a start is `tehas start`, and a refine is a person's.
+/// The question the script asks never promises that millwright applies
+/// `tehas:ready`: a start is `tehas start`.
 #[test]
 fn the_script_s_options_never_promise_a_label_from_millwright() {
-    for o in facts::NO_PARK_OPTIONS
-        .iter()
-        .chain(&facts::NO_PARK_REFINE_OPTIONS)
-    {
+    for o in facts::NO_PARK_OPTIONS {
         assert!(!o.contains(facts::READY), "{o}");
         assert!(!o.contains("millwright applies"), "{o}");
     }
     assert!(facts::NO_PARK_OPTIONS[0].contains("`tehas start`"));
-    assert!(!facts::NO_PARK_REFINE_QUESTION.contains("grant"));
 }
 
 /// The script's question is known by the asked line its comment carries,
@@ -792,13 +766,11 @@ fn the_script_s_question_is_known_by_its_asked_line() {
     i.comments.push(said(101, "acme-millwright", 12, &reworded));
     assert_eq!(decide(&i).script_question, None);
 
-    // The refine question in its words of before, with no asked mark:
-    // asked too, by the words it was asked in.
-    let mut r = refined();
+    // The question in its own words with no asked mark, as a comment from
+    // before the mark: asked too, by the words it was asked in.
+    let mut r = parked();
     r.comments.clear();
-    let old = "A person's `tehas:refine` asked for a refining session on this issue, and the factory's last comment carries no park marker, so millwright cannot tell how the session stopped. Millwright's grant starts no planning session. Should a person apply `tehas:refine` again as it is, or change the request first?";
     let mut before = check::script_ask(&decide(&r)).unwrap();
-    before.question = old.into();
     before.asked = None;
     let before_body = item::written(&before, "m", "alice");
     item::marked(&before_body, &markers(&before).expect("markers"));
@@ -827,6 +799,22 @@ fn a_missing_park_marker_is_asked_about_once() {
     // Asked, then handed back by a person: not asked again.
     i.comments.push(mine(7, Action::Ask, 12, 101, &d));
     assert_eq!(decide(&i).script_question, None);
+}
+
+/// Where it is not known how often millwright started the issue, the question
+/// offers no reply that starts it.
+#[test]
+fn the_script_s_question_offers_no_start_where_the_starts_are_not_known() {
+    let mut i = parked();
+    i.comments.clear();
+    let mut f = decide(&i);
+    for (uncounted, options) in [
+        (false, facts::NO_PARK_OPTIONS),
+        (true, facts::NO_PARK_UNCOUNTED_OPTIONS),
+    ] {
+        f.uncounted = uncounted;
+        assert_eq!(check::script_ask(&f).unwrap().options, options);
+    }
 }
 
 // --- Check -------------------------------------------------------------------
@@ -1242,6 +1230,7 @@ fn a_park_counts_only_from_the_factory_s_bot_by_its_id() {
     // With no id read, nothing is the bot's.
     let none = Factory {
         bot_id: None,
+        needs_spec: false,
         ..factory()
     };
     match facts::read(&item::item(&parked(), &none), &none, &BTreeSet::new()) {

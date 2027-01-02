@@ -27,6 +27,17 @@ pub enum Locked {
 #[derive(Debug)]
 pub struct Held(File);
 
+impl Held {
+    /// Whether the file at `path` is the one that is locked. It is not where
+    /// somebody removed it, or put another in its place, after it was opened:
+    /// the next one locks that, and both would hold the lock.
+    pub fn is_at(&self, path: &Path) -> bool {
+        let of = |about: fs::Metadata| (about.dev(), about.ino());
+        let there = fs::symlink_metadata(path).map(of);
+        matches!((self.0.metadata().map(of), there), (Ok(own), Ok(there)) if own == there)
+    }
+}
+
 impl Drop for Held {
     fn drop(&mut self) {
         let _ = self.0.unlock();
@@ -264,6 +275,23 @@ mod lock_tests {
         // Still running, so the copy was held the whole time.
         assert!(child.try_wait().unwrap().is_none());
         child.wait().unwrap();
+    }
+}
+
+#[cfg(test)]
+mod place_tests {
+    use super::*;
+
+    #[test]
+    fn a_lock_knows_whether_its_file_is_still_there() {
+        let dir = testing::TestDir::new("industry-held");
+        let path = dir.join("x.lock");
+        let held = lock_as(&dir, "x.lock").unwrap();
+        assert!(held.is_at(&path));
+        fs::remove_file(&path).unwrap();
+        assert!(!held.is_at(&path));
+        fs::write(&path, "").unwrap();
+        assert!(!held.is_at(&path));
     }
 }
 

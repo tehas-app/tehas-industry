@@ -7,15 +7,15 @@
       "expires": null,
       "entry": {
         "repo": "tehas-app/tehas-plugin-github",
-        "commit": "fcd948563c60b6a353a5c9b1e202eb0734bb9102",
-        "version": "2.1.0",
-        "dist_sha256": "4e35cfc4dc4da75e67dbf3cbebb9a4bf3d9a00a9bfb4c327b1c6699b0117f699",
+        "commit": "8bc11345ba79c31b1ddbfb579bafba9ec8c38983",
+        "version": "2.2.0-rc.1",
+        "dist_sha256": "a781f53448c25f8df94301b93b33969f5a81bc80dea0c4b59069e5a25f92cf77",
         "manifest_sha256": "114abfc042a18de6dfe99654a3b2060578ab496e5aa407f1bdb6bdcee69eb207",
-        "routes_sha256": "c06564a66e0182dd6fb4e4cb894776e376956125ae504f28d35cb423c94401f3",
+        "routes_sha256": "01df8b485d6a471abec0ffb73706439778f66d889cbce50504a1441c0cce4aec",
         "vendor": {},
         "wasm": {
           "dist/wasm/adapter.wasm": {
-            "sha256": "0c506fc88471a7227348a9d11e821a386641728fbbd2289e5a770a9b85e020cd",
+            "sha256": "bc3ef68ba4b3b4f0d85ceb8295002f4179638fe4c0a8aeefc00acfbaee7f62b7",
             "rebuilt": true
           }
         },
@@ -132,10 +132,12 @@
           "OpenWorkEvents": "41438530e1ae00107f43c9eec8dc905f536be90e2cdb3af31e26cda8cce36135",
           "OpenWorkEventsChanges": "2e5dd163c7117914eff08737f3fd6c61291a826fd9dc29f4323dc498a1415e7e",
           "OpenWorkEventsChangesCounted": "597fc38f3c3f9bb5bb6ccd6e62e06c955b6184c3e9724825980d6a365ea8f645",
+          "OpenWorkEventsChangesCountedMarked": "0dde6078fdba6065ac1086aa6786e846a48e68c3bbd4b2b82cca51bc58dc282c",
           "OpenWorkEventsChangesMoved": "5be3fd3402497685299e62691aae974f2b65ca186f2770d33a2dcaf5d3a15e40",
           "OpenWorkEventsChangesMovedCounted": "ee004da6cbe0f8104a6d4ec001a92513d8774b439f0f6fd482fab4afb136047b",
           "OpenWorkEventsChangesNotes": "75d28a0070c9fbfdca83fd923e62bdc4054d50661f05dff089f8594a66dae15c",
           "OpenWorkEventsChangesNotesCounted": "68e41331e4bdafab619660837b583a16e0369fd64b8155087d6574457b1625f1",
+          "OpenWorkEventsChangesNotesCountedMarked": "eaabb6abb51aeeab0872e7177c46810308ac66b75220b7333bd05e8f6b5e2700",
           "OpenWorkEventsChangesNotesMoved": "1cdf503d4b0a7e64434e43414084b26e828dd73248e3486fe182e0e1898665bc",
           "OpenWorkEventsChangesNotesMovedCounted": "e80b98f57ba40212ea7b3a49572ccfca42ec6c9ceb3d572bfec86a7008ce7b57",
           "OpenWorkEventsCounted": "fe454552e3011815d497532d4e1fb56394526b54313b1e8a9fc3fbdbfa667356",

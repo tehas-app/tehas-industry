@@ -28,9 +28,9 @@
 //! (`redact::mask`), since a pass's transcript keeps our stderr and a
 //! remote error can print a value. What a read prints that we pass on as
 //! it came (`print_raw`, `print_text`) is masked the same way, since the
-//! transcript keeps our stdout too. The gate's last lines that `disk` and
-//! `clean` pass on over MCP are not masked yet, and neither is a verb that
-//! hands the child our own output (`inherit`).
+//! transcript keeps our stdout too. What a read of the host shows (`shown`:
+//! `decisions` and park-evidence's failing checks) and the last lines of
+//! `disk` and `clean` (`print_last`) are masked too.
 
 mod backend;
 mod board;
@@ -50,6 +50,7 @@ use factory_api::factory::{Asked, Factory};
 use factory_api::{History, HistoryLines, Status};
 use tehas_ports::Site;
 
+use crate::NotRead;
 use crate::site::{self, Operator, Said};
 use backend::{Ssh, answer, now, ran};
 use bounded::{self, Kill, Out};
@@ -84,7 +85,8 @@ pub const USAGE: &str = queue::fill!(
   decisions [n]        its scheduler's last n decisions (start, skip, wait)
   history [issue]      runs that ended, one JSON object a line
   park-evidence <n>    why issue n's last run stopped: the failing checks;
-                       exit 2 when the adapter was not read. The run's
+                       exit 2 when the adapter was not read, or the host
+                       broke off (it says NOT READ TO THE END). The run's
                        branch and its uncommitted work are not read
   follow               events as they happen, one line each, until killed;
                        with MW_WATCHED set the chat keeps the watch, so it
@@ -183,6 +185,13 @@ const VERBS: &[&str] = &[
 /// How long a read the adapter captures may take before it is given up.
 const READ_BOUND: Duration = Duration::from_secs(300);
 
+/// How long a read of the host that is shown ([`shown`]) may bring no line. The
+/// two of them walk a run's records or a log and print at their end, so
+/// the time is that of the reads captured over the same `ssh`. A connection
+/// that died is not what it is for: `ssh` itself finds that in about three
+/// minutes (`ServerAliveInterval`), and says so in its own words first.
+const SILENCE: Duration = READ_BOUND;
+
 /// The most that is read of one answer.
 const READ_MAX: usize = 64 << 20;
 
@@ -217,12 +226,16 @@ fn say(why: impl std::fmt::Display) {
     eprintln!("millwright: {why}");
 }
 
+/// The words of a note that a run without the gate writes before it reads on. It is no
+/// reason why a read failed.
+pub(crate) const NO_GATE: &str = "no gate to industry's host";
+
 /// Says that `what` goes through industry's gate, which this run does not
 /// hold, and `so`, what it leaves undone. An agent session of the workshop
 /// holds none: the gate is a host's, above the agent's scope.
 fn no_gate(what: &str, so: &str) {
     say(format!(
-        "{what}: no gate to industry's host: MW_GATE is unset, as in an agent session of the \
+        "{what}: {NO_GATE}: MW_GATE is unset, as in an agent session of the \
          workshop, which holds none; {so}"
     ));
 }
@@ -304,6 +317,74 @@ fn inherit(cmd: &mut Command) -> u8 {
             127
         }
     }
+}
+
+/// Runs `cmd`, a read of a factory's host over ssh, and shows what it
+/// printed, on each end what came on it, with what looks secret hidden: its
+/// exit code. The mask needs the whole text, for a block over lines, so the
+/// lines are shown when the read ends.
+///
+/// Err for a read that broke off, never one that found nothing: it printed
+/// nothing for `silence` and was ended, ssh lost the host, or a signal ended
+/// the host's command. What had come is shown then too ([`clean`]). An answer
+/// of more than `cap` bytes ends the read, and none of it is shown.
+fn shown(cmd: &mut Command, silence: Duration, cap: usize) -> Result<u8, NotRead> {
+    let name = cmd.get_program().to_string_lossy().into_owned();
+    let ran = bounded::run_until_silent(&name, cmd, silence, Kill::Child, cap);
+    let (stdout, stderr, ended) = match ran {
+        Ok(ran) => {
+            let ended = match code_of(ran.status) {
+                255 => Err("ssh ended with 255: the host was not reached, or was lost".to_owned()),
+                // A shell's word for a command that a signal ended.
+                code @ 129..=159 => Err(format!("signal {} ended it", code - 128)),
+                code => Ok(code),
+            };
+            (ran.stdout, ran.stderr, ended)
+        }
+        Err(fail) if fail.timed_out => {
+            let why =
+                format!("stopped after {silence:?} with no line: what is above is not all of it");
+            (fail.stdout, fail.stderr, Err(why))
+        }
+        Err(fail) if fail.kind == ErrorKind::FileTooLarge => {
+            let why = format!("{}, so none of it is shown", fail.why);
+            (fail.stdout, fail.stderr, Err(why))
+        }
+        Err(fail) => {
+            say(&fail.why);
+            (fail.stdout, fail.stderr, Ok(127))
+        }
+    };
+    let text = clean(&stdout, ended.is_ok());
+    let text = text.trim_end_matches('\n');
+    if !text.is_empty() {
+        print_lines(&[text]);
+    }
+    let _ = std::io::stderr().write_all(clean(&stderr, ended.is_ok()).as_bytes());
+    ended.map_err(NotRead::NoAnswer)
+}
+
+/// What a read printed, as it may be shown: masked, then without control
+/// characters. Of one that is not `whole`, a last line that did not end is
+/// left out, and that is said: it may hold the first half of a secret, which
+/// is too short for the mask to know.
+fn clean(bytes: &[u8], whole: bool) -> String {
+    let text = String::from_utf8_lossy(bytes);
+    let ends = text.rfind('\n').map_or(0, |at| at + 1);
+    if whole || ends == text.len() {
+        return bounded::plain(&redact::mask(&text));
+    }
+    let shown = bounded::plain(&redact::mask(&text[..ends]));
+    format!("{shown}(a line that did not end is left out)\n")
+}
+
+/// The last lines of what the cleaner or the gate printed, which are what a
+/// pass reads. Masked before they are cut, so a block that begins above them
+/// is hidden too.
+fn print_last(text: &str) {
+    let text = redact::mask(text);
+    let lines: Vec<&str> = text.lines().collect();
+    print_lines(&lines[lines.len().saturating_sub(60)..]);
 }
 
 fn print_lines<S: AsRef<str>>(lines: &[S]) {
@@ -444,16 +525,16 @@ pub trait SweepReads {
     /// The factory's status: `tehas status --json`'s object, read whatever
     /// its exit says: tehas exits 3 on fail or stale and still prints the
     /// object, and so does it on 1. Err when the answer did not read.
-    fn status(&self) -> Result<Status, String>;
+    fn status(&self) -> Result<Status, NotRead>;
     /// The dispatcher log's last `wait` and `skip` lines.
     fn dispatch_log(&self) -> String;
     /// The ready issues the dispatcher could start ([`board::queued`]),
     /// less those `held`.
-    fn queued(&self, held: &[String]) -> Result<usize, String>;
+    fn queued(&self, held: &[String]) -> Result<usize, NotRead>;
     /// The `stopped` lines ([`board::stops`]).
-    fn stopped(&self) -> Result<Vec<String>, String>;
+    fn stopped(&self) -> Result<Vec<String>, NotRead>;
     /// `tehas history --json`'s answer, read; Err when it did not read.
-    fn history(&self) -> Result<History, String>;
+    fn history(&self) -> Result<History, NotRead>;
     /// The disk lines of `tehas disk --json`; empty when it did not read.
     fn disk(&self) -> String;
 }
@@ -509,7 +590,7 @@ pub fn sweep(reads: &dyn SweepReads, factory: &str, floor: &str, out: &mut dyn F
 }
 
 /// Says that the stops of `factory` were not read, over SSH or MCP alike.
-fn stops_not_read(factory: &str, why: &str) {
+fn stops_not_read(factory: &str, why: &NotRead) {
     say(format!("{factory}: the stops not read: {why}"));
 }
 
@@ -524,11 +605,16 @@ fn disk_line(disk: &str, floor: &str) -> Vec<String> {
     }
 }
 
+/// The factory gave no answer at all.
+fn no_answer() -> NotRead {
+    NotRead::NoAnswer("the factory did not answer".to_owned())
+}
+
 impl SweepReads for Tehas<'_> {
-    fn status(&self) -> Result<Status, String> {
+    fn status(&self) -> Result<Status, NotRead> {
         now(self.tehas(false).status_read_any())
-            .ok_or_else(|| "the factory did not answer".to_owned())?
-            .map_err(|e| e.to_string())
+            .ok_or_else(no_answer)?
+            .map_err(|e| NotRead::Malformed(e.to_string()))
     }
 
     fn dispatch_log(&self) -> String {
@@ -543,19 +629,21 @@ impl SweepReads for Tehas<'_> {
         .out
     }
 
-    fn queued(&self, held: &[String]) -> Result<usize, String> {
+    fn queued(&self, held: &[String]) -> Result<usize, NotRead> {
         self.on_site(async |site, said| board::queued(site, said, held).await)
+            .map_err(NotRead::NoAnswer)
     }
 
-    fn stopped(&self) -> Result<Vec<String>, String> {
+    fn stopped(&self) -> Result<Vec<String>, NotRead> {
         self.on_site(async |site, said| board::stops(site, said).await)
+            .map_err(NotRead::NoAnswer)
     }
 
-    fn history(&self) -> Result<History, String> {
+    fn history(&self) -> Result<History, NotRead> {
         // A history that did not answer reads as none, as it always did.
         now(self.tehas(true).history_read(None))
-            .ok_or_else(|| "the factory did not answer".to_owned())?
-            .map_err(|e| e.to_string())
+            .ok_or_else(no_answer)?
+            .map_err(|e| NotRead::Malformed(e.to_string()))
     }
 
     fn disk(&self) -> String {
@@ -570,13 +658,14 @@ pub trait ParkReads {
     fn disk(&self) -> String;
     /// `tehas history --json --issue <n>`'s answer, read; Err when the
     /// command did not answer or the answer did not read.
-    fn runs(&self, n: u64) -> Result<History, String>;
+    fn runs(&self, n: u64) -> Result<History, NotRead>;
     /// Issue `n`'s label changes since `end` and its park comment
     /// ([`board::park`]).
-    fn park(&self, n: u64, end: Option<tehas_ports::At>) -> Result<Park, String>;
-    /// The failing gate lines of issue `n`'s newest run, and the read's exit.
+    fn park(&self, n: u64, end: Option<tehas_ports::At>) -> Result<Park, NotRead>;
+    /// The failing gate lines of issue `n`'s newest run, and the read's exit;
+    /// Err when it did not come to its end, after the lines it gave.
     /// The host's own lines go to `out`, or straight to our stdout.
-    fn failing(&self, n: u64, out: &mut dyn FnMut(&str)) -> u8;
+    fn failing(&self, n: u64, out: &mut dyn FnMut(&str)) -> Result<u8, NotRead>;
 }
 
 /// `park-evidence <n>` of `factory`, each line given to `out` as it is
@@ -584,7 +673,8 @@ pub trait ParkReads {
 /// since the last end, the park comment, then the failing checks from the
 /// host, and last that the run's branch is not read ([`WORK_NOT_READ`]). The
 /// exit is the failing checks'; 2 when GitHub did not give the label changes
-/// and the comment, which are then never printed as none (rule 2).
+/// and the comment, which are then never printed as none (rule 2), and 2 when
+/// the host broke off, which says so under its lines.
 pub fn park_evidence(
     reads: &dyn ParkReads,
     factory: &str,
@@ -625,37 +715,56 @@ pub fn park_evidence(
     // The newest run only: an older run's failures under a new park
     // mislead.
     out("== failing checks (gate lines from the newest run)");
-    let rc = reads.failing(n, out);
+    let failing = to_its_end(reads.failing(n, out), out);
     out("== the run's branch and its uncommitted work");
     out(WORK_NOT_READ);
     // The failing checks are printed all the same; a label change or a
-    // park comment not read is never taken for none.
-    if park { rc } else { 2 }
+    // park comment not read is never taken for none, and neither are checks
+    // that broke off.
+    match (park, failing) {
+        (true, Some(rc)) => rc,
+        _ => 2,
+    }
 }
 
-// The failing checks inherit our stdout, so a long list shows as it comes
-// and is not cut to a bound; `out` is not theirs.
+/// The exit of a host's section; None for one that broke off, which says so
+/// under the lines it gave.
+fn to_its_end(got: Result<u8, NotRead>, out: &mut dyn FnMut(&str)) -> Option<u8> {
+    match got {
+        Ok(rc) => Some(rc),
+        Err(why) => {
+            out(&format!("NOT READ TO THE END: {why}"));
+            None
+        }
+    }
+}
+
+// The host's sections go to our stdout themselves ([`shown`]), and one is not
+// cut while it brings lines; `out` is not theirs.
 impl ParkReads for Tehas<'_> {
     fn disk(&self) -> String {
         self.disk_brief()
     }
 
-    fn runs(&self, n: u64) -> Result<History, String> {
+    fn runs(&self, n: u64) -> Result<History, NotRead> {
         // park_evidence checked the number before any section.
         match self.tehas(false).history_issue(n) {
             Some(asked) => now(asked.run_history())
-                .ok_or_else(|| "the factory did not answer".to_owned())?
-                .map_err(|e| e.to_string()),
-            None => Err(format!("not an issue number tehas takes: {n}")),
+                .ok_or_else(no_answer)?
+                .map_err(|e| NotRead::Malformed(e.to_string())),
+            None => Err(NotRead::NotAsked(format!(
+                "not an issue number tehas takes: {n}"
+            ))),
         }
     }
 
-    fn park(&self, n: u64, end: Option<tehas_ports::At>) -> Result<Park, String> {
+    fn park(&self, n: u64, end: Option<tehas_ports::At>) -> Result<Park, NotRead> {
         self.on_site(async |site, said| board::park(site, said, n, end).await)
+            .map_err(NotRead::NoAnswer)
     }
 
-    fn failing(&self, n: u64, _: &mut dyn FnMut(&str)) -> u8 {
-        inherit(&mut self.on_host(&FAILING.replace("@N@", &n.to_string())))
+    fn failing(&self, n: u64, _: &mut dyn FnMut(&str)) -> Result<u8, NotRead> {
+        self.shown_on_host(&FAILING.replace("@N@", &n.to_string()))
     }
 }
 
@@ -685,15 +794,18 @@ impl<'a> Tehas<'a> {
             }
             // Checked here as well as in industry-mcp, so follow, which reads
             // every other failure as the stream ending, stops on a setting
-            // before it starts.
+            // before it starts. Where the factory's record is named, the record
+            // says whether they are needed: industry-mcp reads it, and ends
+            // with 78 where one is missing then.
+            let by_record = !env.get("MW_READ_RECORDS").is_empty();
             for key in ["MW_MCP_URL", "MW_MCP_KEY_FILE"] {
-                if env.get(key).is_empty() {
+                if !by_record && env.get(key).is_empty() {
                     say(format!("MW_REACH=mcp needs {key}"));
                     return Err(exit(78));
                 }
             }
             let key = env.get("MW_MCP_KEY_FILE");
-            if std::fs::File::open(key).is_err() {
+            if !by_record && std::fs::File::open(key).is_err() {
                 say(format!("MW_MCP_KEY_FILE is not readable: {key}"));
                 return Err(exit(78));
             }
@@ -752,6 +864,11 @@ impl<'a> Tehas<'a> {
     /// for what the factory API has no answer to yet.
     fn on_host(&self, remote: &str) -> Command {
         self.loud.shell(remote)
+    }
+
+    /// [`on_host`](Tehas::on_host), its lines [`shown`].
+    fn shown_on_host(&self, remote: &str) -> Result<u8, NotRead> {
+        shown(&mut self.on_host(remote), SILENCE, READ_MAX)
     }
 
     /// Industry's gate, the SSH host `industry workshop create` writes.
@@ -870,8 +987,7 @@ impl<'a> Tehas<'a> {
                     request.push_str(arg);
                 }
                 let r = capture(&mut self.gate(&request), None, false);
-                let lines: Vec<&str> = r.out.lines().collect();
-                print_lines(&lines[lines.len().saturating_sub(60)..]);
+                print_last(&r.out);
                 exit(r.code)
             }
             _ => return None,
@@ -1050,11 +1166,15 @@ impl<'a> Tehas<'a> {
                 let remote = format!(
                     "grep -aE ' (start|done|wait|skip|drop|tidy) #|ERROR|WARN' ~/tehas/logs/dispatch.log | tail -n {n}"
                 );
-                exit(if inherit(&mut self.on_host(&remote)) == 0 {
-                    0
-                } else {
-                    1
-                })
+                match self.shown_on_host(&remote) {
+                    Ok(0) => exit(0),
+                    Ok(_) => exit(1),
+                    // A log with no such line exits 0.
+                    Err(why) => {
+                        say(format!("{}: decisions: {why}", self.factory));
+                        exit(1)
+                    }
+                }
             }
             "history" => self.history(arg(1)),
             "park-evidence" => match num(arg(1)) {
@@ -1105,8 +1225,7 @@ impl<'a> Tehas<'a> {
                 let r = self
                     .loud
                     .tehasbot(&factory_api::factory::clean_args(dry_run));
-                let lines: Vec<&str> = r.out.lines().collect();
-                print_lines(&lines[lines.len().saturating_sub(60)..]);
+                print_last(&r.out);
                 exit(r.code)
             }
             "eras" => self.eras(),
@@ -1382,7 +1501,7 @@ impl<'a> Tehas<'a> {
 }
 
 /// The gate lines of the issue's newest run, on the host.
-const FAILING: &str = r#"w=~/tehas/work/*-@N@; r=$(ls -t ~/tehas/logs/work-@N@-*.jsonl 2>/dev/null | head -1); echo "run ${r:-none}"; [ -n "$r" ] || exit 0; out=$(grep -rhoE 'FAILED: [^\\"]{0,200}|FAIL  [^\\"]{0,120}' $w/.pi/work-state "$r" "$r.err" 2>/dev/null | sed -E 's/\\n.*//; s/ +(ok|skip|FAIL) {2,}.*//' | grep -v 'marker found)' | sort | uniq -c | sort -rn | head -15); echo "${out:-none: for a baseline-red park, run the gate on the base in a scratch checkout (README)}""#;
+const FAILING: &str = r#"w=~/tehas/work/*-@N@; r=$(ls -t ~/tehas/logs/work-@N@-*.jsonl 2>/dev/null | head -1); echo "run ${r:-none}"; [ -n "$r" ] || exit 0; out=$(grep -rhoE 'FAILED: [^\\"]{0,200}|FAIL  [^\\"]{0,120}' $w/.pi/work-state $w/.pi/lean-state "$r" "$r.err" 2>/dev/null | sed -E 's/\\n.*//; s/ +(ok|skip|FAIL) {2,}.*//' | grep -v 'marker found)' | sort | uniq -c | sort -rn | head -15); echo "${out:-none: for a baseline-red park, run the gate on the base in a scratch checkout (README)}""#;
 
 /// What park-evidence says in the place of the run's branch: the factory's
 /// manual says how its work is taken out of a kept workspace.
@@ -1394,8 +1513,40 @@ const FOLLOW: &str = r#"logs="$HOME/tehas/logs/dispatch.log $HOME/tehas/logs/ref
 
 #[cfg(test)]
 mod tests {
-    use super::Env;
+    use super::{Env, shown};
+    use crate::NotRead;
     use std::collections::HashMap;
+    use std::process::Command;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn a_read_of_the_host_that_goes_silent_is_ended_and_is_no_exit_code() {
+        let sh = |line: &str, silence: u64| {
+            let mut c = Command::new("timeout");
+            c.args(["20", "sh", "-c", line]);
+            shown(&mut c, Duration::from_millis(silence), 1 << 10)
+        };
+        let began = Instant::now();
+        let why = "stopped after 700ms with no line: what is above is not all of it".to_owned();
+        assert_eq!(sh("echo begun; sleep 8", 700), Err(NotRead::NoAnswer(why)));
+        assert!(began.elapsed() < Duration::from_secs(6));
+        // Lines that keep coming are not cut, and the code is the read's.
+        let slow = "for i in 1 2 3 4 5; do echo $i; sleep 0.3; done; exit 3";
+        assert_eq!(sh(slow, 1000), Ok(3));
+        let none = Duration::from_secs(5);
+        assert_eq!(
+            shown(&mut Command::new("no-such-program"), none, 9),
+            Ok(127)
+        );
+        // More than is kept is said, and none of it is shown: it has no end.
+        let much = sh(
+            "i=0; while [ $i -lt 400 ]; do i=$((i+1)); echo $i; done",
+            5000,
+        );
+        let why = "timeout: its answer was longer than the 1024 bytes that are read of \
+                   it, so none of it is shown";
+        assert_eq!(much, Err(NotRead::NoAnswer(why.to_owned())));
+    }
 
     #[test]
     fn env_reads_only_the_map_it_was_handed() {

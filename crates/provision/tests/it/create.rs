@@ -2032,7 +2032,6 @@ impl Dirs {
         s.notes = Vec::new();
         s.github = Some(settings::AdapterApp { app_id: APP_ID });
         s.archive = None;
-        s.warehouse = None;
         s.disk = Default::default();
         s.developers = Default::default();
         s.skills = Default::default();
@@ -2051,7 +2050,7 @@ fn a_fresh_factory_is_cloned_made_and_installed() {
         &d.repo,
         &d.secrets,
         "acme-web",
-        INDUSTRY_VERSION,
+        (INDUSTRY_VERSION, None),
         &mut |l: &str| ran.push(l.to_owned()),
     )
     .unwrap();
@@ -2086,7 +2085,7 @@ fn a_failing_install_check_fails_the_create() {
         &d.repo,
         &d.secrets,
         "acme-web",
-        INDUSTRY_VERSION,
+        (INDUSTRY_VERSION, None),
         &mut |_: &str| {},
     )
     .unwrap_err();
@@ -2104,7 +2103,7 @@ fn a_failed_clone_touches_no_machine() {
         &d.repo,
         &d.secrets,
         "acme-web",
-        INDUSTRY_VERSION,
+        (INDUSTRY_VERSION, None),
         &mut |_: &str| {},
     )
     .unwrap_err();
@@ -2122,7 +2121,7 @@ fn an_unknown_factory_touches_nothing() {
         &d.repo,
         &d.secrets,
         "nope",
-        INDUSTRY_VERSION,
+        (INDUSTRY_VERSION, None),
         &mut |_: &str| {},
     )
     .unwrap_err();
@@ -2212,7 +2211,7 @@ fn the_tokens_files_are_private_and_outside_the_repository() {
         &d.repo,
         &inside,
         "acme-web",
-        INDUSTRY_VERSION,
+        (INDUSTRY_VERSION, None),
         &mut |_: &str| {},
     )
     .unwrap_err();
@@ -2277,7 +2276,7 @@ fn a_create_refuses_the_container_of_an_annex() {
                 &d.repo,
                 &d.secrets,
                 "acme-web",
-                INDUSTRY_VERSION,
+                (INDUSTRY_VERSION, None),
                 &mut |_: &str| {},
             )
         };
@@ -2312,7 +2311,7 @@ fn create_again_keeps_adopted_state() {
             &d.repo,
             &d.secrets,
             "acme-web",
-            INDUSTRY_VERSION,
+            (INDUSTRY_VERSION, None),
             &mut |_: &str| {},
         )
         .unwrap();
@@ -2351,7 +2350,7 @@ fn create_puts_what_the_machine_table_names_on_the_machine_from_either_source() 
             &d.repo,
             &d.secrets,
             "acme-web",
-            INDUSTRY_VERSION,
+            (INDUSTRY_VERSION, None),
             &mut |_: &str| {},
         )
         .unwrap();
@@ -2738,7 +2737,7 @@ fn create_pushes_industrys_models_when_the_factory_has_none() {
         &d.repo,
         &d.secrets,
         "acme-web",
-        INDUSTRY_VERSION,
+        (INDUSTRY_VERSION, None),
         &mut |_: &str| {},
     )
     .unwrap();
@@ -2764,7 +2763,7 @@ fn create_pushes_industrys_models_when_the_factory_has_none() {
         &d.repo,
         &d.secrets,
         "acme-web",
-        INDUSTRY_VERSION,
+        (INDUSTRY_VERSION, None),
         &mut |_: &str| {},
     )
     .unwrap_err();
@@ -2918,7 +2917,7 @@ fn run_create(fake: &Fake, d: &Dirs, s: &settings::Settings) -> Result<Vec<Strin
         &d.repo,
         &d.secrets,
         "acme-web",
-        INDUSTRY_VERSION,
+        (INDUSTRY_VERSION, None),
         &mut |l: &str| {
             if fake.mark_check.get() && l.starts_with("check the tarball of tehas") {
                 fake.keep_said(l);
@@ -5314,7 +5313,7 @@ fn a_refused_setup_puts_the_previous_files_back_byte_for_byte() {
         &d.repo,
         &d.secrets,
         "acme-web",
-        INDUSTRY_VERSION,
+        (INDUSTRY_VERSION, None),
         &mut |l: &str| said.push(l.to_owned()),
     )
     .unwrap_err();
@@ -5405,7 +5404,7 @@ fn a_setup_past_its_bound_puts_the_previous_files_back() {
         .lose_answer(MachineOp::Exec, Times::Nth(at), LostAs::NoAnswer);
     let e = run_create(&fake, &d, &d.release()).unwrap_err();
     assert!(
-        e.starts_with("tehas setup: incus: no answer in 7200s"),
+        e.starts_with("tehas setup: incus: no answer in 10800s"),
         "{e}"
     );
     assert!(e.contains("previous files are back"), "{e}");
@@ -6846,7 +6845,7 @@ fn running_anywhere(args: &str) -> usize {
 
 /// `input_within` waits its own bound, not [`ASK_BOUND`]: a shorter one ends
 /// the command sooner, and a longer one lets it run past the bound on a
-/// question. The warehouse post is the command that needs the longer one.
+/// question.
 #[test]
 fn input_within_waits_its_own_bound() {
     let short = Duration::from_secs(1);
@@ -7442,7 +7441,7 @@ fn an_install_writes_the_version_it_is_given() {
         &d.repo,
         &d.secrets,
         "acme-web",
-        version,
+        (version, None),
         &mut |_: &str| {},
     )
     .unwrap();
@@ -7696,7 +7695,7 @@ fn the_pushed_secrets_are_the_render_s_secret_names() {
             settings::gateway_key_env(&f.name),
             settings::mcp_key_env(&f.name),
         );
-        let env = provision::create::upgrade_tokens(&s, f, &all, "2.0.0").unwrap();
+        let env = provision::create::upgrade_tokens(&s, f, &all, "2.0.0", None, &[]).unwrap();
         let stand_ins = [&gateway, &chat];
         let pushed: Vec<String> = env
             .lines()
@@ -7712,6 +7711,33 @@ fn the_pushed_secrets_are_the_render_s_secret_names() {
         checked >= 2,
         "a gateway key and the MCP key were checked: {checked}"
     );
+}
+
+/// The read server is switched on for a release that has the interface, and for
+/// one alone: any other stops every command on the setting.
+#[test]
+fn the_read_server_is_industrys_to_switch_on() {
+    use provision::create::{takes_reads, with_read_server};
+    let kit = [factory_read::FEATURE];
+    for (tag, words, takes) in [
+        ("v2.4.0", &kit[..], true),
+        ("v2.4.0-alpha.5", &kit, true),
+        // These have the unit, and refuse the setting with every command.
+        ("v2.4.0-alpha.1", &kit, false),
+        ("v2.4.0-alpha.3", &kit, false),
+        ("v2.4.0-alpha.4", &kit, false),
+        ("v2.5.1", &kit, true),
+        ("v2.4.0", &[], false),
+        ("v2.3.1", &kit, false),
+        ("main", &kit, false),
+    ] {
+        assert_eq!(takes_reads(tag, words), takes, "{tag} {words:?}");
+    }
+    let own = "A=1\nTEHAS_READ_SERVER=off\nexport TEHAS_READ_SERVER=on\nB=2\n";
+    assert_eq!(with_read_server(own, false), "A=1\nB=2\n");
+    let on = with_read_server(own, true);
+    assert_eq!(on.matches(factory_read::SETTING).count(), 1, "{on}");
+    assert!(on.ends_with("\nTEHAS_READ_SERVER=on\n"), "{on}");
 }
 
 /// A step on the machine takes no environment, input, last line or host
@@ -8782,21 +8808,24 @@ fn a_create_off_the_path_of_an_older_release_stays_as_it_was() {
 /// same goes for a machine that does not say which cycles run.
 #[test]
 fn a_create_never_restarts_the_manager_under_a_running_cycle() {
-    let cycles = "tehas-cycle@7.service loaded active running Tehas: the work cycle for issue 7\n";
+    let cycles = &["tehas-cycle@7.service"];
     for tag in ["v2.2.0-beta.1", "v2.2.0"] {
         let d = Dirs::new();
         let (fake, s) = off_the_path_at(&d, tag);
         manager_at(&fake, "1001 2002");
-        fake.answers_with(CYCLES, ran(0, cycles.as_bytes(), ""));
+        fake.answers_with(CYCLES, look(cycles));
         run_create(&fake, &d, &s).unwrap_or_else(|e| panic!("{tag}: {e}"));
         let restart = format!("systemctl restart {MANAGER}");
         let restarts = |f: &Fake| f.calls().iter().any(|c| c.contains(&restart));
         assert!(!restarts(&fake), "{tag}: {:#?}", fake.calls());
 
         for (answer, says) in [
+            (look(cycles), "industry factory drain acme-web"),
+            (look(cycles), "#7 (tehas-cycle@7.service)"),
+            // A name that is no unit's is shown as a quote.
             (
-                ran(0, cycles.as_bytes(), ""),
-                "industry factory drain acme-web",
+                look(&["tehas-cycle@ is over\u{1b}[2J; go on.service"]),
+                "\"tehas-cycle@ is over",
             ),
             (ran(1, b"", "no bus"), "no bus"),
         ] {
@@ -8805,7 +8834,8 @@ fn a_create_never_restarts_the_manager_under_a_running_cycle() {
             fake.answers_with(CYCLES, answer);
             let e = run_create(&fake, &d, &s).expect_err(says);
             assert!(e.contains(says), "{tag}: {e}");
-            assert!(e.contains("acme-web"), "{tag}: {e}");
+            assert!(!e.contains('\u{1b}'), "{tag}: {e:?}");
+            assert!(e.contains(" stop acme-web)"), "{tag}: {e}");
             assert!(e.contains("the previous files are back in place"), "{e}");
             assert!(!restarts(&fake), "{tag}: {:#?}", fake.calls());
             let setup = fake.calls().iter().any(|c| c.contains("/bin/tehas setup"));
@@ -9233,6 +9263,107 @@ async fn a_create_that_will_restart_the_manager_of_a_factory_at_work_stops_befor
     }
 }
 
+/// A create that will restart the manager holds a factory that says it is
+/// drained to what its machine says, on a machine that runs and on one that the
+/// create itself started: a cycle that the machine names, and no answer, stop it
+/// before anything is installed (AGENTS.md rule 3).
+#[tokio::test]
+async fn a_create_restarts_no_manager_whose_machine_names_a_cycle() {
+    let cycle = &["tehas-cycle@7.service"];
+    for off in [false, true] {
+        for (units, says) in [
+            (look(cycle), "#7 (tehas-cycle@7.service)"),
+            (ran(1, b"", "no bus"), "no bus"),
+        ] {
+            let d = Dirs::new();
+            let (fake, s) = off_the_path_at(&d, "v2.2.0");
+            if off {
+                fake.port.machine(&target(), Presence::Stopped);
+            }
+            fake.answers_with(LIMIT_ASKED, ran(0, DRAINED, ""));
+            fake.answers_with(CYCLES, units);
+            let got = command_create(&fake, &Answers::drained(&[]), &d, &s).await;
+            let Err(provision::lifecycle::Stop::Failed(e)) = got else {
+                panic!("{got:?}");
+            };
+            let done = if off {
+                "nothing was installed"
+            } else {
+                "nothing was changed"
+            };
+            for part in [says, done, " stop acme-web)"] {
+                assert!(e.contains(part), "{off}: {part} in {e}");
+            }
+            // It is drained: another drain is no way out.
+            for part in ["is not drained", "Drain it first"] {
+                assert!(off || !e.contains(part), "{part} in {e}");
+            }
+            let calls = fake.calls();
+            for part in [installer(), format!("systemctl restart {MANAGER}")] {
+                assert!(
+                    !calls.iter().any(|c| c.contains(&part)),
+                    "{part}: {calls:#?}"
+                );
+            }
+        }
+    }
+}
+
+/// So too a factory that says it never came up, as one does that lost its health
+/// file while a cycle runs.
+#[tokio::test]
+async fn a_create_restarts_no_manager_on_the_word_that_nothing_ever_ran() {
+    let words =
+        "no health file at /home/tehas/tehas/live/health.json yet: the dispatcher has not run";
+    let cycle = &["tehas-cycle@7.service"];
+    for (units, goes) in [(&[][..], true), (&cycle[..], false)] {
+        let d = Dirs::new();
+        let (fake, s) = off_the_path_at(&d, "v2.2.0");
+        fake.answers_with(CYCLES, look(units));
+        let factory = Answers::drained(&[]);
+        factory.said.lock().unwrap().insert(
+            "status --json".to_owned(),
+            Output {
+                status: Some(3),
+                stdout: Vec::new(),
+                stderr: words.to_owned(),
+                stderr_bytes: words.len(),
+            },
+        );
+        let got = command_create(&fake, &factory, &d, &s).await;
+        assert_eq!(got.is_ok(), goes, "{got:?}");
+        assert_eq!(!fake.pushed().is_empty(), goes);
+        if let Err(e) = got {
+            assert!(
+                format!("{e:?}").contains("#7 (tehas-cycle@7.service)"),
+                "{e:?}"
+            );
+        }
+    }
+}
+
+/// The create of a factory that lost its `instance.env` alone goes on, and puts
+/// it back: its status reads, and its limit says that it never came up.
+#[tokio::test]
+async fn a_create_goes_on_where_the_factory_lost_its_settings_alone() {
+    let d = Dirs::new();
+    let (fake, s) = off_the_path_at(&d, "v2.2.0");
+    let words = "/home/tehas/.config/tehas/instance.env: No such file or directory";
+    let factory = Answers::drained(&[]);
+    factory.said.lock().unwrap().insert(
+        "limit --json".to_owned(),
+        Output {
+            status: Some(78),
+            stdout: Vec::new(),
+            stderr: words.to_owned(),
+            stderr_bytes: words.len(),
+        },
+    );
+    command_create(&fake, &factory, &d, &s).await.unwrap();
+    assert!(factory.asked().contains(&"limit --json".to_owned()));
+    assert!(!fake.pushed().is_empty());
+}
+
 /// A factory of [`Answers`] whose poll runs for the first `polls` questions of
 /// `tehas drain`, each of which waits as long as it was asked to.
 struct Polls {
@@ -9268,20 +9399,15 @@ impl provision::Backend for Polls {
 /// stops before it touches the machine and says that the factory stays drained.
 #[tokio::test(start_paused = true)]
 async fn a_create_waits_for_a_poll_of_a_drained_factory() {
-    let poll = "a poll of the factory runs; waiting for it to end";
-    let end = "nothing was changed, and the factory stays drained; run the same command again";
+    let open = "the factory cannot say yet which cycles run: a poll of it may hold the lock, a \
+                cycle may have ended without its record, or the folder of its cycles or its state \
+                store cannot be read (tehas drain on the factory names the next step)";
+    let poll = format!("{open}; waiting for its answer");
+    let end = "nothing was changed, and the factory stays drained: run the same command again";
     for (polls, cut, stops) in [
         (13, false, None),
-        (
-            10_000,
-            false,
-            Some("a poll of the factory still runs after 10m"),
-        ),
-        (
-            10_000,
-            true,
-            Some("interrupted while a poll of the factory runs"),
-        ),
+        (10_000, false, Some(format!("after 10m {open}"))),
+        (10_000, true, Some(format!("interrupted: {open}"))),
     ] {
         let d = Dirs::new();
         let (fake, s) = off_the_path_at(&d, "v2.2.0");
@@ -9300,14 +9426,14 @@ async fn a_create_waits_for_a_poll_of_a_drained_factory() {
         let mut say = |l: &str| said.push(l.to_owned());
         let done =
             provision::lifecycle::create_factory(&fake, &factory, &s, target, &mut say).await;
-        let told = said.iter().filter(|l| *l == poll).count();
+        let told = said.iter().filter(|l| **l == poll).count();
         assert_eq!(told, usize::from(!cut), "{said:#?}");
         let Some(why) = stops else {
             done.unwrap();
             assert!(!fake.pushed().is_empty());
             continue;
         };
-        let want = format!("acme-web: {why}: {end}");
+        let want = format!("acme-web: {why}; {end}");
         assert_eq!(done, Err(provision::lifecycle::Stop::Failed(want)));
         assert!(fake.pushed().is_empty(), "{:?}", fake.pushed());
     }
@@ -9466,6 +9592,73 @@ fn stopped_factory(d: &Dirs, limit: Ran) -> (Fake, settings::Settings) {
     (fake, s)
 }
 
+/// The machine is held to its address only where nobody works on it: under
+/// industry's drain with no cycle at work. Else its network is not touched and a
+/// person is told, and the create goes on in each case.
+#[tokio::test]
+async fn a_create_touches_the_network_of_no_factory_that_works() {
+    let cycle = &["tehas-cycle@12.service"][..];
+    let open = br#"{"api":1,"state":"none"}"#;
+    for (case, limit, cycles, held) in [
+        ("at rest", DRAINED, &[][..], true),
+        ("not drained", &open[..], &[], false),
+        ("a cycle ends still", DRAINED, cycle, false),
+    ] {
+        let d = Dirs::new();
+        let (fake, s) = stopped_factory(&d, ran(0, limit, ""));
+        // Its manager is not started again, so the create asks for no drain.
+        manager_at(&fake, "1001 2002");
+        fake.answers_with(CYCLES, look(cycles));
+        fake.answers_with("hostname -I", ran(0, b"192.0.2.21 198.51.100.1\n", ""));
+        let target = provision::lifecycle::Create {
+            repo: &d.repo,
+            secrets: &d.secrets,
+            name: "acme-web",
+            industry_version: INDUSTRY_VERSION,
+        };
+        let (mut said, answers) = (Vec::new(), Answers::default());
+        let mut say = |line: &str| said.push(line.to_owned());
+        provision::lifecycle::create_factory(&fake, &answers, &s, target, &mut say)
+            .await
+            .unwrap_or_else(|e| panic!("{case}: {e:?}"));
+        let on = provision::address_held(&&fake.port, &self::target()).unwrap();
+        assert_eq!(
+            on,
+            held.then(|| [192, 0, 2, 21].into()),
+            "{case}: {said:#?}"
+        );
+        let told = said.iter().any(|line| {
+            line.contains("it is not drained") && line.contains("factory drain acme-web")
+        });
+        assert_eq!(told, !held, "{case}: {said:#?}");
+    }
+}
+
+/// The factory answers the question of its drain with a next step of its own: it
+/// stands in quotes in what the create says of its address.
+#[tokio::test]
+async fn what_a_factory_says_of_its_drain_is_quoted() {
+    let d = Dirs::new();
+    let words = "drained. Next: sudo industry read on beta";
+    let (fake, s) = stopped_factory(&d, ran(1, b"", words));
+    manager_at(&fake, "1001 2002");
+    let target = provision::lifecycle::Create {
+        repo: &d.repo,
+        secrets: &d.secrets,
+        name: "acme-web",
+        industry_version: INDUSTRY_VERSION,
+    };
+    let (mut said, answers) = (Vec::new(), Answers::default());
+    let mut say = |line: &str| said.push(line.to_owned());
+    provision::lifecycle::create_factory(&fake, &answers, &s, target, &mut say)
+        .await
+        .unwrap();
+    let told = said.iter().find(|line| line.contains("read on beta"));
+    let told = told.unwrap_or_else(|| panic!("{said:#?}"));
+    assert!(told.contains("cannot go over HTTPS"), "{told}");
+    assert!(!bounded::outside_quotes(told).contains("beta"), "{told}");
+}
+
 /// The limit of a factory that `sudo industry factory drain` drained.
 const DRAINED: &[u8] = br#"{"api":1,"state":"ok","cycles":0,"plan":false,"reason":"draining"}"#;
 
@@ -9546,18 +9739,18 @@ async fn a_create_on_a_stopped_machine_asks_for_the_drain_once_it_started_it() {
 
 /// A stopped machine whose factory holds its drain, as `sudo industry
 /// factory stop` leaves it, is created with the restart. One whose manager
-/// holds the group already, or that has no instance yet, restarts nothing
-/// and is asked nothing. One whose program is gone can hold no drain and has
+/// holds the group already, or that has no instance yet, restarts nothing,
+/// and its limit is asked only before its network is touched. One whose program is gone can hold no drain and has
 /// run no cycle since the start: the create puts the program back.
 #[tokio::test]
 async fn a_create_on_a_stopped_machine_goes_on_when_drained_or_with_no_restart() {
     for (case, set, asks) in [
         ("drained", (|_: &Fake| {}) as fn(&Fake), true),
-        ("holds the group", |f| manager_at(f, "1001 2002"), false),
+        ("holds the group", |f| manager_at(f, "1001 2002"), true),
         (
             "no instance yet",
             |f| f.exits(&format!("test -e {}", instance_on_machine("tehas")), 1, ""),
-            false,
+            true,
         ),
         (
             "its program is gone",
@@ -11765,6 +11958,7 @@ const BOOTSTRAP_DO_ROOT: &str = r##"do_root() {
   plugin_apply "$user"
   if [ "$only" = --root-only ]; then
     echo "bootstrap: root part done. Next, as $user: ./bootstrap.sh user"
+    docker_group_services "$user"
     plugin_last_word
     return 0
   fi
@@ -11776,8 +11970,23 @@ const BOOTSTRAP_DO_ROOT: &str = r##"do_root() {
     die "the user part failed; run it again as $user: $root/bootstrap.sh user${rc:+. Beside that, $rc}"
   }
   echo "bootstrap: done. A shell $user already had open gets the docker group at its next login."
+  docker_group_services "$user"
   # The host is set up whole, and what it does not give is the last word.
   plugin_last_word
+}"##;
+
+/// `docker_group_services` as read at the tag: it looks at the groups of a running user
+/// manager and prints what a person may do. It changes nothing on the host.
+const BOOTSTRAP_DOCKER_GROUP_SERVICES: &str = r##"docker_group_services() { # <user>
+  local uid pid gid manager groups
+  uid=$(passwd_of "$1" | cut -d: -f3)
+  gid=$(group_of docker | cut -d: -f3)
+  manager=user@$uid.service
+  pid=$(unit_show "$manager" -p MainPID) || return 0
+  pid=${pid#MainPID=}
+  [ -n "$gid" ] && groups=$(grep ^Groups: "/proc/${pid:-0}/status" 2>/dev/null) || return 0
+  ! grep -qE "[[:space:]]$gid([[:space:]]|\$)" <<<"$groups" || return 0
+  echo "bootstrap: the services of $1 may not use Docker yet: $manager ran before $1 was in the group docker. Run sudo systemctl restart $manager before the factory is started. It ends every service of $1, a running cycle too: where a factory runs, first tehas drain --wait 3600 as $1, go on only when it ends with \"drained: no cycle is running\" and tehas status shows no planning turn, and tehas limit clear after it. It worked when this names docker: sudo systemd-run --quiet --pipe --wait --user --machine=$1@ id -nG"
 }"##;
 
 /// `docker_systemd_driver` as read at the tag.
@@ -12201,13 +12410,13 @@ EOF
     esac
   done <<<"$out"
   [ "$removed" = 0 ] ||
-    echo "bootstrap: removed the drop ins tehas-adapter.conf and the adapter socket file adapter-sock.env of the instance $3 from ~/.config/systemd/user and ~/.config/tehas of $user; a daemon-reload of $user's user manager and a restart of its dispatcher, cycles, MCP server and plugin gate are $user's to do"
+    echo "bootstrap: removed the drop ins tehas-adapter.conf and the adapter socket file adapter-sock.env of the instance $3 from ~/.config/systemd/user and ~/.config/tehas of $user; a daemon-reload of $user's user manager and a restart of its dispatcher, cycles, MCP server and plugin gate are $user's to do; a login shell of $user that is open keeps the old socket directory until its next login"
 }"##;
 
 /// Every vendored file the vendored bootstrap.sh sources or runs, by path
 /// beside the tag and SHA-256 read from the bytes vendored at the kit's
 /// tag, the one `pinned_tag()` reads from the PIN. The law below pins
-/// eight functions of the root part,
+/// nine functions of the root part,
 /// but the script runs more than those spans: a top level definition can
 /// shadow `id`, the `case` dispatch can run steps beside `do_root`, and
 /// helpers the pinned guards call, like `group_of`, `passwd_of`,
@@ -12223,11 +12432,11 @@ EOF
 const BOOTSTRAP_PINS: &[(&str, &str)] = &[
     (
         "bootstrap.sh",
-        "fa814eb54281efd6f736a7ac8aae334fe3b36a7365c36ae75e10fa26637084f4",
+        "519e7fa15cd4308e16d1cfb48b48ec397ef4c5eb862b1bc4cbc9e36b2dc36c6d",
     ),
     (
         "host/versions.env",
-        "d5e3c7bc4f9bf8426576a281a6eaa94eccab7e918b4bd2db43d64726113b848f",
+        "cb2928ad77950746ebf5de5db640d1937f3170247caa58852dfdbc4b814cacf4",
     ),
 ];
 
@@ -12256,7 +12465,7 @@ const BOOTSTRAP_OUTSIDE: &[(&str, &str)] = &[
         "lib/config.sh",
         "sourced by instance_rukas, from the release tree",
     ),
-    ("install.sh", "pi-rukas's installer, run from its clone"),
+    ("build.sh", "pi-rukas's own build, run from its clone"),
 ];
 
 /// The installer the create runs prepares the host with the release's
@@ -12319,6 +12528,7 @@ fn the_vendored_bootstrap_root_part_run_again_at_its_tag_converges() {
     // later definition while the pin read the first.
     for (name, read) in [
         ("do_root", BOOTSTRAP_DO_ROOT),
+        ("docker_group_services", BOOTSTRAP_DOCKER_GROUP_SERVICES),
         ("docker_systemd_driver", BOOTSTRAP_DOCKER_SYSTEMD_DRIVER),
         ("slice_install", BOOTSTRAP_SLICE_INSTALL),
         ("plugin_apply", BOOTSTRAP_PLUGIN_APPLY),
@@ -12950,8 +13160,17 @@ fn a_release_directory_not_root_s_alone_stops_the_create_before_the_push() {
 /// manager, as the unit of the tests' user names it.
 const MANAGER: &str = "user@1001.service";
 
-/// The question that lists the cycles that run, as the factory's user.
-const CYCLES: &str = "systemctl --user list-units";
+/// Root's look for the cycles that run.
+const CYCLES: &str = "find /sys/fs/cgroup ";
+
+/// What that look finds where the units `cycles` run.
+fn look(cycles: &[&str]) -> Ran {
+    let mut found = "/sys/fs/cgroup/init.scope\n".to_owned();
+    for unit in cycles {
+        found += &format!("/sys/fs/cgroup/user.slice/{unit}\n");
+    }
+    ran(0, found.as_bytes(), "")
+}
 
 /// A machine whose factory user's manager runs with the groups `groups`,
 /// the factory's instance recorded and its group's gid 2002, as the plugins

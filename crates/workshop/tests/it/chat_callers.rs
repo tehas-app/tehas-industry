@@ -4,23 +4,18 @@
 //! reaches the agent.
 
 use std::collections::BTreeMap;
-use std::net::SocketAddr;
 use std::sync::Arc;
 
-use bytes::Bytes;
-use http_body_util::{BodyExt, Full};
-use hyper::Request;
-use hyper_util::rt::TokioIo;
 use queue::{Item, State, View};
 use serde_json::{Value, json};
 use testing::TestDir;
-use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
 use workshop::web::{App, NOT_AN_OPERATOR};
-use workshop_auth::{Auth, Person, Sites};
+use workshop_auth::{Person, Sites};
 use workshop_sessions::{Input, Kind, Sink};
 use workshop_sync::Store;
 
+use crate::doors::Doors;
 use crate::support::{Double, FACTORY, LANDING};
 
 const CHAT: &str = "chat.example.org";
@@ -31,10 +26,10 @@ const STRANGER: &str = "someone-else";
 
 struct Rig {
     _dir: TestDir,
-    addr: SocketAddr,
+    doors: Doors,
     store: Arc<Store>,
     session: Arc<Double>,
-    /// The cookie of the operator's session, and of the stranger's.
+    /// The handle of the operator's sign-in, and of the stranger's.
     operator: String,
     stranger: String,
 }
@@ -65,10 +60,7 @@ async fn rig() -> Rig {
     )
     .await
     .unwrap();
-    let auth = Arc::new(Auth::new(Sites {
-        origin: format!("http://{LANDING}"),
-    }));
-    app.sign_in_with(Arc::clone(&auth));
+    app.sign_in_with(Sites::new(format!("http://{LANDING}")));
     app.set_known(workshop_sync::Known {
         factories: [FACTORY.to_owned()].into(),
         repos: BTreeMap::from([(FACTORY.to_owned(), "acme/acme-web".to_owned())]),
@@ -102,17 +94,11 @@ async fn rig() -> Rig {
             Arc::new(tehas_ports::fake::FakeSite::new(&world)) as Arc<dyn tehas_ports::Site>,
         )]),
     );
-    let cookie = |person: Person| {
-        let id = auth.session_for(person, net::now()).unwrap();
-        format!("industry_session={id}")
-    };
-    let (operator, stranger) = (cookie(operator), cookie(stranger));
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(app.serve(listener));
+    let doors = Doors::of(&app, dir.path());
+    let (operator, stranger) = (doors.handle(operator), doors.handle(stranger));
     Rig {
         _dir: dir,
-        addr,
+        doors,
         store,
         session,
         operator,
@@ -121,48 +107,27 @@ async fn rig() -> Rig {
 }
 
 impl Rig {
-    /// `method path` on the chat site, with the cookie and window given.
+    /// `method path` of the chat, for the sign-in and the window given.
     async fn ask(
         &self,
         method: &str,
         path: &str,
-        cookie: Option<&str>,
+        handle: Option<&str>,
         viewer: Option<&str>,
         body: Value,
     ) -> (u16, Value) {
-        let stream = TcpStream::connect(self.addr).await.unwrap();
-        let (mut tx, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
-            .await
-            .unwrap();
-        tokio::spawn(conn);
-        let mut req = Request::builder()
-            .method(method)
-            .uri(path)
-            .header("host", CHAT)
-            .header("content-type", "application/json");
-        if let Some(c) = cookie {
-            req = req.header("cookie", c);
-        }
-        if let Some(v) = viewer {
-            req = req.header("x-viewer", v);
-        }
-        let resp = tx
-            .send_request(req.body(Full::new(Bytes::from(body.to_string()))).unwrap())
-            .await
-            .unwrap();
-        let status = resp.status().as_u16();
-        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
-        (
-            status,
-            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
-        )
+        let ask = (method, CHAT, path);
+        let headers: Vec<_> = viewer.map(|v| ("x-viewer", v)).into_iter().collect();
+        let body = body.to_string();
+        let got = self.doors.ask(ask, handle, &headers, &body).await;
+        (got.status, got.json())
     }
 
-    async fn say(&self, cookie: Option<&str>, text: &str) -> (u16, Value) {
+    async fn say(&self, handle: Option<&str>, text: &str) -> (u16, Value) {
         self.ask(
             "POST",
             &format!("/api/{FACTORY}/say"),
-            cookie,
+            handle,
             Some("w1"),
             json!({"text": text}),
         )
@@ -365,7 +330,7 @@ async fn a_message_that_is_not_kept_is_not_heard() {
     db.execute_batch(stop).unwrap();
     let (status, v) = r.say_under("w1", json!("k-1"), "hello").await;
     let said = "The message was not sent. Send it again.";
-    assert_eq!((status, &v["title"]), (500, &json!(said)));
+    assert_eq!((status, &v["title"]), (503, &json!(said)));
     assert_eq!((r.admin_lines().len(), r.heard()), (0, 0));
     db.execute_batch("DROP TRIGGER stop").unwrap();
     let (status, _) = r.say_under("w1", json!("k-1"), "hello").await;

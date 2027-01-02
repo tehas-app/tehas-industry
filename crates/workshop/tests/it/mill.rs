@@ -1,8 +1,7 @@
 //! The agent's own socket for the queue (`src/inside/mill.rs`), beside the
-//! program's: who is let in on each, what each answers, and what the
-//! people's address does once the agent has a way of its own.
+//! program's: who is let in on each, and what each answers.
 
-use std::net::SocketAddr;
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -13,29 +12,33 @@ use hyper::Request;
 use hyper_util::rt::TokioIo;
 use queue::{Pin, State, View};
 use serde_json::{Value, json};
+use tehas_ports::fake::{FakeSite, World};
+use tehas_ports::{AccountKind, Site, Standing};
 use testing::TestDir;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream, UnixStream};
+use tokio::net::UnixStream;
 use tokio::sync::broadcast;
 use workshop::web::{App, BODY_MAX};
-use workshop::{MillSocket, ProgramSocket, mill_socket, serve_mill, serve_program};
-use workshop_auth::{Auth, Person, Sites};
+use workshop::{Moment, mill_socket};
+use workshop_auth::{Person, Sites};
 use workshop_sessions::{Kind, Sink};
-use workshop_sync::Store;
+use workshop_sync::{Known, Store};
 
-use crate::support::{Double, FACTORY, LANDING, item};
+use crate::doors;
+use crate::support::{Double, FACTORY, LANDING, REPO, item};
 
 const CHAT: &str = "chat.example.org";
 /// A handle that is good on the program's socket.
 const HANDLE: &str = "handle-1";
 
-/// A workshop at the people's address, and at each socket it was handed.
+/// A workshop at each socket it was handed.
 struct Workshop {
     dir: TestDir,
     app: Arc<App>,
     store: Arc<Store>,
     session: Arc<Double>,
-    people: SocketAddr,
+    /// Whom [`HANDLE`] names.
+    person: Person,
 }
 
 /// An answer: the status, and the body as JSON, a queue's two times out.
@@ -56,59 +59,56 @@ impl Workshop {
             view.loose.insert(n, item(n, State::CanStart));
         }
         app.synced(FACTORY, view, vec![9]).await.unwrap();
-        let bind = |name| std::os::unix::net::UnixListener::bind(dir.path().join(name)).unwrap();
+        let person = Person::new("person-1".into(), "made-up".into());
         if let Some(uid) = program {
-            let listener = bind("ui.sock");
-            let socket = ProgramSocket { listener, uid };
-            let listen = ([127, 0, 0, 1], 1).into();
-            tokio::spawn(serve_program(
-                Arc::clone(&app),
-                socket,
-                listen,
-                Arc::new(|handle| {
-                    (handle == HANDLE).then(|| Person::new("person-1".into(), "made-up".into()))
-                }),
-            ));
+            let named = person.clone();
+            let handles = Arc::new(move |handle: &str| (handle == HANDLE).then(|| named.clone()));
+            let at = dir.path().join("ui.sock");
+            doors::program(&app, &at, uid, doors::LISTEN, handles);
         }
         if let Some(uid) = agent {
-            let listener = bind("mill.sock");
-            tokio::spawn(serve_mill(
-                Arc::clone(&app),
-                MillSocket {
-                    name: mill_socket(FACTORY),
-                    listener,
-                    uid,
-                },
-            ));
+            doors::mill(&app, &dir.path().join("mill.sock"), FACTORY, uid);
         }
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let people = listener.local_addr().unwrap();
-        tokio::spawn(Arc::clone(&app).serve(listener));
         Workshop {
             dir,
             app,
             store,
             session,
-            people,
+            person,
         }
     }
 
+    /// Its factory's repository is open to anybody, and the factory takes work
+    /// from nobody.
+    async fn opens(&self) {
+        let repos = BTreeMap::from([(FACTORY.to_owned(), REPO.to_owned())]);
+        self.app.set_known(Known {
+            factories: [FACTORY.to_owned()].into(),
+            repos,
+            endpoints: Vec::new(),
+        });
+        self.app
+            .people()
+            .open(self.person.clone(), Moment::now())
+            .unwrap();
+        let (key, login) = (self.person.key(), &*self.person.login);
+        let world = World::new().with_account(login, AccountKind::Person, Standing::Read);
+        let site: Arc<dyn Site> = Arc::new(FakeSite::new(&world.person(key, login)));
+        let sites = BTreeMap::from([(FACTORY.to_owned(), site)]);
+        self.app.keep_tickets(Vec::new(), sites.clone());
+        self.app.read_public_words(&sites).await;
+    }
+
+    /// People sign in at this workshop, as at every one that runs.
     fn sign_in(&self) {
         let origin = format!("https://{LANDING}");
-        self.app.sign_in_with(Arc::new(Auth::new(Sites { origin })));
+        self.app.sign_in_with(Sites::new(origin));
     }
 
     /// A socket for `factory`'s sessions, which this user may ask on.
     fn socket_of(&self, factory: &str) -> String {
         let name = mill_socket(factory);
-        let listener = std::os::unix::net::UnixListener::bind(self.at(&name)).unwrap();
-        let uid = own_uid();
-        let socket = MillSocket {
-            name: name.clone(),
-            listener,
-            uid,
-        };
-        tokio::spawn(serve_mill(Arc::clone(&self.app), socket));
+        doors::mill(&self.app, &self.at(&name), factory, own_uid());
         name
     }
 
@@ -134,22 +134,6 @@ impl Workshop {
         let path = workshop::mill_queue(factory);
         self.on("mill.sock", method, &path, &[("host", "x")], body)
             .await
-    }
-
-    /// The queue at the people's address, from this machine, by a window or
-    /// by nobody.
-    async fn people(
-        &self,
-        factory: &str,
-        method: &str,
-        viewer: Option<&str>,
-        body: &str,
-    ) -> Answer {
-        let stream = TcpStream::connect(self.people).await.unwrap();
-        let mut headers = vec![("host", CHAT)];
-        headers.extend(viewer.map(|v| ("x-viewer", v)));
-        let path = format!("/api/{factory}/queue");
-        call(stream, method, &path, &headers, body).await
     }
 
     fn priority(&self) -> Vec<Pin> {
@@ -229,38 +213,49 @@ async fn each_socket_lets_in_its_own_user_and_not_the_other_s() {
     assert!(!refused(&as_agent, "mill.sock", &queue).await);
 }
 
-/// The same asks, in the same order, of a workshop by the agent's socket and
-/// of one that has none by the people's address: the same answers, the same
-/// order kept, the same words in the chat, and nothing told to millwright,
-/// who made the moves.
+/// The queue read and moved by the agent's socket: the order is kept, the chat
+/// says who moved it, and nothing is told to millwright, who made the moves. The
+/// sign-in is the people's: nobody is asked for one here.
 #[tokio::test]
-async fn the_socket_answers_as_the_people_s_address_did() {
-    let new = Workshop::with(None, Some(own_uid())).await;
-    let old = Workshop::with(None, None).await;
+async fn the_socket_reads_and_moves_the_queue_as_millwright() {
+    let w = Workshop::with(None, Some(own_uid())).await;
+    w.sign_in();
     let big = " ".repeat(BODY_MAX + 1);
+    let queue = |priority: Value| {
+        let open = |n: u64| json!({"issue": n, "title": format!("Issue {n}"), "state": "CanStart"});
+        json!({
+            "order": {"priority": priority, "epics": [], "loose": [9, 10]},
+            "view": {"epics": {}, "loose": {"9": open(9), "10": open(10)}},
+            "next": [9],
+            "held": {},
+            "paused": null,
+        })
+    };
+    let moved = queue(json!([{"issue": 10}]));
+    for (method, body, said) in [
+        ("GET", "", &queue(json!([]))),
+        ("POST", pin(10).as_str(), &moved),
+        ("GET", "", &moved),
+    ] {
+        let got = w.agent(FACTORY, method, body).await;
+        assert_eq!((got.0, &got.1), (200, said), "{method}");
+    }
     for (factory, method, body, status) in [
-        (FACTORY, "GET", "", 200),
-        (FACTORY, "POST", pin(10).as_str(), 200),
-        (FACTORY, "GET", "", 200),
-        (FACTORY, "POST", &pin(77), 409),
+        (FACTORY, "POST", pin(77).as_str(), 409),
         (FACTORY, "POST", "{}", 400),
         (FACTORY, "POST", &big, 413),
         ("other", "GET", "", 404),
         ("other", "POST", &pin(10), 404),
     ] {
-        let got = new.agent(factory, method, body).await;
+        let got = w.agent(factory, method, body).await;
         assert_eq!(got.0, status, "{method} {factory}: {got:?}");
-        let was = old.people(factory, method, None, body).await;
-        assert_eq!(got, was, "{method} {factory}");
     }
-    for w in [&new, &old] {
-        assert_eq!(w.priority(), [Pin::Issue(10)]);
-        assert_eq!(
-            w.notes(),
-            ["Millwright moved #10 to Priority: it goes next"]
-        );
-        assert!(w.session.got().is_empty());
-    }
+    assert_eq!(w.priority(), [Pin::Issue(10)]);
+    assert_eq!(
+        w.notes(),
+        ["Millwright moved #10 to Priority: it goes next"]
+    );
+    assert!(w.session.got().is_empty());
 }
 
 /// The agent's socket has the queue and nothing else. The program's
@@ -268,6 +263,7 @@ async fn the_socket_answers_as_the_people_s_address_did() {
 #[tokio::test]
 async fn the_agent_s_socket_has_the_queue_alone_and_the_program_s_is_for_people() {
     let w = Workshop::with(Some(own_uid()), Some(own_uid())).await;
+    w.opens().await;
     let queue = workshop::mill_queue(FACTORY);
     let people = format!("/api/{FACTORY}/queue");
     let say = format!("/v1/f/{FACTORY}/say");
@@ -318,45 +314,22 @@ async fn the_agent_s_socket_has_the_queue_alone_and_the_program_s_is_for_people(
 }
 
 /// Who asks on the agent's socket is known by the socket: a header that
-/// names a window makes no window of it.
+/// names a window, by the page's name or the program's, makes no window of it.
 #[tokio::test]
 async fn a_window_named_on_the_agent_s_socket_is_not_read() {
     let w = Workshop::with(None, Some(own_uid())).await;
     let path = workshop::mill_queue(FACTORY);
-    let headers = [("host", "x"), ("x-viewer", "w1")];
+    let headers = [
+        ("host", "x"),
+        ("x-viewer", "w1"),
+        ("x-industry-viewer", "w1"),
+    ];
     let (status, _) = w.on("mill.sock", "POST", &path, &headers, &pin(10)).await;
     assert_eq!(status, 200);
     assert_eq!(
         w.notes(),
         ["Millwright moved #10 to Priority: it goes next"]
     );
-}
-
-/// With the agent's socket, a move at the people's address is a window's: one
-/// that names none is refused, and where people sign in, one with no person.
-/// The agent asks on its socket.
-#[tokio::test]
-async fn with_the_socket_a_move_at_the_people_s_address_is_a_window_s() {
-    let w = Workshop::with(None, Some(own_uid())).await;
-    let (status, body) = w.people(FACTORY, "POST", None, &pin(10)).await;
-    assert_eq!(
-        (status, &body["title"]),
-        (400, &json!("X-Viewer is missing"))
-    );
-    assert!(w.priority().is_empty());
-    let (status, _) = w.people(FACTORY, "POST", Some("w1"), &pin(10)).await;
-    assert_eq!(status, 200);
-    assert_eq!(w.priority(), [Pin::Issue(10)]);
-
-    let w = Workshop::with(None, Some(own_uid())).await;
-    w.sign_in();
-    for method in ["GET", "POST"] {
-        let (status, _) = w.people(FACTORY, method, None, &pin(10)).await;
-        assert_eq!(status, 401, "{method}");
-    }
-    assert!(w.priority().is_empty());
-    // The sign-in is the people's: the agent's way asks for none.
-    assert_eq!(w.agent(FACTORY, "POST", &pin(10)).await.0, 200);
 }
 
 /// Each factory's socket is for that factory's queue alone. Another's is not
@@ -377,44 +350,4 @@ async fn a_factorys_socket_has_no_queue_but_that_factorys() {
         assert_eq!(ask("nobody-has-this").await, (status, said));
     }
     assert!(w.priority().is_empty());
-}
-
-/// The people's address asks for a window from the moment the agent's socket
-/// is given to be served, before anything runs there.
-#[tokio::test]
-async fn the_people_s_address_asks_for_a_window_once_serve_mill_is_called() {
-    let w = Workshop::with(None, None).await;
-    let listener = std::os::unix::net::UnixListener::bind(w.at("mill.sock")).unwrap();
-    let uid = own_uid();
-    let _never_polled = serve_mill(
-        Arc::clone(&w.app),
-        MillSocket {
-            name: mill_socket(FACTORY),
-            listener,
-            uid,
-        },
-    );
-    let (status, body) = w.people(FACTORY, "POST", None, &pin(10)).await;
-    assert_eq!(
-        (status, &body["title"]),
-        (400, &json!("X-Viewer is missing"))
-    );
-    assert!(w.priority().is_empty());
-    assert!(w.notes().is_empty());
-}
-
-/// With no socket of the agent's, whether the program has one or not, the
-/// queue command's way is the people's address.
-#[tokio::test]
-async fn without_the_socket_the_queue_is_asked_at_the_people_s_address() {
-    for program in [None, Some(own_uid())] {
-        let w = Workshop::with(program, None).await;
-        w.sign_in();
-        assert_eq!(w.people(FACTORY, "GET", None, "").await.0, 200);
-        assert_eq!(w.people(FACTORY, "POST", None, &pin(10)).await.0, 200);
-        assert_eq!(
-            w.notes(),
-            ["Millwright moved #10 to Priority: it goes next"]
-        );
-    }
 }

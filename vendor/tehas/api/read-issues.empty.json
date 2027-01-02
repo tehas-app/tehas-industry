@@ -1,0 +1,13 @@
+{
+  "api": 1,
+  "awaiting": [],
+  "completed": [],
+  "generatedAt": "2026-10-20T08:46:04Z",
+  "planning": {
+    "count": 0,
+    "issues": []
+  },
+  "queued": [],
+  "running": [],
+  "stopped": []
+}

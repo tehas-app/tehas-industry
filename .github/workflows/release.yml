@@ -11,8 +11,9 @@
 # without its larger runs for an alpha, and the release's own checks.
 #
 # The job `gate` runs these checks but the count, which stands in `build`
-# before anything is built. `build` builds and packs the programs, and
-# `release` checks the packs against the sums `build` gave, signs them and
+# before anything is built. `hops` runs the upgrades from the released versions
+# to this tree, for every tag. `build` builds and packs the programs, and
+# `release` waits for them all, checks the packs against the sums `build` gave, signs them and
 # publishes: the release is built on one machine and signed and published on
 # another. Each job works on the run's commit. `gate` and `release` look
 # where the tag stands and who pushed it, and `release` asks GitHub for the
@@ -32,10 +33,8 @@
 #                                               industry-millwright,
 #                                               industry-interface (the
 #                                               Interface's, built from the
-#                                               tag Cargo.toml pins),
-#                                               industry-fleet (the
-#                                               laptop's) and the
-#                                               workshop's
+#                                               tag Cargo.toml pins)
+#                                               and the workshop's
 #                                               skills/
 #   industry-vX.Y.Z-linux-ARCH.tar.gz.sha256    its hash, for sha256sum -c
 #   industry-vX.Y.Z-linux-ARCH.tar.gz.minisig   its signature
@@ -330,13 +329,17 @@ jobs:
           echo "$dir" >> "$GITHUB_PATH"
       - name: the gate
         # An alpha runs the gate without the property tests at their larger
-        # numbers and the hop (std4 section 7, and the owner: the whole
-        # suite from the first beta on). A beta, a candidate and a final run
-        # all of it.
+        # numbers (std4 section 7, and the owner: the whole suite from the
+        # first beta on). A beta, a candidate and a final run all of it. The
+        # hops, and the tests that need a sandbox, are the job `hops`, for
+        # every tag. The architecture test checks the tag's tree on its own,
+        # with no base to compare it with, as its workflow does on a push.
+        env:
+          INDUSTRY_VERIFY_BASE: HEAD
         run: |
           case $TAG in
-            *-alpha.*) scripts/verify.sh --alpha ;;
-            *) scripts/verify.sh ;;
+            *-alpha.*) INDUSTRY_HOPS_JOB=hops scripts/verify.sh --alpha ;;
+            *) INDUSTRY_HOPS_JOB=hops scripts/verify.sh ;;
           esac
       - name: minisign at the pinned version
         run: |
@@ -449,7 +452,7 @@ jobs:
           target=$RUNNER_TEMP/target
           for arch in x86_64 aarch64; do
             cargo zigbuild --release --locked --target-dir "$target" \
-              --target "$arch-unknown-linux-musl" -p industry -p gateway -p workshop -p mcp -p millwright -p fleet -p interface
+              --target "$arch-unknown-linux-musl" -p industry -p gateway -p workshop -p mcp -p millwright -p interface
             bin=$target/$arch-unknown-linux-musl/release
             # The factory's tarball is x86_64's: the pin names one file, and
             # aarch64 hosts are built without the adapter files.
@@ -459,7 +462,7 @@ jobs:
             esac
             scripts/pack-release.sh "$TAG" "$DIST" "$arch" "$bin/industry" "$bin/industry-gateway" \
               "$bin/industry-workshop" "$bin/industry-mcp" "$bin/industry-millwright" \
-              "$bin/industry-fleet" "$bin/industry-interface" "$tehas" "$front"
+              "$bin/industry-interface" "$tehas" "$front"
           done
       - name: the packs go to the job that signs them
         # For seven days, in which `release` can be approved or run again.
@@ -492,15 +495,15 @@ jobs:
     # of the packs: of the checkout it reads the version, deploy/install and
     # deploy/minisign.pub. Of the job `build` it takes four files and four
     # sums; every name is written here.
-    # Runs when the gate and the build passed and the proofs passed, and for
+    # Runs when the gate, the build and the hops passed and the proofs passed, and for
     # an alpha and a beta tag when the proofs were passed over. Without
     # `!cancelled()` GitHub puts its own success() in front, which a skipped
     # job does not meet, and no alpha or beta would ever be released; so the
-    # results of the gate and the build are asked for by name. A failed or
+    # results of the gate, the build and the hops are asked for by name. A failed or
     # cancelled proof stops the release: std4 section 7 releases a candidate
     # and a final only when every proof passed on that exact commit.
-    needs: [proofs, gate, build]
-    if: ${{ !cancelled() && needs.gate.result == 'success' && needs.build.result == 'success' && (needs.proofs.result == 'success' || (needs.proofs.result == 'skipped' && (contains(github.ref_name, '-alpha.') || contains(github.ref_name, '-beta.')))) }}
+    needs: [proofs, gate, build, hops]
+    if: ${{ !cancelled() && needs.gate.result == 'success' && needs.build.result == 'success' && needs.hops.result == 'success' && (needs.proofs.result == 'success' || (needs.proofs.result == 'skipped' && (contains(github.ref_name, '-alpha.') || contains(github.ref_name, '-beta.')))) }}
     runs-on: ubuntu-24.04
     environment: release
     timeout-minutes: 30
@@ -866,3 +869,74 @@ jobs:
           same "the files of $TAG stand in the storage, where latest may name it, and the draft of $TAG stays unpublished: delete it on the page of releases, then run this job again when the tag names that commit, or tag the next version"
           github -f "${json[@]}" -X PATCH "$api/releases/$id" -d "{\"draft\": false, \"make_latest\": \"$MAKE_LATEST\"}" >/dev/null
           echo "published $TAG"
+  hops:
+    # The upgrades from the released versions to this tree (cargo xtask hop), and
+    # the tests that need a sandbox (cargo xtask sandboxed), for every tag. A
+    # GitHub-hosted machine of its own, gone after the job: there bubblewrap can
+    # be installed, which the org's runners do not have. The gate leaves both to
+    # this job, and `release` waits for it.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: the commit is the one the run is of
+        run: |
+          [ "$(git rev-parse HEAD)" = "$GITHUB_SHA" ] || { echo "the checkout is $(git rev-parse HEAD), the run is of $GITHUB_SHA" >&2; exit 1; }
+      - name: bubblewrap, and a sandbox that starts
+        run: |
+          # The image lets no plain user make a namespace. This machine is the
+          # job's own and goes with it, so it is let here.
+          sudo apt-get update -q
+          sudo apt-get install -q -y --no-install-recommends bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          bwrap --version
+          test "$(bwrap --unshare-all --ro-bind / / --proc /proc --dev /dev --tmpfs /run sh -c 'echo a sandbox starts')" = "a sandbox starts"
+      - name: rust at the pinned version
+        run: |
+          # rustup at the version and hash vendor/tehas/host/versions.env
+          # names, and the Rust of rust-toolchain.toml, in homes of the job's
+          # own.
+          . vendor/tehas/host/versions.env
+          rust=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
+          export RUSTUP_HOME=$RUNNER_TEMP/rustup CARGO_HOME=$RUNNER_TEMP/cargo
+          curl -q -fsSL --proto '=https' --tlsv1.2 --retry 3 --retry-all-errors -o "$RUNNER_TEMP/rustup-init" \
+            "https://static.rust-lang.org/rustup/archive/$RUSTUP_VERSION/x86_64-unknown-linux-gnu/rustup-init"
+          echo "$RUSTUP_SHA256  $RUNNER_TEMP/rustup-init" | sha256sum -c -
+          chmod 755 "$RUNNER_TEMP/rustup-init"
+          "$RUNNER_TEMP/rustup-init" -y --no-modify-path --profile minimal --default-toolchain "$rust"
+          { echo "RUSTUP_HOME=$RUSTUP_HOME"; echo "CARGO_HOME=$CARGO_HOME"; } >>"$GITHUB_ENV"
+          echo "$CARGO_HOME/bin" >>"$GITHUB_PATH"
+      - name: every hop, none left out
+        env:
+          # A hop that finds no sandbox fails, and is not passed over.
+          MW_REQUIRE_SANDBOX: 1
+        run: cargo run -q -p xtask --locked -- hop
+      - name: cargo nextest at the pinned version
+        env:
+          # A new version: its release's cargo-nextest-<version>-x86_64-
+          # unknown-linux-gnu.tar.gz and the sha256 GitHub gives for it.
+          NEXTEST_VERSION: 0.9.152
+          NEXTEST_SHA256: d039b43c3e0958441b6ad0a39c8884d018b3d2e8fb9928f209074b1100b5e17a
+        run: |
+          # The runner of the workspace's tests (scripts/verify.sh). The sum
+          # is checked before anything is unpacked, and only the program is.
+          dir=$RUNNER_TEMP/nextest
+          rm -rf "$dir" && mkdir -p "$dir"
+          curl -q -fsSL --proto '=https' --tlsv1.2 --retry 3 --retry-all-errors \
+            -o "$dir/nextest.tar.gz" \
+            "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-$NEXTEST_VERSION/cargo-nextest-$NEXTEST_VERSION-x86_64-unknown-linux-gnu.tar.gz"
+          echo "$NEXTEST_SHA256  $dir/nextest.tar.gz" | sha256sum -c -
+          tar -xzf "$dir/nextest.tar.gz" -C "$dir" --no-same-owner cargo-nextest
+          rm -f "$dir/nextest.tar.gz"
+          "$dir/cargo-nextest" nextest --version | head -n 1 | grep -qF "cargo-nextest $NEXTEST_VERSION "
+          echo "$dir" >> "$GITHUB_PATH"
+      - name: every test that needs a sandbox, none passed over
+        env:
+          # A test that finds no sandbox fails, and does not pass itself over.
+          MW_REQUIRE_SANDBOX: 1
+        # Red too when fewer ran than crates/xtask/src/sandboxed.rs says there are.
+        run: cargo run -q -p xtask --locked -- sandboxed

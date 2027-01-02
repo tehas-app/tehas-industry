@@ -1,7 +1,5 @@
-//! The frames at an annex's door: the trade of a code, and whose a session is.
-//! A frame is of a person who signed in through the Interface's program
-//! ([`crate::people`]) or on the web ([`Auth`]). Each word is random and known
-//! to one of the two alone, so the door asks one after the other.
+//! The code that a page of an annex gets for the person who opens it. What
+//! becomes of it is in [`crate::people`].
 
 use super::*;
 use crate::people::NoCode;
@@ -32,55 +30,15 @@ impl App {
         if !self.opens_a_door() {
             return Err(NoFrame::NoDoor);
         }
-        let (seat, _) = self.seat_of(origin).ok_or(NoFrame::Origin)?;
+        let annex = self.annex_at(origin).ok_or(NoFrame::Origin)?;
         if !auth::is_challenge(challenge) {
             return Err(NoFrame::Challenge);
         }
         let now = Moment::now();
-        let code = self.people.frame_code(handle, seat.name(), challenge, now);
+        let code = self.people.frame_code(handle, annex, challenge, now);
         code.map_err(|why| match why {
             NoCode::SignedOut => NoFrame::SignedOut,
             NoCode::NoWord => NoFrame::NoWord,
         })
-    }
-
-    /// `seat`'s session for `code` and the verifier its page kept.
-    pub(super) fn frame_trade(
-        &self,
-        auth: &Auth,
-        seat: Seat<'_>,
-        code: &str,
-        verifier: &str,
-    ) -> Option<String> {
-        let of_program = self
-            .people
-            .frame_take(seat.name(), code, verifier, Moment::now());
-        of_program
-            .map(|id| id.expose().to_owned())
-            .or_else(|| auth.frame_take(seat, code, verifier, now()))
-    }
-
-    /// The person of `seat`'s session `id`, while it lives. It is a call of the
-    /// session.
-    pub(super) fn frame_person(
-        &self,
-        auth: &Auth,
-        seat: Seat<'_>,
-        id: &str,
-    ) -> Option<auth::Person> {
-        let of_program = self.people.frame_person(seat.name(), id, Moment::now());
-        of_program.or_else(|| auth.frame_person(seat, id, now()))
-    }
-
-    /// Whether `seat`'s session `id` lives, as an open stream asks.
-    pub(super) fn frame_alive(&self, auth: &Auth, seat: Seat<'_>, id: &str) -> bool {
-        self.people.frame_alive(seat.name(), id, Moment::now()) || auth.frame_alive(seat, id, now())
-    }
-
-    /// Ends `seat`'s session `id`.
-    pub(super) fn frame_end(&self, auth: &Auth, seat: Seat<'_>, id: &str) {
-        if !self.people.frame_end(seat.name(), id) {
-            auth.frame_end(seat, id, now());
-        }
     }
 }

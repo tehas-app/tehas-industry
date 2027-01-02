@@ -1,0 +1,24 @@
+{
+  "candidate": "A candidate, made by industry from the specification and held to the schemas of that commit. It stays ours: the factory has a schema of this answer and no sample, and beside it stands what the tool over MCP answers.",
+  "factoryCommit": "ee88dab96f7e53298436cf38a41c8f02ac6f384b",
+  "specification": "docs/specs/2026-12-24-read-interface.md",
+  "sentence": "With any other `bytes`, `next` is always larger than `offset`. Every answer has `size`; the tool leaves it out before the end.",
+  "answer": {
+    "api": 1,
+    "id": "work-406-1700000002",
+    "file": "console",
+    "size": 133,
+    "offset": 0,
+    "next": 40,
+    "text": "cargo test\n   Compiling acme-web\nWEB_TOK"
+  },
+  "mcp": {
+    "api": 1,
+    "file": "console",
+    "id": "work-406-1700000002",
+    "next": 40,
+    "offset": 0,
+    "text": "cargo test\n   Compiling acme-web\nWEB_TOK"
+  },
+  "mcpFrom": "recorded: factory-log.json"
+}

@@ -123,8 +123,7 @@ async fn exchange(s: &Inside, req: Request) -> Result<Response, Box<Response>> {
     if !people.has_room(Moment::now()) {
         return Err(full());
     }
-    let place = s.app.auth.get().and_then(|auth| auth.trade(None));
-    let place = place.ok_or_else(busy)?;
+    let place = s.app.place_to_trade().ok_or_else(busy)?;
     let code = ask.code.expose().to_owned();
     let traded = tokio::time::timeout(TRADE_WAIT, s.app.trade(place, &site, code)).await;
     let person = match traded.unwrap_or(Err(NoTrade::Silent)) {

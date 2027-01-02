@@ -2758,6 +2758,35 @@ mod tests {
         .to_string()
     }
 
+    /// The adapter manifest with its world at `version`.
+    fn at_world(version: &str) -> String {
+        let mut m: Value = serde_json::from_str(&adapter()).unwrap();
+        m["adapter"]["world"] = json!(world(version));
+        m.to_string()
+    }
+
+    /// The adapter manifest with `v` as the field `key` of its block.
+    fn in_adapter(key: &str, v: impl serde::Serialize) -> String {
+        let mut m: Value = serde_json::from_str(&adapter()).unwrap();
+        m["adapter"][key] = json!(v);
+        m.to_string()
+    }
+
+    /// The adapter manifest with its origin under the name `id`.
+    fn origin_id(id: &str) -> String {
+        let mut m: Value = serde_json::from_str(&adapter()).unwrap();
+        let api = m["origins"]["api"].take();
+        m["origins"] = json!({ id: api });
+        m.to_string()
+    }
+
+    /// The adapter manifest with the origin `https://<host>`.
+    fn at_origin(host: &str) -> String {
+        let mut m: Value = serde_json::from_str(&adapter()).unwrap();
+        m["origins"]["api"]["url"] = json!(format!("https://{host}"));
+        m.to_string()
+    }
+
     /// The adapter manifest with the kit fields stood as the pair asks:
     /// hash and names together, or one of them alone.
     fn kit(had_hash: bool, had_names: bool) -> String {
@@ -3016,6 +3045,11 @@ mod tests {
         assert_eq!(
             s["properties"]["adapter"]["properties"]["ports"]["maxItems"],
             json!(super::PORTS_MAX)
+        );
+        // The world is its name and a version, so the schema's bound is of both.
+        assert_eq!(
+            s["properties"]["adapter"]["properties"]["world"]["maxLength"],
+            json!(world("").len() + super::VERSION_MAX)
         );
         // #4145, #4479 and #4495: two shapes as a pair, one plain and one
         // with the embedded claim. Both name the reader's fixed parts, hold
@@ -3842,6 +3876,200 @@ mod tests {
                 kit(true, true),
                 true,
             ),
+            (
+                "an adapter with empty actions",
+                set(&adapter(), "actions", json!({})),
+                true,
+            ),
+            (
+                "an adapter with empty skills",
+                set(&adapter(), "skills", json!([])),
+                true,
+            ),
+            (
+                "an adapter with empty hooks",
+                set(&adapter(), "hooks", json!([])),
+                true,
+            ),
+            (
+                "an adapter with empty view modules",
+                set(&adapter(), "view_wasm", json!({})),
+                true,
+            ),
+            (
+                "a plugin with empty skills",
+                set(&bare(), "skills", json!([])),
+                true,
+            ),
+            ("a world of three numbers", at_world("3.1.0"), true),
+            ("a world of a pre-release", at_world("3.1.0-rc.1"), true),
+            ("a world of a build", at_world("3.1.0+1"), true),
+            ("a world of both", at_world("3.1.0-rc.1+5"), true),
+            ("a world of a bare dash", at_world("3.1.0-"), false),
+            ("a world of a bare plus", at_world("3.1.0+"), false),
+            ("a world of two builds", at_world("3.1.0+a+b"), false),
+            ("a world with a slash", at_world("3.1.0-rc/x"), false),
+            ("a world with a line break", at_world("3.1.0-rc\nx"), false),
+            ("a world of four numbers", at_world("3.1.0.1"), false),
+            ("a world of two numbers", at_world("3.1-rc.1"), false),
+            (
+                "a pre-release as long as a version may be",
+                at_world(&format!("3.1.0-{}", "a".repeat(super::VERSION_MAX - 6))),
+                true,
+            ),
+            (
+                "a pre-release longer than a version may be",
+                at_world(&format!("3.1.0-{}", "a".repeat(super::VERSION_MAX - 5))),
+                false,
+            ),
+            (
+                "an adapter with an action",
+                set(&adapter(), "actions", json!({"refresh": {"label": "a"}})),
+                false,
+            ),
+            (
+                "an adapter with a skill",
+                set(&adapter(), "skills", json!(["skills/a"])),
+                false,
+            ),
+            (
+                "a world as long as a version may be",
+                at_world(&format!("3.1.{}", "1".repeat(super::VERSION_MAX - 4))),
+                true,
+            ),
+            (
+                "a world longer than a version may be",
+                at_world(&format!("3.1.{}", "1".repeat(super::VERSION_MAX - 3))),
+                false,
+            ),
+            ("an origin of a name", at_origin("api.example.com"), true),
+            ("an origin of one label", at_origin("localhost"), true),
+            (
+                "an origin with a digit in its last label",
+                at_origin("example.c0m"),
+                true,
+            ),
+            (
+                "an origin with a label of 63",
+                at_origin(&format!("{}.example", "a".repeat(63))),
+                true,
+            ),
+            (
+                "an origin with a label of 64",
+                at_origin(&format!("{}.example", "a".repeat(64))),
+                false,
+            ),
+            ("an origin of an address", at_origin("192.0.2.1"), false),
+            ("an origin of one number", at_origin("2130706433"), false),
+            (
+                "an origin that ends in hex",
+                at_origin("example.0x1"),
+                false,
+            ),
+            ("an origin that ends in 0x", at_origin("example.0x"), false),
+            (
+                "an origin with a label that starts with a digit",
+                at_origin("1.example.com"),
+                false,
+            ),
+            (
+                "a credential with a slash",
+                in_adapter("credential", json!("a/b")),
+                false,
+            ),
+            (
+                "a credential with a space",
+                in_adapter("credential", json!("a b")),
+                false,
+            ),
+            (
+                "a credential with a line break",
+                in_adapter("credential", json!("a\nb")),
+                false,
+            ),
+            (
+                "a credential of marks",
+                in_adapter("credential", json!("git-hub_app.2")),
+                true,
+            ),
+            (
+                "a container host named twice",
+                in_adapter("container_hosts", json!(["a.example", "a.example"])),
+                true,
+            ),
+            ("an origin's id of a capital", origin_id("API"), false),
+            ("an origin's id of 64", origin_id(&"a".repeat(64)), true),
+            ("an origin's id of 65", origin_id(&"a".repeat(65)), false),
+            (
+                "a label with a line break",
+                set(&bare(), "label", json!("a\nb")),
+                false,
+            ),
+            (
+                "a label with a line separator",
+                set(&bare(), "label", json!("a\u{2028}b")),
+                false,
+            ),
+            (
+                "an action's label with a tab",
+                set(&full(), "actions", json!({"refresh": {"label": "a\tb"}})),
+                false,
+            ),
+            (
+                "a group's title with a line break",
+                set(
+                    &full(),
+                    "groups",
+                    json!([{"id": "tools", "title": "a\nb", "area": "top", "order": 1}]),
+                ),
+                false,
+            ),
+            (
+                "both kinds of schedule",
+                asks(&["every:1h", "clock:daily@06:00"]),
+                false,
+            ),
+            (
+                "four clock words",
+                asks(&[
+                    "clock:mon@06:00",
+                    "clock:tue@06:00",
+                    "clock:wed@06:00",
+                    "clock:thu@06:00",
+                ]),
+                true,
+            ),
+            (
+                "five clock words",
+                asks(&[
+                    "clock:mon@06:00",
+                    "clock:tue@06:00",
+                    "clock:wed@06:00",
+                    "clock:thu@06:00",
+                    "clock:fri@06:00",
+                ]),
+                false,
+            ),
+            (
+                "59 minutes with a model",
+                asks(&["model:1000", "every:59m"]),
+                false,
+            ),
+            (
+                "90 minutes with a model",
+                asks(&["model:1000", "every:90m"]),
+                true,
+            ),
+            (
+                "an hour with a model",
+                asks(&["model:1000", "every:1h"]),
+                true,
+            ),
+            (
+                "5 minutes with no budget",
+                asks(&["model:images", "every:5m"]),
+                true,
+            ),
             ("a kit hash with no names", kit(true, false), false),
             ("kit names with no hash", kit(false, true), false),
             ("a kit hash of capitals", kit_hash(&"A".repeat(64)), false),
@@ -3910,11 +4138,16 @@ mod tests {
                 false,
             ),
         ];
+        let mut wrong = Vec::new();
         for (what, m, accepts) in cases {
             let m: Value = serde_json::from_str(&m).unwrap();
-            assert_eq!(fits(&m, &s), accepts, "{what}: the schema");
-            assert_eq!(value(&m).is_ok(), accepts, "{what}: the reader");
+            for (who, took) in [("schema", fits(&m, &s)), ("reader", value(&m).is_ok())] {
+                if took != accepts {
+                    wrong.push(format!("{what}: the {who} says {took}"));
+                }
+            }
         }
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
     /// A field outside the table is refused naming it. The 1.x names are the

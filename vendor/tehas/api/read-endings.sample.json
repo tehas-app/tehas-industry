@@ -1,0 +1,28 @@
+{
+  "api": 1,
+  "endings": [
+    {
+      "issue": 4,
+      "startedAt": 1792476771,
+      "status": "interrupted",
+      "step": "develop",
+      "updatedAt": 1792481341
+    },
+    {
+      "issue": 3,
+      "startedAt": 1792459818,
+      "status": "merged",
+      "step": "merged",
+      "updatedAt": 1792475084
+    }
+  ],
+  "failed": [
+    {
+      "issue": 4,
+      "startedAt": "2026-10-20T06:12:51Z",
+      "status": "interrupted",
+      "step": "develop",
+      "time": "2026-10-20T07:29:01Z"
+    }
+  ]
+}

@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/tehas-app/tehas-factory/api/requires.schema.json",
+  "title": "What a release needs of the industry that installs it",
+  "description": "api/requires.json, which the package of every release from 2.4 on, a prerelease too, holds below its one top folder, under the package's signature (tehas-app/tehas-factory#6073). An industry reads it before it drains a factory: one that is older than industry installs nothing and names that version. It has 1024 bytes at the most. The object is closed, so a field tehas adds is added here first; a reader passes over a field it does not know, and refuses an api it does not know. console/xtask/src/requires.rs holds the file to the tag before a release is tagged and before it is built, and its tests hold it to this schema.",
+  "type": "object",
+  "required": ["api", "industry"],
+  "additionalProperties": false,
+  "properties": {
+    "api": {
+      "description": "The file's version. It changes when an older industry has to understand something new to be safe.",
+      "const": 1
+    },
+    "industry": {
+      "description": "The lowest release of industry that may install the package, as a tag. It is of the package's own X.Y, a final names a final, and a patch names no lower one than vX.Y.0 did.",
+      "type": "string",
+      "pattern": "^v(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-(alpha|beta|rc)\\.(0|[1-9][0-9]*))?$"
+    }
+  }
+}

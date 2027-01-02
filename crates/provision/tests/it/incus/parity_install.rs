@@ -12,8 +12,8 @@ use provision::create::{self, From, Ids, Setup, Sources, Step};
 
 // IND-G1 slice 5b gives each run on the machine a bound: the steps of a
 // few files and units STEP_BOUND, apt APT_BOUND (both 30 min), the
-// installer, bootstrap.sh, install.sh and setup 2 h; and a limit in the
-// machine a little under it, kept by `timeout` there (1710 s and 7110 s), so
+// installer, bootstrap.sh, install.sh and setup 3 h; and a limit in the
+// machine a little under it, kept by `timeout` there (1710 s and 10710 s), so
 // the machine ends the run before the host stops waiting. A run given an
 // input keeps its step's bound, where it was asked within 25 s. Otherwise
 // the lines, inputs and words are as at c22f742a. And a push, which rode
@@ -23,8 +23,8 @@ use provision::create::{self, From, Ids, Setup, Sources, Step};
 // alone (tehas-app/tehas-industry#2796).
 const S_RUN: &str = "run_env_within 1800s";
 const PUSH_RUN: &str = "run_env_within 1800s";
-const L_RUN: &str = "run_env_within 7200s";
-const LAST_RUN: &str = "run_last_error_within 7200s";
+const L_RUN: &str = "run_env_within 10800s";
+const LAST_RUN: &str = "run_last_error_within 10800s";
 
 const IDS: Ids = Ids {
     uid: 1001,
@@ -179,7 +179,7 @@ fn the_release_steps_ask_and_say_as_at_c22f742a() {
         crate::create::STAGE_SH
     );
     let install = format!(
-        "incus exec a --env TMPDIR={STAGE} -- timeout --kill-after=30s 7110 sh \
+        "incus exec a --env TMPDIR={STAGE} -- timeout --kill-after=30s 10710 sh \
          {folder}/install --version v1.0.0 --from {folder} tehas"
     );
     assert_eq!(
@@ -232,7 +232,7 @@ fn the_release_steps_ask_and_say_as_at_c22f742a() {
                 "check the staging directory is root's open to the machine",
             ),
             (
-                "incus exec a --env TMPDIR=/var/lib/tehas-stage.t7Hq2Nxv4P -- timeout --kill-after=30s 7110 sh",
+                "incus exec a --env TMPDIR=/var/lib/tehas-stage.t7Hq2Nxv4P -- timeout --kill-after=30s 10710 sh",
                 "install tehas v1.0.0",
             ),
         ],
@@ -340,7 +340,7 @@ const START_UNITS: &str = "bash -c systemctl --user list-unit-files --state=enab
 const START_ROUTER: &str = "bash -c systemctl --user is-enabled -q tehas-preview.timer || exit 0; \
                             . /home/tehas/tehas/env.sh && \
                             docker compose -f /home/tehas/tehas/edge/router.compose.yaml up -d";
-const FOLLOW_UPS: &str = "timeout --kill-after=30s 7110 bash -c . /home/tehas/tehas/env.sh; \
+const FOLLOW_UPS: &str = "timeout --kill-after=30s 10710 bash -c . /home/tehas/tehas/env.sh; \
                           exec /home/tehas/tehas/bin/tehas update --pending";
 const RESTART_MCP: &str = "sh -c systemctl --user is-active --quiet tehas-mcp.service || exit 0; \
                            exec systemctl --user try-restart tehas-mcp.service";
@@ -407,11 +407,11 @@ fn the_install_from_a_checkout_asks_and_says_as_at_c22f742a() {
     want.extend([
         (
             L_RUN,
-            "incus exec a --cwd /home/tehas/tehas/platform -- timeout --kill-after=30s 7110 ./bootstrap.sh root tehas".to_owned(),
+            "incus exec a --cwd /home/tehas/tehas/platform -- timeout --kill-after=30s 10710 ./bootstrap.sh root tehas".to_owned(),
         ),
-        (L_RUN, user(PLATFORM, "timeout --kill-after=30s 7110 ./bootstrap.sh user")),
-        (L_RUN, user(PLATFORM, "timeout --kill-after=30s 7110 ./bootstrap.sh check")),
-        (LAST_RUN, user(PLATFORM, "timeout --kill-after=30s 7110 ./install.sh")),
+        (L_RUN, user(PLATFORM, "timeout --kill-after=30s 10710 ./bootstrap.sh user")),
+        (L_RUN, user(PLATFORM, "timeout --kill-after=30s 10710 ./bootstrap.sh check")),
+        (LAST_RUN, user(PLATFORM, "timeout --kill-after=30s 10710 ./install.sh")),
         (
             S_RUN,
             user(HOME, "timeout --kill-after=30s 1710 systemctl --user enable tehas-clean.timer"),
@@ -419,7 +419,7 @@ fn the_install_from_a_checkout_asks_and_says_as_at_c22f742a() {
         (S_RUN, user(HOME, &format!("timeout --kill-after=30s 1710 {START_UNITS}"))),
         (S_RUN, user(HOME, &format!("timeout --kill-after=30s 1710 {START_ROUTER}"))),
         (LAST_RUN, user(HOME, FOLLOW_UPS)),
-        (L_RUN, user(PLATFORM, "timeout --kill-after=30s 7110 ./install.sh --check")),
+        (L_RUN, user(PLATFORM, "timeout --kill-after=30s 10710 ./install.sh --check")),
         (S_RUN, user(HOME, &format!("timeout --kill-after=30s 1710 {RESTART_MCP}"))),
     ]);
     assert_eq!(r.take(), owned(&want));
@@ -472,7 +472,7 @@ fn the_install_from_a_checkout_asks_and_says_as_at_c22f742a() {
                 "bootstrap.sh root",
             ),
             (
-                &user(PLATFORM, "timeout --kill-after=30s 7110 ./install.sh"),
+                &user(PLATFORM, "timeout --kill-after=30s 10710 ./install.sh"),
                 "install.sh",
             ),
             (
@@ -577,7 +577,7 @@ fn the_install_from_a_release_asks_and_says_as_at_c22f742a() {
     let check = user(CURRENT, "./install.sh --check");
     let checked = user(
         CURRENT,
-        "timeout --kill-after=30s 7110 ./install.sh --check",
+        "timeout --kill-after=30s 10710 ./install.sh --check",
     );
     let r = Rec::default();
     let said = run_parts(&r, &parts);
@@ -586,7 +586,7 @@ fn the_install_from_a_release_asks_and_says_as_at_c22f742a() {
     want.extend([
         (
             LAST_RUN,
-            user(HOME, &format!("timeout --kill-after=30s 7110 {} {SETUP}", is_setup())),
+            user(HOME, &format!("timeout --kill-after=30s 10710 {} {SETUP}", is_setup())),
         ),
         (
             S_RUN,
@@ -654,7 +654,10 @@ fn the_install_from_a_release_asks_and_says_as_at_c22f742a() {
             ("ask", check.clone()),
             (
                 L_RUN,
-                user(CURRENT, "timeout --kill-after=30s 7110 ./bootstrap.sh user")
+                user(
+                    CURRENT,
+                    "timeout --kill-after=30s 10710 ./bootstrap.sh user"
+                )
             ),
             (LAST_RUN, user(HOME, FOLLOW_UPS)),
             (L_RUN, checked),
@@ -669,7 +672,7 @@ fn the_install_from_a_release_asks_and_says_as_at_c22f742a() {
             (
                 &user(
                     HOME,
-                    &format!("timeout --kill-after=30s 7110 {} {SETUP}", is_setup()),
+                    &format!("timeout --kill-after=30s 10710 {} {SETUP}", is_setup()),
                 ),
                 "tehas setup",
             ),
@@ -691,7 +694,7 @@ fn the_install_from_a_release_asks_and_says_as_at_c22f742a() {
     let refused = Rec::default().with(
         &user(
             HOME,
-            &format!("timeout --kill-after=30s 7110 {} {SETUP}", is_setup()),
+            &format!("timeout --kill-after=30s 10710 {} {SETUP}", is_setup()),
         ),
         78,
         "",
@@ -1183,9 +1186,13 @@ fn a_host_run_as_a_user_takes_the_adapter_line() {
 fn a_run_past_its_bound_may_have_happened() {
     let setup = user(
         HOME,
-        &format!("timeout --kill-after=30s 7110 {} {SETUP}", is_setup()),
+        &format!("timeout --kill-after=30s 10710 {} {SETUP}", is_setup()),
     );
-    let r = Rec::default().failing(&setup, io::ErrorKind::TimedOut, "incus: no answer in 7200s");
+    let r = Rec::default().failing(
+        &setup,
+        io::ErrorKind::TimedOut,
+        "incus: no answer in 10800s",
+    );
     let files = files();
     let s = setup_values();
     let parts = create::install_parts(
@@ -1202,7 +1209,7 @@ fn a_run_past_its_bound_may_have_happened() {
     let (done, _) = run_saying(&r, &parts.setup);
     assert_eq!(
         done.unwrap_err(),
-        "tehas setup: incus: no answer in 7200s; a step may still be at work in the machine"
+        "tehas setup: incus: no answer in 10800s; a step may still be at work in the machine"
     );
     let kept = ["env".to_owned()];
     let (done, said) = run_saying(&r, &create::restore_steps(&m(), IDS, &kept).unwrap());
@@ -1321,7 +1328,7 @@ fn on_the_upstream_path_the_client_files_go_to_root_s_directory_as_root_s() {
     at(
         L_RUN,
         &format!(
-            "incus exec a --cwd /home/tehas/tehas/platform -- timeout --kill-after=30s 7110 \
+            "incus exec a --cwd /home/tehas/tehas/platform -- timeout --kill-after=30s 10710 \
              ./bootstrap.sh root tehas --upstream https://gw.example.org:8481 \
              --upstream-spki {pins} --upstream-cert /etc/tehas/upstream/tehas/client.pem \
              --upstream-cert-key /etc/tehas/upstream/tehas/client.key"
@@ -1331,14 +1338,14 @@ fn on_the_upstream_path_the_client_files_go_to_root_s_directory_as_root_s() {
         L_RUN,
         &user(
             PLATFORM,
-            "timeout --kill-after=30s 7110 ./bootstrap.sh user",
+            "timeout --kill-after=30s 10710 ./bootstrap.sh user",
         ),
     );
     at(
         L_RUN,
         &user(
             PLATFORM,
-            "timeout --kill-after=30s 7110 ./bootstrap.sh check",
+            "timeout --kill-after=30s 10710 ./bootstrap.sh check",
         ),
     );
 }

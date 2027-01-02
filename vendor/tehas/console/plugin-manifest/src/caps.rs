@@ -730,6 +730,8 @@ mod tests {
             assert!(!long.contains("Abc"), "{long}");
             assert!(long.starts_with("grant 1"), "{long}");
         }
+        let twice = why("view action:abcdefgh action:abcdefgh");
+        assert_eq!(twice, "grant 3 is granted twice");
     }
 
     #[test]

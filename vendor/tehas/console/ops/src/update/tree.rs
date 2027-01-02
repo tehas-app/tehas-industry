@@ -15,7 +15,8 @@ use super::{output, tell};
 use std::fs;
 use std::io::{self, Write};
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
+use tehas_core::git_call::{self, At};
 
 pub fn verb(given: &[String]) -> u8 {
     let [root] = given else {
@@ -106,8 +107,8 @@ fn footer_byte(b: u8) -> bool {
 
 /// What git printed, or None when it failed.
 pub(super) fn git(root: &Path, words: &[&str]) -> Option<String> {
-    let mut cmd = Command::new("git");
-    cmd.arg("-C").arg(root).args(words).stderr(Stdio::null());
+    let mut cmd = git_call::git(At::Checkout(root));
+    cmd.args(words).stderr(Stdio::null());
     let (rc, said) = output(&mut cmd);
     (rc == 0).then_some(said)
 }
@@ -118,7 +119,7 @@ mod tests {
     use super::*;
 
     fn run(root: &Path, words: &[&str]) -> String {
-        let out = Command::new("git")
+        let out = tehas_core::testing::git()
             .arg("-C")
             .arg(root)
             .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])

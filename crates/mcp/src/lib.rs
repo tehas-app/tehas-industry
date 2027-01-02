@@ -226,9 +226,11 @@ impl Client {
                 e => e.into(),
             })?;
         if result["isError"].as_bool() == Some(true) {
+            // Its words are the factory's, on one line and in quotes that they cannot close.
+            let why = text_of(&result).map(|why| quoted(&why));
             return Err(McpError::Failed(format!(
                 "{tool}: {}",
-                text_of(&result).unwrap_or_else(|| "a tool error".into())
+                why.unwrap_or_else(|| "a tool error".into())
             )));
         }
         result
@@ -729,6 +731,17 @@ fn connect_of(e: &hyper_util::client::legacy::Error) -> String {
         .unwrap_or_else(|| e.to_string())
 }
 
+/// The most of a factory's words that an error has: its answer may be megabytes long.
+const WORDS: usize = 1000;
+
+/// `words` of a factory's in quotes that they cannot close, and no more than [`WORDS`].
+fn quoted(words: &str) -> String {
+    match words.char_indices().nth(WORDS) {
+        None => bounded::quoted(words),
+        Some((end, _)) => bounded::quoted(&format!("{}...", &words[..end])),
+    }
+}
+
 /// A failed request, before it is known which tool it was for.
 enum Rpc {
     Refused(u16),
@@ -740,7 +753,9 @@ impl From<Rpc> for McpError {
     fn from(e: Rpc) -> McpError {
         match e {
             Rpc::Refused(s) => McpError::Refused(s),
-            Rpc::Error(code, message) => McpError::Failed(format!("JSON-RPC {code}: {message}")),
+            Rpc::Error(code, message) => {
+                McpError::Failed(format!("JSON-RPC {code}: {}", quoted(&message)))
+            }
             Rpc::Failed(why) => McpError::Failed(why),
         }
     }
@@ -809,6 +824,18 @@ mod tests {
     /// accident, small enough that a bound which never fires still fails
     /// (#2361).
     const SLOP: Duration = Duration::from_secs(3);
+
+    /// An answer may be megabytes long, and what is said of it is a line.
+    #[test]
+    fn a_factorys_words_are_cut_within_their_quotes() {
+        assert_eq!(quoted("no such issue"), "\"no such issue\"");
+        for word in ["a", "\u{e9}", "\"x"] {
+            let said = quoted(&word.repeat(1 << 20));
+            assert!(said.chars().count() <= WORDS + 5, "{}", said.len());
+            assert!(said.ends_with("...\""), "{word}");
+            assert_eq!(bounded::outside_quotes(&said).trim_matches('\0'), "");
+        }
+    }
 
     #[test]
     fn a_lookup_s_word_names_the_lookup() {

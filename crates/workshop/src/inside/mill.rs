@@ -3,8 +3,8 @@
 //! `docs/plans/2026-12-15-interface-program.md`, 2.1). The command
 //! `industry-workshop queue` asks here, which millwright's skill calls.
 //!
-//! It reads that factory's queue and moves it as millwright, by the functions
-//! the people's address has, and answers nothing else: another factory's queue
+//! It reads that factory's queue and moves it as millwright, and answers
+//! nothing else: another factory's queue
 //! is as little there as one of a name that nobody has. Who asks is known by
 //! the socket, so no header is read for it.
 
@@ -32,17 +32,11 @@ pub fn mill_queue(factory: &str) -> String {
     format!("/v1/f/{factory}/queue")
 }
 
-/// Answers the sessions of the one factory `socket` is for, for ever. Once this is called the people's
-/// address takes nobody for millwright, also before it is first polled.
-pub fn serve_mill(
-    app: Arc<App>,
-    socket: MillSocket,
-) -> impl Future<Output = io::Result<()>> + Send {
-    app.millwright_asks_apart();
-    async move {
-        let listener = peer::Vetted::new(socket.listener, socket.uid, "the queue's socket")?;
-        axum::serve(listener, router(app, socket.name)).await
-    }
+/// Answers the sessions of the one factory `socket` is for, for ever. It is
+/// millwright's one way to the queue.
+pub async fn serve_mill(app: Arc<App>, socket: MillSocket) -> io::Result<()> {
+    let listener = peer::Vetted::new(socket.listener, socket.uid, "the queue's socket")?;
+    axum::serve(listener, router(app, socket.name)).await
 }
 
 fn router(app: Arc<App>, socket: String) -> Router {

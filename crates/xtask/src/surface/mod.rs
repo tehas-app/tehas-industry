@@ -1,5 +1,5 @@
 //! `cargo xtask surface` writes the surface list of the line this tree is
-//! on: `api/surface-2.3.txt` here, every public name of industry 2.3, one
+//! on: `api/surface-2.4.txt` here, every public name of industry 2.4, one
 //! per line with its kind first, sorted. The line is the `major.minor` of
 //! the version in `crates/industry/Cargo.toml`, and [`file`] names each
 //! line's list; a tree on a line the tool has no list for stops. Once a
@@ -12,8 +12,9 @@
 //! from the code: the two usage texts, the settings crate's file structs,
 //! the routes of the servers' handlers, the consts that name labels,
 //! markers, secrets and feature words, the milestone name lists and the
-//! public items of `factory-api`. `docs/contract.md` says what each kind
-//! means and why the names in [`NOT_PUBLIC`] are left out.
+//! public items of `factory-api`. The names that the Interface's program
+//! answers people by come from its own list ([`interface`]). `docs/contract.md`
+//! says what each kind means and why the names in [`NOT_PUBLIC`] are left out.
 //!
 //! Which handler or const holds a kind of name is chosen here, in
 //! [`ROUTES`] and the functions below; the names themselves come from the
@@ -28,6 +29,7 @@ use syn::{Expr, Lit};
 
 mod code;
 mod factory_api;
+mod interface;
 mod routes;
 mod settings;
 mod usage;
@@ -37,6 +39,7 @@ mod usage;
 // `commands`, the step that reads the usage texts.
 pub use code::{Code, Function, fill};
 pub use factory_api::{MODULES, lines};
+pub use interface::checkout;
 pub use routes::routes;
 pub use usage::commands as usage_commands;
 
@@ -51,6 +54,48 @@ pub const FILE_2_2: &str = "api/surface-2.2.txt";
 
 /// The surface list of the 2.3 line.
 pub const FILE_2_3: &str = "api/surface-2.3.txt";
+
+/// The surface list of the 2.4 line.
+pub const FILE_2_4: &str = "api/surface-2.4.txt";
+
+/// The names that stand without effect until 3.0, from the repository's
+/// root: one name a line, a tab, then what it did, since when it does
+/// nothing and when it goes. Written by hand.
+pub const FROZEN_2_X: &str = "api/frozen-2.x.txt";
+
+/// The names of the text of [`FROZEN_2_X`], each with its words. A line with
+/// no words, and a name written twice, are refused.
+pub fn frozen(text: &str) -> Result<BTreeMap<String, String>, String> {
+    let mut out = BTreeMap::new();
+    for (n, line) in text.lines().enumerate() {
+        if line.trim().is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let at = format!("{FROZEN_2_X}:{}", n + 1);
+        match line.split_once('\t') {
+            Some((name, why)) if !name.trim().is_empty() && !why.trim().is_empty() => {
+                if out.insert(name.to_owned(), why.to_owned()).is_some() {
+                    return Err(format!("{at}: {name} twice"));
+                }
+            }
+            _ => return Err(format!("{at}: not a name, a tab and its words: {line:?}")),
+        }
+    }
+    Ok(out)
+}
+
+/// Adds the names of [`FROZEN_2_X`]'s text to those the code has. A name the
+/// code still has works, so it is no name without effect: it is refused.
+pub fn with_frozen(names: &mut BTreeSet<String>, text: &str) -> Result<(), String> {
+    for name in frozen(text)?.into_keys() {
+        if !names.insert(name.clone()) {
+            return Err(format!(
+                "{FROZEN_2_X}: the code still has {name}: take its line out"
+            ));
+        }
+    }
+    Ok(())
+}
 
 /// The manifest whose version names the line this tree releases: the
 /// version industry's releases carry.
@@ -91,6 +136,7 @@ pub fn file(minor: &str) -> Option<&'static str> {
         "2.1" => Some(FILE_2_1),
         "2.2" => Some(FILE_2_2),
         "2.3" => Some(FILE_2_3),
+        "2.4" => Some(FILE_2_4),
         _ => None,
     }
 }
@@ -135,16 +181,36 @@ pub enum Why {
 /// Names the code has that the surface leaves out. A `*` matches any text.
 /// Each entry must match a name the generator found, so the list cannot
 /// keep an entry for a name that is gone.
-pub const NOT_PUBLIC: [(&str, Why); 82] = [
-    // What industry-pull.service runs when git stopped its pull: the unit is
-    // written by the same release, and nobody else calls it.
+pub const NOT_PUBLIC: [(&str, Why); 96] = [
+    // What industry-pull.service runs: its checked pull, and the end of a
+    // pull git stopped. The unit is written by the same release, and nobody
+    // else calls them.
     ("command industry settings finish-pull", Why::Internal),
     (
         "flag industry settings finish-pull --checkout",
         Why::Internal,
     ),
+    ("command industry settings pull", Why::Internal),
+    ("flag industry settings pull --checkout", Why::Internal),
+    ("flag industry settings pull --repo", Why::Internal),
+    ("flag industry settings pull --state", Why::Internal),
     // What an upgrade asks of the release it puts in place.
     ("command industry workshop lock", Why::Internal),
+    // What an upgrade to a release that does not know the factories' read
+    // interface runs first, of the release in place, and what the unit
+    // industry-read-pass.service runs.
+    ("command industry read leave", Why::Internal),
+    ("command industry read pass", Why::Internal),
+    // The factories' reads over HTTPS (#3400): no factory's release has them
+    // yet. Public with the first list of 2.4, and then these entries go.
+    ("command industry read", Why::Building),
+    ("command industry read on", Why::Building),
+    ("command industry read first", Why::Building),
+    ("command industry read learn", Why::Building),
+    ("command industry read keys", Why::Building),
+    ("command industry read confirm", Why::Building),
+    ("flag industry read on --yes", Why::Building),
+    ("flag industry read learn --yes", Why::Building),
     // Field reports from tehas-om (spec 2026-11-21-om-intake.md): deployed
     // nowhere yet.
     ("command industry om", Why::Building),
@@ -202,7 +268,7 @@ pub const NOT_PUBLIC: [(&str, Why); 82] = [
     // IND-G9 PR C: factory-api's argument builders, the shell quoter and
     // the three free mcp readers, which only industry's own crates use.
     // Their callers are host steps that run through `Runner`, beside or
-    // before a `Backend` (provision, fleet, millwright, gate-client), and
+    // before a `Backend` (provision, millwright, gate-client), and
     // the mcp binary. They stay `pub` in the code, so no retired.names
     // lines; 2.x drops them once the ports land. `refresh_pr_args` stays
     // on the surface: the end-to-end repository's refresh seam runs its words against a real
@@ -298,101 +364,39 @@ pub const NOT_PUBLIC: [(&str, Why); 82] = [
     ("* factory.toml [[adapter_origins]]*", Why::Building),
 ];
 
-/// A handler whose routes are read, the prefix its paths go under, and the
-/// routes of it that are public: all of them, or those its list matches.
+/// A handler whose routes are read, all of them public, and the prefix its
+/// paths go under. The senders' two are read by [`senders`].
 pub struct RouteSource {
     pub kind: &'static str,
     pub file: &'static str,
     pub func: &'static str,
     pub prefix: &'static str,
-    pub public: Option<&'static [&'static str]>,
 }
 
-pub const ROUTES: [RouteSource; 8] = [
+pub const ROUTES: [RouteSource; 3] = [
     RouteSource {
         kind: "route",
         file: "crates/workshop/src/web.rs",
         func: "obeya_route",
         prefix: "/annex/obeya/",
-        public: None,
     },
     RouteSource {
         kind: "route",
         file: "crates/workshop/src/web/obeya.rs",
         func: "obeya_factory",
         prefix: "/annex/obeya/f/<factory>/",
-        public: None,
     },
     RouteSource {
         kind: "route",
         file: "crates/workshop/src/web.rs",
         func: "factory_site",
         prefix: "/host/",
-        public: None,
-    },
-    // The sign-in's table: the landing site's `/auth/frame`, the one-use
-    // code its page posts to one named origin alone, is public. The rest
-    // of the `/auth/` routes are the workshop's own.
-    RouteSource {
-        kind: "route",
-        file: "crates/workshop/src/web.rs",
-        func: "auth_router",
-        prefix: "/",
-        public: Some(&["GET /auth/frame"]),
-    },
-    // The site's health check rides the route table now, and the surface
-    // lists it as one route of that table (#2090). The files the pages
-    // load answer in the fallback and stay internal.
-    RouteSource {
-        kind: "route",
-        file: "crates/workshop/src/web.rs",
-        func: "site_router",
-        prefix: "/",
-        public: Some(&["GET /health"]),
-    },
-    // The landing shapes have one owner in `web.rs`: the consts the
-    // consult, this table and the arms share. The source reads them all
-    // so the old arms cannot come back unread (#2163). Only the page of a
-    // view an annex's embedded plugin opens as a page is public (#2587):
-    // an annex's plugin links to it.
-    RouteSource {
-        kind: "route",
-        file: "crates/workshop/src/web.rs",
-        func: "landing_router",
-        prefix: "/",
-        public: Some(&["GET /v/<part>/<view>"]),
-    },
-    // The workshop's own dispatcher is internal: what remains of it after
-    // the contraction is the press and the two roads that never rode the
-    // table (#2163). The door asks it as its fallback; the gate's layer
-    // and the sign-in's table ride the door (#2090). The senders'
-    // messages answer in `chat_data`, so only the source below lists them.
-    // The relay of an annex's framed views is public (#2586): the view's
-    // calls reach the annex through it.
-    RouteSource {
-        kind: "route",
-        file: "crates/workshop/src/web.rs",
-        func: "dispatch",
-        prefix: "/",
-        public: Some(&["* /relay/<annex>/<path>"]),
-    },
-    // The chat family's answers moved to the one method that owns them
-    // (#2090); the reader follows the answers to where they are, as it
-    // follows the gateway's `h_forward`. Only the senders' message routes
-    // are public, as they were when the match sat in `handle`.
-    RouteSource {
-        kind: "route",
-        file: "crates/workshop/src/web.rs",
-        func: "chat_data",
-        prefix: "/",
-        public: Some(&["* /api/<factory>/messages*"]),
     },
 ];
 
 const MAIN: &str = "crates/industry/src/main.rs";
 const HOST_CLI: &str = "crates/industry/src/host/cli.rs";
 const CREDS: &str = "crates/industry-host/src/creds.rs";
-const ANALYTICS: &str = "crates/provision/src/analytics.rs";
 const WORKSHOP_RS: &str = "crates/service-containers/src/workshop.rs";
 const GATEWAY_CONFIG: &str = "crates/gateway/src/config.rs";
 /// The gateway's proxy, read for its routes, headers, statuses and
@@ -409,8 +413,11 @@ const PROXY_LIMIT: &str = "crates/gateway/src/limit.rs";
 /// Public for the surface tests.
 pub const GATEWAY_SAMPLES: &str = "crates/gateway/tests/samples";
 const WEB: &str = "crates/workshop/src/web.rs";
-/// The relay of an annex's framed views, read for the request header its
-/// route reads (#2586).
+/// What industry answers beside the people's address, read for the senders'
+/// two routes.
+const PASSED_ON: &str = "crates/workshop/src/web/passed_on.rs";
+/// The relay of an annex's framed views, read for the header that tells an
+/// annex the factory.
 const RELAY: &str = "crates/workshop/src/web/relay.rs";
 const FRAGMENT: &str = "crates/workshop/src/fragment.rs";
 const OBEYA: &str = "crates/workshop-sync/src/obeya.rs";
@@ -421,7 +428,6 @@ const MARKER: &str = "crates/millwright/src/marker.rs";
 /// row, which the adapter writes (I4 slice 14).
 const MARKERS_TSV: &str = "vendor/tehas/host/markers.tsv";
 const RELEASE: &str = "crates/millwright/src/release.rs";
-const FLEET_UNLOCK: &str = "crates/fleet/src/unlock.rs";
 
 /// What the generator found, and the entries of [`NOT_PUBLIC`] that
 /// matched nothing.
@@ -496,20 +502,26 @@ fn files_with(root: &Path, dir: &str, needle: &str) -> Result<Vec<String>, Strin
     Ok(out)
 }
 
-/// Every public name, from the code under `root`.
+/// Every public name, from the code under `root`, the list of the Interface it
+/// is built with, and those of [`FROZEN_2_X`].
 pub fn generate(root: &Path) -> Result<Surface, String> {
+    generate_with(root, &interface::checkout(root)?)
+}
+
+/// [`generate`], with the Interface's folder.
+fn generate_with(root: &Path, interface: &Path) -> Result<Surface, String> {
     let exits = files_with(root, "crates/industry/src", "ExitCode::")?;
     let mut files: Vec<&str> = vec![
         MAIN,
         HOST_CLI,
         CREDS,
-        ANALYTICS,
         WORKSHOP_RS,
         GATEWAY_CONFIG,
         PROXY,
         PROXY_RELAY,
         PROXY_LIMIT,
         WEB,
+        PASSED_ON,
         RELAY,
         FRAGMENT,
         OBEYA,
@@ -518,10 +530,8 @@ pub fn generate(root: &Path) -> Result<Surface, String> {
         MILESTONE,
         MARKER,
         RELEASE,
-        FLEET_UNLOCK,
         settings::SOURCE,
         settings::OBEYA_VIEW,
-        settings::ARCHIVE_VIEW,
         settings::ANNEX,
     ];
     files.extend(ROUTES.iter().map(|r| r.file));
@@ -539,14 +549,11 @@ pub fn generate(root: &Path) -> Result<Surface, String> {
     secrets(&code, &mut all)?;
     for r in &ROUTES {
         for route in routes::routes(&code, r.file, r.func, r.prefix)? {
-            let public = r
-                .public
-                .is_none_or(|list| list.iter().any(|p| glob(p, &route)));
-            if public {
-                all.insert(format!("{} {route}", r.kind));
-            }
+            all.insert(format!("{} {route}", r.kind));
         }
     }
+    all.extend(senders(&code)?);
+    all.extend(interface::names(interface)?);
     bridge(&code, &mut all)?;
     gateway(&code, root, &mut all)?;
     site_words(&code, root, &mut all)?;
@@ -566,7 +573,7 @@ pub fn generate(root: &Path) -> Result<Surface, String> {
     all.extend(factory_api::lines(&code)?);
 
     let mut used = vec![false; NOT_PUBLIC.len()];
-    let names = all
+    let mut names: BTreeSet<String> = all
         .into_iter()
         .filter(|n| {
             let mut keep = true;
@@ -579,6 +586,9 @@ pub fn generate(root: &Path) -> Result<Surface, String> {
             keep
         })
         .collect();
+    let without_effect =
+        std::fs::read_to_string(root.join(FROZEN_2_X)).map_err(|e| format!("{FROZEN_2_X}: {e}"))?;
+    with_frozen(&mut names, &without_effect)?;
     let unused = NOT_PUBLIC
         .iter()
         .zip(used)
@@ -586,6 +596,23 @@ pub fn generate(root: &Path) -> Result<Surface, String> {
         .map(|((p, _), _)| *p)
         .collect();
     Ok(Surface { names, unused })
+}
+
+/// The senders' message routes: the calls that [`PASSED_ON`] lists as asked
+/// with a key, which name the method, held to the paths it hands on.
+fn senders(code: &Code) -> Result<BTreeSet<String>, String> {
+    let listed = routes::routes(code, PASSED_ON, "asked_with_a_key", "/")?;
+    let answered = routes::handed_on(code, PASSED_ON, "answered", "Chat", "/")?;
+    let paths: BTreeSet<String> = listed
+        .iter()
+        .filter_map(|r| Some(r.split_once(' ')?.1.to_owned()))
+        .collect();
+    if let Some(path) = paths.symmetric_difference(&answered).next() {
+        return Err(format!(
+            "{PASSED_ON}: asked_with_a_key and answered do not both have {path}"
+        ));
+    }
+    Ok(listed.iter().map(|r| format!("route {r}")).collect())
 }
 
 /// The const `name` of `rel` as a usage text, from its string literal.
@@ -614,7 +641,7 @@ fn commands(code: &Code, all: &mut BTreeSet<String>) -> Result<(), String> {
 /// passed through from another program is not a literal, and not listed.
 fn exit_statuses(code: &Code, files: &[String], all: &mut BTreeSet<String>) -> Result<(), String> {
     let mut consts: BTreeMap<String, BTreeSet<u64>> = BTreeMap::new();
-    for rel in files.iter().map(String::as_str).chain([FLEET_UNLOCK]) {
+    for rel in files {
         for item in code.items(rel)? {
             if let syn::Item::Const(c) = item
                 && let Ok(n) = code.int_const(rel, &c.ident.to_string())
@@ -917,6 +944,83 @@ mod tests {
         Code::load(&dir, &["lib.rs"]).unwrap()
     }
 
+    /// A name taken out of the Interface's list is gone from the surface, and
+    /// so is all of the list but the headers that industry's own code has too.
+    #[test]
+    fn a_name_the_interface_does_not_list_is_missed() {
+        use ::settings::view::annex::{FRAMED_HEADER, RELAY_HEADER};
+        let root = crate::root();
+        let checkout = interface::checkout(&root).unwrap();
+        let whole = generate_with(&root, &checkout).unwrap().names;
+        let theirs = interface::names(&checkout).unwrap();
+        assert!(theirs.is_subset(&whole), "{theirs:?}");
+
+        let dir = testing::TestDir::new("xtask-surface-interface");
+        std::fs::create_dir_all(dir.join("api")).unwrap();
+        let gone = |listed: &[&str]| -> BTreeSet<String> {
+            std::fs::write(dir.join(interface::FILE), listed.join("\n")).unwrap();
+            let names = generate_with(&root, &dir).unwrap().names;
+            whole.difference(&names).cloned().collect()
+        };
+        let health = "route GET /health";
+        let rest = theirs.iter().map(String::as_str);
+        let rest: Vec<&str> = rest.filter(|n| *n != health).collect();
+        assert_eq!(gone(&rest), [health.to_owned()].into());
+        let ours = [FRAMED_HEADER, RELAY_HEADER].map(|h| format!("header {h}"));
+        let want = rest.iter().map(|n| (*n).to_owned());
+        assert_eq!(
+            gone(&[health]),
+            want.filter(|n| !ours.contains(n)).collect()
+        );
+
+        std::fs::remove_file(dir.join(interface::FILE)).unwrap();
+        let err = generate_with(&root, &dir)
+            .err()
+            .expect("no list is refused");
+        assert!(err.contains(interface::FILE), "{err}");
+    }
+
+    /// The senders' routes are those the workshop lists and answers: one that
+    /// is in one place alone stops the generator, and one in neither is gone.
+    #[test]
+    fn a_senders_route_that_is_not_answered_is_missed() {
+        let text = std::fs::read_to_string(crate::root().join(PASSED_ON)).unwrap();
+        let dir = testing::TestDir::new("xtask-surface-senders");
+        let path = dir.join(PASSED_ON);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let read = |text: &str| {
+            std::fs::write(&path, text).unwrap();
+            senders(&Code::load(&dir, &[PASSED_ON]).unwrap())
+        };
+        let (post, get) = (
+            "route POST /api/<factory>/messages",
+            "route GET /api/<factory>/messages/<id>",
+        );
+        assert_eq!(read(&text).unwrap(), [post, get].map(str::to_owned).into());
+
+        let without = |text: &str, part: &str| {
+            let lines = text.lines().filter(|l| !l.contains(part));
+            let less = lines.collect::<Vec<_>>().join("\n");
+            assert!(less.len() < text.len(), "{part}");
+            less
+        };
+        let answers = "=> self.message_answer(";
+        let listed = "(&Method::GET, [\"api\", f, \"messages\", id])";
+        let refused = text.replace("self.message_answer(f, id, &req)", "not_found()");
+        assert_ne!(refused, text);
+        for less in [without(&text, answers), without(&text, listed), refused] {
+            let err = read(&less).unwrap_err();
+            assert!(err.starts_with(PASSED_ON), "{err}");
+            assert!(err.ends_with("/api/<factory>/messages/<id>"), "{err}");
+        }
+        let neither = without(&without(&text, answers), listed);
+        assert_eq!(read(&neither).unwrap(), [post.to_owned()].into());
+
+        let moved = text.replace("fn answered(", "fn elsewhere(");
+        let err = read(&moved).unwrap_err();
+        assert_eq!(err, format!("{PASSED_ON}: no fn answered"));
+    }
+
     #[test]
     fn the_variants_of_a_lowercase_enum_are_its_words() {
         let code = code_with(
@@ -957,14 +1061,7 @@ mod tests {
 /// of the parts that are callers by a fixed name.
 fn secrets(code: &Code, all: &mut BTreeSet<String>) -> Result<(), String> {
     let src = settings::SOURCE;
-    for rel in [
-        src,
-        settings::ARCHIVE_VIEW,
-        settings::ANNEX,
-        ANALYTICS,
-        WORKSHOP_RS,
-        CREDS,
-    ] {
+    for rel in [src, settings::ANNEX, WORKSHOP_RS, CREDS] {
         for (_, v) in code.str_consts(rel)? {
             let name = v.starts_with("INDUSTRY_")
                 && !v.ends_with('_')
@@ -1089,14 +1186,15 @@ fn bridge(code: &Code, all: &mut BTreeSet<String>) -> Result<(), String> {
     }
     // The relay of an annex's framed views (#2586): the framed version and
     // the relay's word are the annex module's, as the door's other words
-    // are, and the method a write names and the factory an annex is told are
-    // the relay route's own.
+    // are, and the factory an annex is told is the relay's own. The method a
+    // write names is on the Interface's list.
     for name in ["FRAMED_HEADER", "RELAY_HEADER"] {
         all.insert(format!("header {}", code.str_const(settings::ANNEX, name)?));
     }
-    for name in ["METHOD_HEADER", "FACTORY_HEADER"] {
-        all.insert(format!("header {}", code.str_const(RELAY, name)?));
-    }
+    all.insert(format!(
+        "header {}",
+        code.str_const(RELAY, "FACTORY_HEADER")?
+    ));
     Ok(())
 }
 
@@ -1837,9 +1935,8 @@ fn tehas_table(root: &Path, rel: &str) -> Result<String, String> {
     std::fs::read_to_string(root.join(rel)).map_err(|e| format!("{rel}: {e}"))
 }
 
-/// What industry writes on the code host and posts elsewhere: its label,
-/// its markers, how it knows a release's tracking issue, and the analytics
-/// copy. tehas's marker words stand in its vendored table, read as the
+/// What industry writes on the code host: its label, its markers and how it
+/// knows a release's tracking issue. tehas's marker words stand in its vendored table, read as the
 /// adapter's words reader reads them; no word is parsed from an adapter's
 /// crate. Its label is the queue's own word, as tehas's labels' table has
 /// one reader by rule, the adapter's words table.
@@ -1912,15 +2009,6 @@ fn site_words(code: &Code, root: &Path, all: &mut BTreeSet<String>) -> Result<()
     }
     all.insert(format!("release-tracker section {parts}"));
     all.insert("release-tracker title vX.Y.Z".to_owned());
-    for f in code.formats(ANALYTICS, "post_one")? {
-        if f.contains("/v1/") {
-            let path = f.trim_start_matches("{}");
-            all.insert(format!(
-                "sends POST [warehouse] url {}",
-                fill(path, &BTreeMap::new(), &[("", "<project>")])?
-            ));
-        }
-    }
     Ok(())
 }
 

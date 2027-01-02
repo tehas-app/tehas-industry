@@ -239,9 +239,8 @@ struct Plant {
     /// Its fixed address on the factories' bridge.
     address: Ipv4Addr,
     /// `[workshop] url`, the landing site the plant signs people in
-    /// through, and the port the workshop listens on in its container.
+    /// through.
     landing: Option<String>,
-    port: u16,
     /// `[annex.<name>] url`: the origin people reach the plant at, which
     /// Caddy's names are checked against.
     url: String,
@@ -266,7 +265,7 @@ fn plant(s: &Settings, spec: &Spec, pair: Pair<'_>) -> Result<Option<Plant>, Sto
     // Each plant says where it stands on the bridge: the fixed address is
     // the plant's own fact, read in its arm, not one the recipe holds for
     // every entry of the registry (#2527 A2, issue 2155 item 3).
-    let (factories, image, listen, landing, port, config, units, address) = match spec.plant {
+    let (factories, image, listen, landing, config, units, address) = match spec.plant {
         annex::Plant::Obeya => {
             let Some(o) = settings::view::Obeya::of(s) else {
                 return Ok(None);
@@ -288,7 +287,6 @@ fn plant(s: &Settings, spec: &Spec, pair: Pair<'_>) -> Result<Option<Plant>, Sto
                 o.image,
                 o.section.listen,
                 w.url.clone(),
-                w.port,
                 config,
                 units,
                 settings::bridge::obeya_address(bridge),
@@ -304,7 +302,6 @@ fn plant(s: &Settings, spec: &Spec, pair: Pair<'_>) -> Result<Option<Plant>, Sto
         listen,
         address,
         landing,
-        port,
         url,
         config,
         units,
@@ -1285,7 +1282,7 @@ fn ask_served<R: Runner>(
         .landing
         .as_deref()
         .ok_or("no [workshop] url for the annex to sign people in through")?;
-    service::ask_served(&recipe(spec)?, r, landing, plant.port, key)
+    service::ask_served(&recipe(spec)?, r, landing, key)
 }
 
 /// Make an annex's container or bring it up to date. `loaded` holds the
@@ -1342,6 +1339,7 @@ pub fn create<R: Runner>(
             if let Some(why) = taken {
                 return Err(Stop::Failed(why));
             }
+            crate::workshop::refuse_unhandled(r)?;
             let (bin, view) = program(r, l, spec, (rel, &release_key), pair, say)?;
             let files = service::puts(
                 &rec,

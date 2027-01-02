@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use super::{BOUND, hold, judged, refused};
+use super::{BOUND, check_confirms, hold, judged, refused};
 use crate::{Output, create::Runner};
 
 const C1: &str = "1111111111111111111111111111111111111111";
@@ -738,7 +738,7 @@ fn servers_that_say_nothing_are_given_up_together() {
             &Real(d.to_path_buf()),
             silent.iter(),
             Duration::from_secs(2),
-            Path::new(AT),
+            &check_confirms(Path::new(AT)),
             &mut |l| told.push(l.to_owned()),
         );
         // One after another they would take 16.

@@ -1,0 +1,23 @@
+{
+  "candidate": "A candidate, made by industry from the specification and held to the schemas of that commit. It stays ours: the factory has a schema of this answer and no sample, and beside it stands what the tool over MCP answers.",
+  "factoryCommit": "ee88dab96f7e53298436cf38a41c8f02ac6f384b",
+  "specification": "docs/specs/2026-12-24-read-interface.md",
+  "sentence": "Every answer has `size`, the bytes of the whole masked log at that moment.",
+  "answer": {
+    "api": 1,
+    "id": "work-406-1700000002",
+    "file": "console",
+    "size": 133,
+    "offset": 0,
+    "text": "cargo test\n   Compiling acme-web\nWEB_TOKEN=***\ntest café::opens ... ok\ntest café::closes ... ok\ntest result: ok. 2 passed\nhalf a li"
+  },
+  "mcp": {
+    "api": 1,
+    "file": "console",
+    "id": "work-406-1700000002",
+    "offset": 0,
+    "size": 133,
+    "text": "cargo test\n   Compiling acme-web\nWEB_TOKEN=***\ntest café::opens ... ok\ntest café::closes ... ok\ntest result: ok. 2 passed\nhalf a li"
+  },
+  "mcpFrom": "recorded: factory-log.json"
+}

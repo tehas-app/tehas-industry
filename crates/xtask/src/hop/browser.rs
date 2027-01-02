@@ -3,6 +3,7 @@
 //! one before, and what the answers hold that the state keeps.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::net::{Ipv4Addr, SocketAddr};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
@@ -11,13 +12,20 @@ use hyper::{Request, header};
 use hyper_util::rt::TokioIo;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 
+use super::fake_github::LOGIN;
 use super::host::{WITHIN, json_of};
+use super::units::is_for_the_annexes;
 
 /// The sites of the fixtures' `[workshop] url`.
 pub(super) const LANDING: &str = "industry.example.org";
 pub(super) const CHAT: &str = "chat.example.org";
+
+/// How the queue says that a ticket can start, and that it waits for a person's
+/// approval, as one does that is held.
+pub(super) const CAN_START: &str = "CanStart";
+pub(super) const NEEDS_APPROVAL: &str = "NeedsApproval";
 
 /// A name no factory has.
 pub(super) const NONE: &str = "acme-none";
@@ -103,6 +111,21 @@ pub(super) struct Queue {
     pub(super) view: Value,
 }
 
+impl Queue {
+    /// Whether the ticket `issue`, the only one there is, is pinned and stands at
+    /// `state` in it, and is next where it can start. A press is answered before the
+    /// ticket is read again, so until then the queue has what stood before.
+    pub(super) fn has(&self, issue: u64, state: &str) -> bool {
+        let next = match state {
+            CAN_START => json!([issue]),
+            _ => json!([]),
+        };
+        self.order["priority"][0]["issue"] == issue
+            && self.view["loose"][issue.to_string()]["state"] == state
+            && self.next == next
+    }
+}
+
 /// The lines the chat keeps, whether the answer brings an array or one
 /// line on its own.
 #[derive(Clone, Debug, PartialEq)]
@@ -166,7 +189,12 @@ pub(super) struct Answer {
 
 /// A person's browser, one window: its cookies, for every site of the host.
 pub(super) struct Browser {
-    pub(super) port: u16,
+    port: u16,
+    /// Where the Interface's program has the people's address: the annexes' port,
+    /// which is asked from its own address, the bridge's, as Caddy does. A press then says
+    /// what the program wants of every page: whom the page was drawn for, and
+    /// that it sends JSON.
+    door: Option<SocketAddr>,
     pub(super) jar: BTreeMap<String, String>,
     /// Words that are said to people who are signed in alone: an answer to
     /// somebody who is not, with one of them in its body or in a header, as it
@@ -178,9 +206,16 @@ impl Browser {
     pub(super) fn new(port: u16) -> Browser {
         Browser {
             port,
+            door: None,
             jar: BTreeMap::new(),
             kept_back: &[],
         }
+    }
+
+    /// What is for the annexes' port is asked at `door` from now on, and all
+    /// else of the Interface's program.
+    pub(super) fn asks_the_program(&mut self, door: SocketAddr) {
+        self.door = Some(door);
     }
 
     async fn ask(
@@ -198,6 +233,11 @@ impl Browser {
         }
         if method == "POST" {
             headers.push((header::ORIGIN, format!("https://{host}")));
+            if self.door.is_some() {
+                let names = header::HeaderName::from_static(settings::view::annex::LOGIN_HEADER);
+                headers.push((names, LOGIN.to_owned()));
+                headers.push((header::CONTENT_TYPE, "application/json".to_owned()));
+            }
         }
         let answer = self.ask_with(method, host, path, headers, body).await?;
         if !signed && let Some((word, place)) = said_in(&answer, self.kept_back) {
@@ -219,10 +259,17 @@ impl Browser {
         body: String,
     ) -> Result<Answer, String> {
         let said = |e: String| format!("{method} {host}{path}: {e}");
+        let at = match self.door {
+            Some(door) if is_for_the_annexes(path) => door,
+            _ => SocketAddr::from((Ipv4Addr::LOCALHOST, self.port)),
+        };
         let asked = async {
-            let stream = tokio::net::TcpStream::connect(("127.0.0.1", self.port))
-                .await
-                .map_err(|e| e.to_string())?;
+            let connects = async {
+                let socket = tokio::net::TcpSocket::new_v4()?;
+                socket.bind(SocketAddr::new(at.ip(), 0))?;
+                socket.connect(at).await
+            };
+            let stream = connects.await.map_err(|e| e.to_string())?;
             let (mut tx, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
                 .await
                 .map_err(|e| e.to_string())?;
@@ -344,14 +391,14 @@ impl Browser {
         Err(format!("POST {CHAT}{path}: {:?}: {said}", a.shape))
     }
 
-    /// Asks `path` until its JSON, read as `T`, is `good`, or says what it
-    /// was last.
+    /// Asks `path` until its JSON, read as `T`, is `good`, and gives that, or says
+    /// what it was last.
     pub(super) async fn until<T>(
         &self,
         what: &str,
         path: &str,
         good: impl Fn(&T) -> bool,
-    ) -> Result<(), String>
+    ) -> Result<T, String>
     where
         T: DeserializeOwned + std::fmt::Debug,
     {
@@ -359,7 +406,7 @@ impl Browser {
         loop {
             let v: T = self.json(path).await?;
             if good(&v) {
-                return Ok(());
+                return Ok(v);
             }
             if Instant::now() > end {
                 return Err(format!("{what} did not come: {v:?}"));
@@ -628,6 +675,27 @@ pub(super) fn answer(status: u16, to: &str, body: &str) -> Answer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A queue that was read before the press, or halfway, is not yet what the press
+    /// made of it.
+    #[test]
+    fn a_queue_has_a_ticket_only_as_it_stands() {
+        let queue = |state: &str, next: Value| Queue {
+            order: json!({"priority": [{"issue": 9}]}),
+            view: json!({"loose": {"9": {"state": state}}}),
+            next,
+        };
+        let free = queue(CAN_START, json!([9]));
+        assert!(free.has(9, CAN_START) && !free.has(9, NEEDS_APPROVAL) && !free.has(4, CAN_START));
+        let held = queue(NEEDS_APPROVAL, json!([]));
+        assert!(held.has(9, NEEDS_APPROVAL) && !held.has(9, CAN_START));
+        assert!(!queue(CAN_START, json!([])).has(9, CAN_START));
+        let unpinned = Queue {
+            order: json!({"priority": []}),
+            ..free
+        };
+        assert!(!unpinned.has(9, CAN_START));
+    }
 
     #[test]
     fn a_page_s_files_are_read_from_its_links_and_its_import_map() {

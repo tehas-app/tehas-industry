@@ -9,7 +9,7 @@ use crate::workshop::{KEPT, has_all_of_now, line_of};
 use provision::layout::{Layout, Loaded};
 use provision::{Nic, Presence, Service, Target};
 use service_containers::names::{Annex, Split, caddyfile_of, caddyfile_split, caddyfile_with};
-use service_containers::workshop::{SERVED_BY, ServedBy, Stop};
+use service_containers::workshop::Stop;
 use settings::Settings;
 use settings::bridge::{CALLER_HEADER, CALLER_WORD, PREFIX, bridge, obeya_address};
 use settings::view::{ObeyaNames, Sites};
@@ -689,8 +689,7 @@ fn the_names_go_by_who_has_the_address_in_this_release() {
     let hands_over = "/etc/systemd/system/industry-workshop.service.d/interface.conf";
     f.seed(Service::Workshop, hands_over, "[Service]\n");
     let (site, _) = written(&f, &l, &d);
-    let own_port = site.contains("port 811\n");
-    assert_eq!(own_port, SERVED_BY == ServedBy::Program, "{site}");
+    assert!(site.contains("port 811\n"), "{site}");
 }
 
 /// The first annex the settings register, and the last one they take out:
@@ -1215,6 +1214,9 @@ fn a_real_caddy_passes_the_gateways_events_on_one_by_one() {
         return;
     };
     let mut through = call_through(&real);
+    // Caddy 2.6.2 may cut a call with a body whose streamed answer begins at
+    // once. Whether a model ever begins this soon is not measured.
+    std::thread::sleep(std::time::Duration::from_millis(100));
     let mut send = |text: &str| through.gateway.write_all(text.as_bytes()).unwrap();
     send(
         "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\

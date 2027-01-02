@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/tehas-app/tehas-factory/api/read-cert-switch.schema.json",
+  "title": "tehas read-cert switch --json",
+  "description": "What tehas read-cert switch --json prints, version 1. The object is closed, so a field tehas adds must be added here too; a program that reads it still accepts fields it does not know. The command that prints it brings the samples and their test.",
+  "type": "object",
+  "required": [
+    "api",
+    "switched",
+    "pin"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "api": {
+      "const": 1
+    },
+    "switched": {
+      "description": "False when that certificate was served already.",
+      "type": "boolean"
+    },
+    "pin": {
+      "description": "The SHA-256 of the public key, in lower-case hexadecimal.",
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    }
+  }
+}

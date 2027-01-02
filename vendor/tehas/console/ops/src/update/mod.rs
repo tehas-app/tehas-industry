@@ -84,6 +84,7 @@
 mod adapter;
 mod ahead;
 mod assets;
+mod back;
 pub mod carry;
 mod checkout;
 pub mod entry;
@@ -124,6 +125,7 @@ use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
+use tehas_core::call;
 use tehas_core::home::{Home, State};
 
 /// What `console update api` answers. `run` passes this plan and these
@@ -291,20 +293,25 @@ pub(crate) fn timed(seconds: u32, program: impl AsRef<std::ffi::OsStr>) -> Comma
 }
 
 /// What a command printed on standard output, as a `$(...)` of the shell gives
-/// it, with its exit status: 127 for one that could not be started.
+/// it, with its exit status: 127 for one that could not be started. Its own end
+/// ends the wait, whatever it left running.
 pub(crate) fn output(cmd: &mut Command) -> (i32, String) {
-    match cmd
-        .stdout(Stdio::piped())
-        .spawn()
-        .and_then(|child| child.wait_with_output())
-    {
-        Ok(ran) => (
-            code(ran.status),
-            String::from_utf8_lossy(&ran.stdout)
+    let (rc, said, _) = output_and_end(cmd);
+    (rc, said)
+}
+
+/// [`output`], and whether the output ended with the command. Where it did not, an
+/// empty answer is no proof that there was nothing to say.
+pub(crate) fn output_and_end(cmd: &mut Command) -> (i32, String, bool) {
+    match call::out_until_its_end(cmd) {
+        Ok((rc, said, whole)) => (
+            rc,
+            String::from_utf8_lossy(&said)
                 .trim_end_matches('\n')
                 .to_string(),
+            whole,
         ),
-        Err(_) => (127, String::new()),
+        Err(_) => (127, String::new(), false),
     }
 }
 

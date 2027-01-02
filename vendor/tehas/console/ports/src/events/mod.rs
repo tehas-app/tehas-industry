@@ -26,7 +26,8 @@ pub use payload::{
 };
 pub use samples::{gate_samples, samples, GateSample, Sample};
 pub use words::{
-    CycleId, End, How, Key, LimitState, QuestionChoice, QuestionNo, RunnerWord, Source, Stop,
+    CycleId, End, FaultClass, How, Key, LimitState, QuestionChoice, QuestionNo, RunnerWord, Source,
+    Stop,
 };
 
 /// The events' contract version, the envelope's `api`.

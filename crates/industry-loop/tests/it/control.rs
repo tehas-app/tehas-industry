@@ -33,6 +33,54 @@ fn a_fresh_status_is_a_report() {
     assert_eq!(r.last_start, Some(unix("2026-10-17T11:20:00Z")));
 }
 
+/// A factory of tehas 2.4 that could not read all of its cycles lists some of them or none and
+/// is not stale by it: it counts what is the higher, and gets no room, as a silent one.
+#[test]
+fn cycles_that_were_not_all_read_are_not_an_idle_factory() {
+    for (known, listed_none, counted) in [(9, true, 9), (9, false, 9), (0, false, 1)] {
+        let s = status(|v| {
+            v["runningKnown"] = json!(false);
+            if listed_none {
+                v["running"] = json!([]);
+            }
+        });
+        let f = observe("a", Priority::Normal, Answer::Status(&s), known, false);
+        assert_eq!((f.running, f.report), (counted, None));
+    }
+    // With all of them read, or from a factory that does not say, the list counts.
+    for said in [json!(true), Value::Null] {
+        let s = status(|v| v["runningKnown"] = said);
+        let f = observe("a", Priority::Normal, Answer::Status(&s), 9, false);
+        assert_eq!(f.running, 1);
+        assert!(f.report.is_some());
+    }
+}
+
+/// A tehas from 2.4 on leaves the word out where it cannot tell. An older one never has it, and
+/// a factory that names no release is not asked for it.
+#[test]
+fn a_factory_that_should_say_whether_it_lists_all_and_does_not_is_no_idle_one() {
+    for (release, whole) in [
+        (json!("v2.4.0"), false),
+        (json!("v2.4.0-alpha.1"), false),
+        (json!("v2.10.0"), false),
+        (json!("v3.0.0"), false),
+        (json!("v2.3.9"), true),
+        (json!("main"), true),
+        (Value::Null, true),
+    ] {
+        let of = |said: Value| {
+            status(|v| {
+                v["versions"]["platform"]["release"] = release.clone();
+                v["runningKnown"] = said;
+            })
+            .lists_every_cycle()
+        };
+        assert_eq!(of(Value::Null), whole, "{release}");
+        assert!(of(json!(true)) && !of(json!(false)), "{release}");
+    }
+}
+
 #[test]
 fn a_pause_reaches_the_report() {
     // The label pause is retired at rc.1: the host flag is the pause.
@@ -302,7 +350,7 @@ fn what_a_limit_industry_did_not_set_lets_start_is_what_the_factory_can_use() {
                 "until": "2030-01-01T00:00:00Z"});
             change(v);
         });
-        let t = theirs(&s);
+        let t = theirs(&s, 0);
         assert!(!t.plan);
         t.starts
     };

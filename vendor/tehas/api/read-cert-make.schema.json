@@ -1,0 +1,52 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/tehas-app/tehas-factory/api/read-cert-make.schema.json",
+  "title": "tehas read-cert make --json",
+  "description": "What tehas read-cert make --json prints, version 1: the certificate that it made, or the one that waits already. The object is closed, so a field tehas adds must be added here too; a program that reads it still accepts fields it does not know. The command that prints it brings the samples and their test.",
+  "type": "object",
+  "required": [
+    "api",
+    "as",
+    "new",
+    "pin",
+    "made",
+    "ends",
+    "certificate"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "api": {
+      "const": 1
+    },
+    "as": {
+      "description": "Whether it stands as the one that is served or as the one that waits.",
+      "enum": [
+        "current",
+        "next"
+      ]
+    },
+    "new": {
+      "description": "False when one was waiting already and nothing was made.",
+      "type": "boolean"
+    },
+    "pin": {
+      "description": "The SHA-256 of the public key, in lower-case hexadecimal.",
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "made": {
+      "description": "When it was made. UTC, in whole seconds.",
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"
+    },
+    "ends": {
+      "description": "When it ends. UTC, in whole seconds.",
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"
+    },
+    "certificate": {
+      "description": "The public certificate as PEM text. The private key is never shown.",
+      "type": "string"
+    }
+  }
+}

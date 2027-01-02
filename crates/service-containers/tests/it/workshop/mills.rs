@@ -193,6 +193,7 @@ fn a_session_has_the_user_and_the_folders_of_its_own_factory() {
             ("--home", "home"),
             ("--scratch", "tmp"),
             ("--keys", "keys"),
+            ("--read-keys", "read-keys"),
             ("--memory", "memory/memory.db"),
         ] {
             let given = start.iter().skip_while(|w| *w != flag).nth(1);
@@ -209,7 +210,20 @@ fn a_session_has_the_user_and_the_folders_of_its_own_factory() {
                 assert!(!named.contains(foreign), "{path}: {foreign}: {text}");
             }
         }
-        for own in ["home", "tmp", "keys"] {
+        // Of all the records' folder the unit shows the one of its own factory.
+        let records = start.iter().skip_while(|w| *w != "--read-records").nth(1);
+        let records = records.expect("the records").clone();
+        assert_eq!(
+            words(&unit, "TemporaryFileSystem=").last(),
+            Some(&"/var/lib/industry-read:ro".to_owned())
+        );
+        let shown = words(&unit, "BindReadOnlyPaths=");
+        let shown: Vec<_> = shown
+            .iter()
+            .filter(|w| w.contains("industry-read/"))
+            .collect();
+        assert_eq!(shown, [&format!("-{records}/{}", mill.factory)]);
+        for own in ["home", "tmp", "keys", "read-keys"] {
             let made = format!("install -d -m 0700 -o {user} -g {user} {at}/{own}");
             position(&ran, &made);
         }
@@ -728,10 +742,10 @@ fn each_factorys_queue_has_a_socket_for_its_own_user() {
     assert_eq!(handed.len(), MILLS.len(), "{handed:?}");
 }
 
-/// Over the network a session reaches the model's relay and the host's front,
-/// and not the people's address. The user of before reaches nothing.
+/// Over the network a session reaches the model's relay, the host's front and the
+/// way to the factories' read ports, and not the people's address. The user of before reaches nothing.
 #[test]
-fn a_session_reaches_the_relay_and_the_front_and_no_other_port() {
+fn a_session_reaches_the_relay_the_front_and_the_read_ports_and_no_other() {
     let w = rows_world();
     let f = made_anew(&w);
     assert_eq!(chain(&f, 991), ["counter reject"]);
@@ -741,6 +755,7 @@ fn a_session_reaches_the_relay_and_the_front_and_no_other_port() {
             [
                 "ip daddr 127.0.0.1 tcp dport 47810 accept",
                 "ip daddr 192.0.2.1 tcp dport 80 accept",
+                "ip daddr 192.0.2.1 tcp dport 8483 accept",
                 "counter reject",
             ]
         );
@@ -930,6 +945,64 @@ fn a_session_is_shown_the_rows_and_names_of_its_own_factory_alone() {
             assert!(hidden.contains(&format!("-{path}")), "{path}: {hidden:?}");
         }
     }
+}
+
+/// The records of all factories are open to every user of the container. A
+/// session has the folder of its own factory's alone, read only, and the
+/// workshop, whose watch and console read them all, has them all.
+#[test]
+fn a_session_is_shown_the_record_of_its_own_factory_alone() {
+    use provision::Machines as _;
+    let w = rows_world();
+    let f = made_anew(&w);
+    let on = Target::Service(Service::Workshop);
+    let (from, at) = f.port().shown(&on).unwrap().expect("the records are shown");
+    for (mill, other) in [(&MILLS[0], &MILLS[1]), (&MILLS[1], &MILLS[0])] {
+        // The host has a folder for each, and the container the same.
+        assert!(from.as_path().join(mill.factory).is_dir());
+        let unit = lines(&f, &mill.unit());
+        let empty = words(&unit, "TemporaryFileSystem=");
+        assert!(
+            empty.contains(&"/var/lib/industry-read:ro".to_owned()),
+            "{empty:?}"
+        );
+        assert!(at.as_str().starts_with("/var/lib/industry-read/"));
+        let mut over = words(&unit, "BindReadOnlyPaths=");
+        over.retain(|path| path.contains("industry-read"));
+        assert_eq!(over, [format!("-{}/{}", at.as_str(), mill.factory)]);
+        assert!(!unit.iter().any(|line| line.contains(other.factory)));
+    }
+    let whole = lines(&f, &format!("{UNITS}/industry-workshop.service"));
+    let of_records = |line: &&String| line.contains("/var/lib/industry-read");
+    let named: Vec<_> = whole.iter().filter(of_records).collect();
+    assert_eq!(named.len(), 1, "{named:?}");
+    let told: Vec<_> = words(&whole, "ExecStart=");
+    let after = |flag: &str| told[told.iter().position(|w| w == flag).unwrap() + 1].clone();
+    assert_eq!(after("--read-records"), at.as_str());
+    let keys = service_containers::read_keys_folder();
+    assert_eq!(after("--read-keys"), keys);
+    let adapter = adapter(&f, MILLS[0].repository);
+    let hidden = words(&adapter, "InaccessiblePaths=");
+    assert!(hidden.contains(&"-/var/lib/industry-read".to_owned()));
+}
+
+/// A host of before has no record of how a factory is read, and one that is
+/// missing stops its reads. So each has its first, and the container is shown
+/// them, before the workshop that goes by them starts.
+#[test]
+fn the_records_are_there_before_the_workshop_starts() {
+    let w = rows_world();
+    let records = w.l.read_records();
+    assert!(!records.exists());
+    let f = with_users(first(&w));
+    f.fail(STARTS);
+    assert!(run(&f, &w).is_err());
+    for mill in &MILLS {
+        let record = factory_read::Record::read(&records, mill.factory, chrono::Utc::now());
+        assert_eq!(*record.unwrap().road(), factory_read::Road::Mcp);
+    }
+    let ran = f.ran();
+    assert!(position(&ran, "show workshop ") < position(&ran, STARTS));
 }
 
 /// Nothing that is written for a factory's sessions tells of another.
@@ -1391,12 +1464,11 @@ fn a_run_that_writes_nothing_says_nothing_of_a_stopped_workshop() {
     let Err(Stop::Failed(why)) = done else {
         panic!("the run went on: {said:#?}");
     };
-    let on = SERVED_BY == ServedBy::Program;
     let says = |what: &str| said.iter().any(|l| l.contains(what));
-    assert_eq!(says("already applied"), !on, "{said:#?}");
+    assert!(!says("already applied"), "{said:#?}");
     let again = "the workshop does not run: it is started again";
-    assert_eq!(says(again), on, "{said:#?}");
-    assert_eq!(why.contains("the workshop is stopped"), on, "{why}");
+    assert!(says(again), "{said:#?}");
+    assert!(why.contains("the workshop is stopped"), "{why}");
 }
 
 const APPLIED_LINE: &str = "workshop's files, programs and skills: already applied";
@@ -1550,33 +1622,30 @@ fn steps_of(f: &Fake) -> Vec<String> {
 /// stopped or started: the workshop and the other factory's sessions go on.
 #[test]
 fn a_socket_that_does_not_listen_is_started_alone() {
-    use service_containers::workshop::ServedBy;
-    for by in [ServedBy::Program, ServedBy::Workshop] {
-        for mill in &MILLS {
-            let w = rows_world();
-            let before = with_users(first(&w));
-            crate::program::run_served_by(by, &before, &w).unwrap();
-            let f = with_users(next(&before, &w));
-            listening(&f, mill, 3);
-            let said = crate::program::run_served_by(by, &f, &w).unwrap();
-            let line = format!(
-                "the chat of {} does not listen for its sessions: its socket is started",
-                mill.factory
-            );
-            let of_chats: Vec<&String> = said
-                .iter()
-                .filter(|l| l.contains("does not listen"))
-                .collect();
-            assert_eq!(of_chats, [&line], "{said:#?}");
-            assert!(said.iter().any(|l| l == APPLIED_LINE), "{said:#?}");
-            let starts = ["enable", "restart"].map(|verb| {
-                format!(
-                    "exec workshop: systemctl {verb} industry-agent-{}.socket",
-                    mill.id
-                )
-            });
-            assert_eq!(steps_of(&f), starts, "{said:#?}");
-        }
+    for mill in &MILLS {
+        let w = rows_world();
+        let before = with_users(first(&w));
+        run(&before, &w).unwrap();
+        let f = with_users(next(&before, &w));
+        listening(&f, mill, 3);
+        let said = run(&f, &w).unwrap();
+        let line = format!(
+            "the chat of {} does not listen for its sessions: its socket is started",
+            mill.factory
+        );
+        let of_chats: Vec<&String> = said
+            .iter()
+            .filter(|l| l.contains("does not listen"))
+            .collect();
+        assert_eq!(of_chats, [&line], "{said:#?}");
+        assert!(said.iter().any(|l| l == APPLIED_LINE), "{said:#?}");
+        let starts = ["enable", "restart"].map(|verb| {
+            format!(
+                "exec workshop: systemctl {verb} industry-agent-{}.socket",
+                mill.id
+            )
+        });
+        assert_eq!(steps_of(&f), starts, "{said:#?}");
     }
 }
 
@@ -1655,12 +1724,10 @@ fn a_socket_that_is_not_known_to_listen_stops_the_run() {
     assert_eq!(steps_of(&f), [""; 0]);
 }
 
-/// Which keys are to be renewed is kept before the first of the steps, also
-/// where the names change in the middle of them: wherever such a run stops, the
-/// next one and the doctor have it.
+/// Which keys are to be renewed is kept before the first of the steps: wherever
+/// such a run stops in them, the next one and the doctor have it.
 #[test]
 fn which_keys_are_to_be_renewed_is_kept_before_any_step() {
-    use service_containers::workshop::ServedBy;
     let w = rows_world();
     let kept = w.l.root.join("var/lib/industry-chat-keys");
     let new = of_before(with_users(first(&w)), false, 0);
@@ -1671,17 +1738,29 @@ fn which_keys_are_to_be_renewed_is_kept_before_any_step() {
         names: Some("example".to_owned()),
     };
     provision::layout::save(&w.l, &answers).unwrap();
-    for stop in [
-        "rm -f -- /var/lib/industry-workshop.applied",
-        "part acme-web ",
-        "systemctl restart caddy",
-    ] {
+    // The first of the steps is the second that forgets what was applied: the
+    // stop of a workshop without its sockets has the other, before all else.
+    let forgets = "rm -f -- /var/lib/industry-workshop.applied";
+    for stop in [forgets, "part acme-web "] {
         assert!(!kept.exists());
         let f = of_before(with_users(next(&new, &w)), true, 0);
         applied_is(&f, "of 2.2");
         f.answer(&["test -e", "interface.conf"], 1, "");
-        f.fail(stop);
-        let done = crate::program::run_served_by(ServedBy::Program, &f, &w);
+        if stop == forgets {
+            let seen = std::sync::atomic::AtomicUsize::new(0);
+            f.port().guest(move |t, run, _, _| {
+                let ours = crate::common::fake::exec_text(t, run).ends_with(forgets);
+                let before = seen.fetch_add(usize::from(ours), std::sync::atomic::Ordering::SeqCst);
+                (ours && before == 1).then(|| provision::Ran {
+                    ended: provision::Ended::Exit(1),
+                    stdout: Vec::new(),
+                    said: String::new(),
+                })
+            });
+        } else {
+            f.fail(stop);
+        }
+        let done = run(&f, &w);
         assert!(done.is_err(), "{stop}: {:#?}", f.ran());
         assert!(f.ran().iter().any(|l| l.contains(stop)), "{:#?}", f.ran());
         let text = std::fs::read_to_string(&kept).unwrap_or_else(|e| panic!("{stop}: {e}"));

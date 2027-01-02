@@ -17,7 +17,7 @@ use testing::fake_host::{self, Reply};
 /// the example names it at a host path no test host has. The folder outlives
 /// this value: a loaded `Settings` names the copied files, and a test reads a
 /// factory's files from it. It goes with the test's thread, or in
-/// [`drop_loaded`]. It has no `[fleet]` or `[obeya]`,
+/// [`drop_loaded`]. It has no `[obeya]`,
 /// fields only the loader sets, and stops here if it gains one; a test sets
 /// the public fields it needs.
 pub fn loaded() -> settings::Settings {
@@ -35,7 +35,6 @@ pub fn loaded_with(more: &str) -> settings::Settings {
     std::fs::write(&industry, format!("{text}{more}")).unwrap();
     let s = settings::load(&dir).unwrap();
     assert!(!s.obeya_on());
-    assert!(settings::view::Fleet::of(&s).is_err());
     LOADED.with_borrow_mut(|all| all.push(dir));
     s
 }
@@ -1175,7 +1174,12 @@ pub fn each_answer(sweep: impl Fn(bool, i32) + Sync) {
     std::thread::scope(|s| {
         for part in all.chunks(all.len().div_ceil(4)) {
             let sweep = &sweep;
-            s.spawn(move || part.iter().for_each(|(on, code)| sweep(*on, *code)));
+            s.spawn(move || {
+                part.iter().for_each(|(on, code)| sweep(*on, *code));
+                // The scope does not wait until what the thread keeps is dropped, and the
+                // test's process ends with it.
+                drop_loaded();
+            });
         }
     });
 }

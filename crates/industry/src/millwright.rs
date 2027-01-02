@@ -20,7 +20,7 @@ use std::path::Path;
 use millwright::Said;
 use millwright::facts::Factory;
 use millwright::tickets::Index;
-use millwright::{DELTA_MAX, HostStart, gateway, run, sync};
+use millwright::{DELTA_MAX, HostStart, NotStarted, gateway, run, sync};
 use port_site::callers;
 use port_site::pass;
 use port_site::sites::Sites;
@@ -83,6 +83,7 @@ pub fn factories(b: &settings::Millwright, me: &str) -> Vec<Factory> {
             me: me.to_owned(),
             allowed: d.allowed.clone(),
             bot_id: None,
+            needs_spec: false,
         })
         .collect()
 }
@@ -103,35 +104,48 @@ pub fn skipped(s: &Settings, name: &str) -> Option<String> {
 /// [`factory_api::NEEDED`], `host-start` among them, since every start is
 /// the factory's `tehas start`. A command that failed, an answer that does
 /// not read or a factory that lacks a feature is an error, and nothing
-/// starts there: no label stands in (rule 2).
-pub fn can_start(answer: io::Result<Output>) -> Result<(), String> {
+/// starts there: no label stands in (rule 2). What it gives is whether the
+/// factory starts an issue only with a `pi-spec v1` block
+/// ([`factory_api::LEAN`]).
+pub fn can_start(answer: io::Result<Output>) -> Result<bool, String> {
     // The reader reads the answer and applies factory-api's own rule for
     // what a manageable factory is; its words say how the probe failed.
     factory_api::factory::api_read_ok(answer)
-        .map(|_| ())
+        .map(|api| api.has(factory_api::LEAN))
         .map_err(|e| e.to_string())
 }
 
-/// Ask factory `project` whether millwright may start work there, by its
-/// `tehas api --json`.
-pub async fn ask_can_start<B: Backend>(backend: &B, project: &str) -> Result<(), String> {
-    can_start(provision::Factory::new(backend, project).api().await)
+/// Ask factory `f` whether millwright may start work there, by its `tehas api
+/// --json`, and keep whether it needs a spec block ([`Factory::needs_spec`]).
+pub async fn ask_can_start<B: Backend>(backend: &B, f: &mut Factory) -> Result<(), String> {
+    f.needs_spec = can_start(provision::Factory::new(backend, &f.project).api().await)?;
+    Ok(())
 }
 
 /// Whether what `tehas start <n> --json` gave records the host's approval
 /// of `issue`. Anything else is an error, which the run reports: the
 /// decision comment stays, and the next run leaves the issue to a person.
-pub fn started(answer: io::Result<Output>, issue: u64) -> Result<(), String> {
+pub fn started(answer: io::Result<Output>, issue: u64) -> Result<(), NotStarted> {
+    // Every exit but 0 records nothing (`factory_api::StartAsk`); a command
+    // that did not come to its end, or an answer that does not read, may
+    // stand beside an approval that was recorded.
+    let refused = matches!(&answer, Ok(out) if out.status.is_some_and(|code| code != 0));
     // The reader takes a start only from an answer that records the host's
     // approval of the issue asked for; its words say why nothing was.
-    factory_api::StartAsk::recorded(issue, answer)
+    factory_api::StartAsk::recorded(issue, answer).map_err(|why| {
+        if refused {
+            NotStarted::Refused(why)
+        } else {
+            NotStarted::Unknown(why)
+        }
+    })
 }
 
 /// The host start through a factory backend.
 pub struct ByBackend<'a, B>(pub &'a B);
 
 impl<B: Backend + Sync> HostStart for ByBackend<'_, B> {
-    async fn start(&self, project: &str, issue: u64) -> Result<(), String> {
+    async fn start(&self, project: &str, issue: u64) -> Result<(), NotStarted> {
         let factory = provision::Factory::new(self.0, project);
         started(factory.start(issue).await, issue)
     }
@@ -184,7 +198,7 @@ pub async fn once(
             say(&line);
             continue;
         }
-        if let Err(e) = ask_can_start(&backend, &f.project).await {
+        if let Err(e) = ask_can_start(&backend, f).await {
             say(&format!(
                 "{}: skipped: {e}, so nothing starts there this run",
                 f.project

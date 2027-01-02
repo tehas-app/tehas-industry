@@ -25,7 +25,12 @@
 //! - The state: `pools`, `asked` and `alerts` of `loop.json`, the store's table
 //!   `tickets`, and the messages and replies of a ticket's kept chat.
 //! - The end: a workshop that hangs, or fails later than [`ENDS_WITHIN`] after
-//!   its session's end; and one whose `xtask` was killed, which runs on.
+//!   its session's end; and one whose `xtask` was killed, where that
+//!   is a release's, which runs on.
+//! - That the workshop refuses to start where the program's user is its own: it is
+//!   told another uid for itself ([`super::units`]).
+//! - What Caddy sends to the annexes' port: that port is there, and nothing here
+//!   asks it. The hop from 2.2 does, as a sender.
 //! - The owner of the settings and the secrets is compared, but no run has seen
 //!   another one, since only root can give a file away.
 
@@ -39,8 +44,8 @@ use serde_json::{Value, json};
 use testing::fake_mcp;
 
 use super::browser::{
-    Answer, Browser, CHAT, CHATS, Changed, Factories, Files, LANDING, Lines, Look, OPEN, Queue,
-    SHUT, Shape, differing, file_fault, texts,
+    Answer, Browser, CAN_START, CHAT, CHATS, Changed, Factories, Files, LANDING, Lines, Look, OPEN,
+    Queue, SHUT, Shape, differing, file_fault, texts,
 };
 use super::host::{Host, Programs, Said, Tree, WITHIN, new_lines};
 use super::{fake_adapter, fake_github as fake};
@@ -189,9 +194,14 @@ const PAGES: [(&str, &str); 4] = [
 ];
 
 /// What this tree's `settings check` says of 2.1's settings and 2.1 did not,
-/// each line whole: two keys that 2.3 left, and the app's table under its
-/// old name in the two files that hold it. No other line is known.
-const NEW_LINES: [&str; 4] = [
+/// each line whole: two keys that 2.3 left, two that 2.4 left, and the app's
+/// table under its old name in the two files that hold it. No other line is known.
+const NEW_LINES: [&str; 6] = [
+    "industry: industry.toml: [fleet] is ignored, since 2.4 has no industry-fleet; take it out of \
+     the settings repository once no host that shares it runs industry 2.3.x",
+    "industry: industry.toml: [warehouse] is ignored, since 2.4 posts no analytics copy: the \
+     copies stay in the archive, in analytics/copies, for the program that reads them there; take \
+     it out of the settings repository once no host that shares it runs industry 2.3.x",
     "industry: industry.toml: [workshop] vision_model is ignored, since 2.3 has no chat about a \
      ticket; take it out of the settings repository once no host that shares it runs industry \
      2.2.x",
@@ -229,6 +239,22 @@ enum Repository {
 }
 
 impl Repository {
+    /// Those of 2.1's answers that are not what they are once GitHub and the gate are
+    /// read: signed in, each address is there but the one that is none, and one of
+    /// [`Repository::changed`] is as its row has it.
+    fn not_read(self, now: &[(String, Answer)]) -> Vec<String> {
+        let read = |at: &str, a: &Answer| match self.changed().iter().find(|c| c.at == at) {
+            Some(c) => c.before.is_of(&a.shape),
+            None => {
+                !at.ends_with(" signed in") || at.contains("/nonsense") || a.shape.status == 200
+            }
+        };
+        now.iter()
+            .filter(|(at, a)| !read(at, a))
+            .map(|(at, a)| format!("{at}: {:?}", a.shape))
+            .collect()
+    }
+
     fn name(self) -> &'static str {
         match self {
             Repository::Private => "private",
@@ -308,7 +334,7 @@ pub(super) fn run(
     tree: &Tree,
     said: &Said,
 ) -> Result<(), String> {
-    let old = Programs::unpacked(tag, tarball, &scratch.join("old"))?;
+    let old = Programs::unpacked(tag, tarball, &scratch.join("old"), false)?;
     let new = tree.programs(root)?;
     let mut wrong = Vec::new();
     for repository in [Repository::Private, Repository::Public] {
@@ -373,7 +399,7 @@ fn hop(
     let given = host.given()?;
     host.settings_read(old, new)?;
     let looped = host.loop_wrote(old, FACTORY)?;
-    let before = rt.block_on(host.workshop_wrote(old, &to_github))?;
+    let before = rt.block_on(host.workshop_wrote(old, &to_github, repository))?;
     host.loop_read(new, "2.1", &looped)?;
     rt.block_on(host.workshop_read(new, &adapter.args(), &before, repository))?;
     let after = host.given()?;
@@ -436,9 +462,14 @@ impl Host {
 
     /// The 2.1 workshop writes its state: a person signs in, talks to the
     /// session and pins an issue. What it answered is kept.
-    async fn workshop_wrote(&self, old: &Programs, forge: &[OsString]) -> Result<Before, String> {
+    async fn workshop_wrote(
+        &self,
+        old: &Programs,
+        forge: &[OsString],
+        repository: Repository,
+    ) -> Result<Before, String> {
         let served = self.serve(old, forge).await?;
-        let mut b = Browser::new(self.port.number());
+        let mut b = self.browser(old);
         b.sign_in().await?;
         // The queue is read from GitHub before a move is taken.
         b.until("the queue", "/api/acme-web/queue", |q: &Queue| {
@@ -454,12 +485,33 @@ impl Host {
             |l: &Lines| texts(l).iter().any(|t| t == REPLY),
         )
         .await?;
+        // What is kept is kept once it is what it is after the first read of GitHub
+        // and the gate, and the pin is in the queue.
+        let queue = b.until("the pin", "/api/acme-web/queue", |q: &Queue| {
+            q.has(PINNED, CAN_START)
+        });
+        let queue = queue.await?;
+        let end = Instant::now() + WITHIN;
+        let answers = loop {
+            let now = b.answers(FACTORY, &ASKED).await?;
+            let early = repository.not_read(&now);
+            if early.is_empty() {
+                break now;
+            }
+            if Instant::now() > end {
+                return Err(format!(
+                    "an address of 2.1 answers otherwise than is known:\n{}",
+                    early.join("\n")
+                ));
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        };
         let mut before = Before {
-            answers: b.answers(FACTORY, &ASKED).await?,
+            answers,
             cookies: b.jar.keys().cloned().collect(),
             factories: b.json("/api/factories").await?,
             lines: b.json("/api/acme-web/lines?after=0").await?,
-            queue: b.json("/api/acme-web/queue").await?,
+            queue,
             files: b.page_files(FACTORY, &PAGES).await?,
             rows: BTreeSet::new(),
         };
@@ -505,7 +557,7 @@ impl Host {
         repository: Repository,
     ) -> Result<(), String> {
         let served = self.serve(new, forge).await?;
-        let mut b = Browser::new(self.port.number());
+        let mut b = self.browser(new);
         b.kept_back = &SAID_SIGNED_IN;
         b.sign_in().await?;
         let cookies: BTreeSet<String> = b.jar.keys().cloned().collect();
@@ -711,6 +763,18 @@ fn lacking(now: &[(String, Answer)]) -> Result<Vec<String>, String> {
 mod tests {
     use super::super::browser::{answer, said_in};
     use super::*;
+
+    /// What the load of the hop's settings notes is known, `[warehouse]` among
+    /// it, read here with no release and no network.
+    #[test]
+    fn the_notes_of_the_settings_are_known_lines() {
+        let notes = settings::load(&xtask::root().join(FIXTURE)).unwrap().notes;
+        let said: Vec<String> = notes.iter().map(|n| format!("industry: {n}")).collect();
+        let of = |lines: &[&str]| lines.iter().any(|l| l.contains("[warehouse]"));
+        let said: Vec<&str> = said.iter().map(String::as_str).collect();
+        assert!(of(&said) && of(&NEW_LINES), "{said:#?}");
+        assert!(said.iter().all(|l| NEW_LINES.contains(l)), "{said:#?}");
+    }
 
     /// A page is there when it holds what stands at its address, and a page
     /// that tells nothing when it asks for a sign-in: no empty one, and none

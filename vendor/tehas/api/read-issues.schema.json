@@ -1,0 +1,175 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/tehas-app/tehas-factory/api/read-issues.schema.json",
+  "title": "GET /v1/issues",
+  "description": "What GET /v1/issues of the read interface answers, version 1. The issues by stage. The fields are those of the MCP tool factory_issues, and console/tests/read_contract.rs holds the two together. A program that reads it accepts fields it does not know.",
+  "type": "object",
+  "required": [
+    "api"
+  ],
+  "properties": {
+    "api": {
+      "const": 1
+    },
+    "awaiting": {
+      "description": "The issues in stage awaiting.",
+      "items": {
+        "description": "One issue as the dashboard lists it.",
+        "properties": {
+          "closedAt": {
+            "description": "When it closed, UTC. Left out while it is open."
+          },
+          "number": {
+            "description": "The issue number.",
+            "type": "integer"
+          },
+          "title": {
+            "description": "The issue title, third-party text: one line, cut to 200 characters.",
+            "type": "string"
+          },
+          "updatedAt": {
+            "description": "When it last changed, UTC."
+          },
+          "url": {
+            "description": "Its link.",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "completed": {
+      "description": "The issues in stage completed.",
+      "items": {
+        "description": "One issue as the dashboard lists it.",
+        "properties": {
+          "closedAt": {
+            "description": "When it closed, UTC. Left out while it is open."
+          },
+          "number": {
+            "description": "The issue number.",
+            "type": "integer"
+          },
+          "title": {
+            "description": "The issue title, third-party text: one line, cut to 200 characters.",
+            "type": "string"
+          },
+          "updatedAt": {
+            "description": "When it last changed, UTC."
+          },
+          "url": {
+            "description": "Its link.",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "generatedAt": {
+      "description": "When the snapshot was written, UTC."
+    },
+    "planning": {
+      "description": "The issues being planned.",
+      "properties": {
+        "count": {
+          "description": "Issues being planned."
+        },
+        "issues": {
+          "description": "Their numbers, without titles.",
+          "items": {
+            "description": "An issue number.",
+            "type": "integer"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "queued": {
+      "description": "The issues in stage queued.",
+      "items": {
+        "description": "One issue as the dashboard lists it.",
+        "properties": {
+          "closedAt": {
+            "description": "When it closed, UTC. Left out while it is open."
+          },
+          "number": {
+            "description": "The issue number.",
+            "type": "integer"
+          },
+          "title": {
+            "description": "The issue title, third-party text: one line, cut to 200 characters.",
+            "type": "string"
+          },
+          "updatedAt": {
+            "description": "When it last changed, UTC."
+          },
+          "url": {
+            "description": "Its link.",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "running": {
+      "description": "The issues in stage running.",
+      "items": {
+        "description": "One issue as the dashboard lists it.",
+        "properties": {
+          "closedAt": {
+            "description": "When it closed, UTC. Left out while it is open."
+          },
+          "number": {
+            "description": "The issue number.",
+            "type": "integer"
+          },
+          "title": {
+            "description": "The issue title, third-party text: one line, cut to 200 characters.",
+            "type": "string"
+          },
+          "updatedAt": {
+            "description": "When it last changed, UTC."
+          },
+          "url": {
+            "description": "Its link.",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "stopped": {
+      "description": "The issues in stage stopped.",
+      "items": {
+        "description": "One issue as the dashboard lists it.",
+        "properties": {
+          "closedAt": {
+            "description": "When it closed, UTC. Left out while it is open."
+          },
+          "number": {
+            "description": "The issue number.",
+            "type": "integer"
+          },
+          "title": {
+            "description": "The issue title, third-party text: one line, cut to 200 characters.",
+            "type": "string"
+          },
+          "updatedAt": {
+            "description": "When it last changed, UTC."
+          },
+          "url": {
+            "description": "Its link.",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "type": "array"
+    }
+  }
+}

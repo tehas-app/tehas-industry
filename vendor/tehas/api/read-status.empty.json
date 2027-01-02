@@ -1,0 +1,22 @@
+{
+  "api": 1,
+  "cycles": [],
+  "generatedAt": "2026-10-20T08:46:04Z",
+  "limit": {
+    "state": "none"
+  },
+  "output": "Idle.",
+  "paused": false,
+  "planning": 0,
+  "queue": {
+    "building": 0,
+    "inLine": 0,
+    "review": 0,
+    "stopped": 0,
+    "time": "2026-10-20T08:46:04Z"
+  },
+  "repo": "acme/widget",
+  "stale": true,
+  "status": "pass",
+  "time": "2026-10-20T08:46:04Z"
+}

@@ -352,3 +352,27 @@ fn a_program_left_behind_does_not_write_into_our_line() {
     );
     assert!(said.contains(&shown), "{said:?}");
 }
+
+/// The end of a program that is ended is shown before the caller goes on,
+/// half a line too: the child half, and what it shows.
+#[test]
+fn half_a_line_is_shown_at_the_bound() {
+    const AT: &str = "BOUNDED_HALF";
+    if std::env::var_os(AT).is_some() {
+        let d = support::dir("half");
+        let mut c = d.script("run", "echo one; printf half; exec sleep 15");
+        let bound = Duration::from_secs(1);
+        let ended = run("talker", &mut c, None, bound, Kill::Child, Out::Stream);
+        println!("{}", ended.unwrap_err().why);
+        return;
+    }
+    let out = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "shown::half_a_line_is_shown_at_the_bound"])
+        .arg("--nocapture")
+        .env(AT, "")
+        .output()
+        .unwrap();
+    let said = String::from_utf8(out.stdout).unwrap();
+    let whole = "  | one\n  | half\ntalker: no answer in 1s";
+    assert!(said.contains(whole), "{said}");
+}

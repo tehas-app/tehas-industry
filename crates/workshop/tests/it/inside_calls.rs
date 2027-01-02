@@ -20,14 +20,17 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{UnixListener, UnixStream};
 
-use crate::inside::{FACTORY_SITE, Workshop};
-use crate::inside_public::send;
+use crate::doors::send;
+use crate::inside::{FACTORY_SITE, PERSON, Workshop};
+use crate::inside_reads::{READER, rig_with};
+use crate::inside_recorded::{Recorded, as_recorded};
+use crate::inside_routes::Got;
 use crate::support::FACTORY;
 
 /// The Interface's tag that [`every_call`] was written from. When the pin
 /// moves, look which calls its client has gained or lost, and bring
 /// `every_call` and [`NOT_SERVED`] up to it with this.
-const CLIENT: &str = "v2.3.2";
+const CLIENT: &str = "v2.4.0-rc.1";
 
 /// The calls of the client that the router does not answer yet, by the
 /// client's name of each, and the ticket each waits for.
@@ -244,6 +247,76 @@ fn the_socket_has_the_one_router_that_is_read() {
     assert!(source.contains(served), "it is served as it is");
 }
 
+/// Each `GET` that the router has is answered as it was recorded, whole, to somebody
+/// who may read the factory and gives it work, and to nobody: a call that comes is told
+/// here until it has a recording. Of a stream that is its first event. `hello` is left
+/// out, which says the version of industry and the address of this run (`inside.rs`
+/// holds it), and so are the lines for every method, whose public addresses
+/// `route_snapshots.rs` records.
+#[tokio::test]
+async fn every_read_of_the_socket_is_recorded() {
+    let gives = [PERSON.to_owned()].into();
+    let r = rig_with(Workshop::read().await, false, true, gives).await;
+    let mut all = Recorded::default();
+    for (method, pattern) in routes() {
+        if method != "GET" || pattern == "/v1/hello" {
+            continue;
+        }
+        let path = pattern.replace("{f}", FACTORY).replace("{n}", "9");
+        assert!(!path.contains('{'), "this test fills no such path: {path}");
+        for who in [READER, "nobody"] {
+            let person = ("x-industry-person", READER);
+            let with = [("x-industry-viewer", WINDOW), person];
+            let with = &with[..if who == READER { 2 } else { 1 }];
+            let stream = UnixStream::connect(&r.w.socket).await.unwrap();
+            let none = Full::new(Bytes::new());
+            let got = send(stream, ("GET", "ui.sock", &path), with, none).await;
+            let got = first_of(got).await;
+            // A refusal that was recorded would say nothing of the call.
+            assert!(who != READER || got.status == 200, "{path}: {got:?}");
+            all.keep(format!("{who} GET {path}"), as_recorded(&got));
+        }
+    }
+    all.is("each_read_of_the_socket");
+}
+
+/// The answer `got`, of a stream its first event, without what is of the connection
+/// alone. The mark of a reading of the rights is made anew at each start.
+async fn first_of(got: hyper::Response<hyper::body::Incoming>) -> Got {
+    let status = got.status().as_u16();
+    let of_the_connection = ["connection", "content-length", "date"];
+    let headers = got.headers().iter();
+    let headers = headers.filter(|(name, _)| !of_the_connection.contains(&name.as_str()));
+    let headers = headers.map(|(name, value)| {
+        let value = value.to_str().unwrap();
+        let value = match name.as_str() {
+            "x-industry-seen" => format!("{} <rights>", value.split_once(' ').unwrap().0),
+            _ => value.to_owned(),
+        };
+        (name.to_string(), value)
+    });
+    let mut headers: Vec<_> = headers.collect();
+    headers.sort();
+    let is_stream = headers.iter().any(|(_, v)| v == "text/event-stream");
+    let mut body = got.into_body();
+    let mut said = Vec::new();
+    while let Some(frame) = body.frame().await {
+        said.extend(frame.unwrap().into_data().unwrap_or_default());
+        if is_stream && said.windows(2).any(|w| w == b"\n\n") {
+            break;
+        }
+    }
+    let mut body = String::from_utf8(said).unwrap();
+    if is_stream {
+        body.truncate(body.find("\n\n").unwrap());
+    }
+    Got {
+        status,
+        headers,
+        body,
+    }
+}
+
 /// Whether the line `(method, pattern)` of the router is the one of `a`.
 fn is_of((method, pattern): &(String, String), a: &Asked) -> bool {
     let (mut want, mut path) = (pattern.split('/'), a.path.split('/'));
@@ -317,7 +390,7 @@ fn is_ticket(name: &str) -> bool {
 
 #[tokio::test]
 async fn every_call_of_the_client_is_answered_or_named() {
-    let (w, _) = Workshop::read().await;
+    let w = Workshop::read().await;
     let person = w.person.clone().unwrap();
     w.people.lock().unwrap().insert(HANDLE.to_owned(), person);
     let mut calls = Vec::new();
@@ -339,7 +412,7 @@ async fn every_call_of_the_client_is_answered_or_named() {
 /// there.
 #[tokio::test]
 async fn a_call_that_is_not_there_says_so() {
-    let (w, _) = Workshop::read().await;
+    let w = Workshop::read().await;
     let ask = async |method: &str, path: &str| {
         let (status, headers, body) = w.call_with_headers(method, path).await;
         let allow = headers.get("allow").map(|v| v.to_str().unwrap());

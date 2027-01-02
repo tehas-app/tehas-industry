@@ -40,6 +40,7 @@ use crate::bounds::{
     AFTER_INTERRUPT, APT_BOUND, BOOTSTRAP_BOUND, INSTALL_BOUND, PUT_BACK_BOUND, SETUP_BOUND,
     STEP_BOUND,
 };
+use crate::cycles;
 use crate::incus::IncusMachines;
 use crate::incus::argv::{at_work_in, look_in, past_a_setup, units_in};
 use crate::incus::factory::{Output, first_line, refusal, runs_tehas};
@@ -92,6 +93,11 @@ pub enum MachineAct {
     /// has `nic` already is left as it is, and when its card can't be read
     /// the step fails with nothing touched.
     PlugIn(Nic),
+    /// The host's folder `from` shown at `at`, read only ([`Machines::show`]).
+    Show {
+        from: HostPath,
+        at: GuestPath,
+    },
     Exec(Run),
     /// A file of the host, or with `tree` its directory, put at `to`.
     Push {
@@ -459,8 +465,8 @@ pub trait Runner {
         ))
     }
     /// `input`, waiting up to `bound` rather than the bound on a question:
-    /// for a command that carries a large file, such as a post to the
-    /// warehouse. A fake that has no clock keeps `input`.
+    /// for a command that carries a large file. A fake that has no clock keeps
+    /// `input`.
     fn input_within(
         &self,
         program: &str,
@@ -1219,7 +1225,7 @@ pub const ISOLATED: Nic = Nic {
 pub const ISOLATE_SAID: &str = "isolate it from the other machines";
 
 /// `cmd` as root on the machine, asked as a question is.
-fn root_ask(program: &str, args: &[&str]) -> Result<Run, String> {
+pub(crate) fn root_ask(program: &str, args: &[&str]) -> Result<Run, String> {
     let cmd = GuestCommand::new(program, args).map_err(|e| e.to_string())?;
     Ok(Run::new(Who::Root, cmd, ASK_BOUND))
 }
@@ -4750,6 +4756,15 @@ fn on_machine(
             port.plug_in(&t).map_err(&failed)?;
             port.set_nic(&t, nic).map_err(failed)?;
         }
+        MachineAct::Show { from, at } => {
+            let has = port.shown(&t).map_err(&failed)?;
+            if has.is_some_and(|(f, a)| (&f, &a) == (from, at)) {
+                say(&done);
+            } else {
+                say(what);
+                port.show(&t, from, at).map_err(&failed)?;
+            }
+        }
         MachineAct::Exec(run) => {
             say(what);
             let ran = port.exec(&t, run).map_err(failed)?;
@@ -5003,6 +5018,45 @@ pub fn with_mcp(tokens: &str, all: &str, name: &str) -> Result<String, String> {
     Ok(out)
 }
 
+/// The first tehas release whose factory can be read over HTTPS. The alphas before
+/// it have the unit and the commands, and refuse the setting with every command.
+const READS_SINCE: &str = "v2.4.0-alpha.5";
+/// The first tehas release with the unit of the read interface.
+const READ_UNIT_SINCE: &str = "v2.4.0-alpha.1";
+
+/// Whether industry switches the read server of a factory at `release` on. While
+/// the interface is being built a release refuses the setting with every
+/// command, so the vendored kit must have the word too.
+pub fn takes_reads(release: &str, words: &[&str]) -> bool {
+    words.contains(&factory_read::FEATURE) && at_or_past(release, READS_SINCE)
+}
+
+/// Whether a factory at `release` has the unit of the read interface.
+pub(crate) fn has_reads(release: &str) -> bool {
+    at_or_past(release, READ_UNIT_SINCE)
+}
+
+/// Whether `release` is a release that offers no read interface. A tag that is no
+/// release is not known to be one.
+pub fn before_the_reads(release: &str) -> bool {
+    before(release, READS_SINCE)
+}
+
+/// `tokens` with the factory's read server switched on, or with no word of it. A
+/// line of the secrets that sets it is left out: it is industry's to set. The
+/// server starts only once a person said yes to it.
+pub fn with_read_server(tokens: &str, on: bool) -> String {
+    let own = tokens
+        .lines()
+        .filter(|l| sets(l).is_none_or(|n| n != factory_read::SETTING));
+    let mut out: String = own.map(|l| format!("{l}\n")).collect();
+    if on {
+        out.push_str("# Set by industry: the read interface, for the workshop.\n");
+        out.push_str(&format!("{}=on\n", factory_read::SETTING));
+    }
+    out
+}
+
 /// The name in the factory's `~/.config/tehas/env` that tells it which
 /// industry runs it: its health (`checks.manager`) and footer name it.
 pub const MANAGER_VERSION: &str = "TEHAS_MANAGER_VERSION";
@@ -5136,17 +5190,20 @@ pub fn pool_has_servers(
 /// The factory's `~/.config/tehas/env` from industry's tokens (`all`), as
 /// `create` pushes it: [`factory_tokens`], the MCP switch and keys when
 /// `[workshop]` reads the factory, and `industry_version`,
-/// the release industry runs.
+/// the release industry runs. `reads` is whether the tehas that reads the
+/// file takes the read server's setting.
 fn env_tokens(
     settings: &settings::Settings,
     name: &str,
     all: &str,
     gateway: Option<&[String]>,
     industry_version: &str,
+    reads: bool,
 ) -> Result<String, String> {
     let mut tokens = factory_tokens(all, name, gateway)?;
     if mcp_readers(settings, name) {
         tokens = with_mcp(&tokens, all, name)?;
+        tokens = with_read_server(&tokens, reads);
     }
     Ok(with_industry_version(&tokens, industry_version))
 }
@@ -5157,11 +5214,16 @@ fn env_tokens(
 /// and `tehas update` reads it. `all` is industry's tokens for the factory
 /// ([`tokens`]); a name the settings refuse stops here, as it stops `create`.
 /// `industry_version` is the release industry runs, as for `create`.
+/// `running` is the release that the machine runs: its `tehas update` reads this
+/// file, so the read server is switched on here only where that one takes the
+/// setting too. The install after the update switches it on by the new tag.
 pub fn upgrade_tokens(
     settings: &settings::Settings,
     f: &settings::Factory,
     all: &str,
     industry_version: &str,
+    running: Option<&str>,
+    words: &[&str],
 ) -> Result<String, String> {
     let refused = settings::refused_secrets(all);
     if !refused.is_empty() {
@@ -5171,7 +5233,15 @@ pub fn upgrade_tokens(
         Some(text) => Some(providers(&text)?),
         None => None,
     };
-    env_tokens(settings, &f.name, all, gateway.as_deref(), industry_version)
+    let reads = running.is_some_and(|now| takes_reads(now, words)) && takes_reads(&f.tag, words);
+    env_tokens(
+        settings,
+        &f.name,
+        all,
+        gateway.as_deref(),
+        industry_version,
+        reads,
+    )
 }
 
 /// Make or bring up to date the machine of factory `name`.
@@ -5184,7 +5254,9 @@ pub fn create<R: Runner>(
     repo: &Path,
     secrets: &Path,
     name: &str,
-    industry_version: &str,
+    // With it the folder of the release, where the command fetched and checked
+    // it already; without one the create fetches it itself.
+    (industry_version, checked): (&str, Option<&Path>),
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
     if let Some(f) = settings.factories.get(name) {
@@ -5203,9 +5275,7 @@ pub fn create<R: Runner>(
         industry_version,
         // The create asks the road's three calls itself, below.
         None,
-        // The create fetches and checks the release itself, below, before
-        // anything of the machine is touched.
-        None,
+        checked,
         // The create reads its Apps itself, below, before anything is
         // touched.
         None,
@@ -5937,15 +6007,14 @@ fn restart_user_manager<R: Runner>(
         return Ok(());
     }
     let name = m.name;
-    let cycles = running_cycles(runner, m, ids)?;
-    if !cycles.is_empty() {
-        return Err(format!(
-            "{name}: {} at work, and {unit} runs without the group of the factory's instance: \
-             only a restart gives it that group, and it would end them. Drain the factory first \
-             (sudo industry factory drain {name}), run this again, then undrain it",
-            cycles.join(", ")
-        ));
-    }
+    cycles::none_run(runner, name).map_err(|e| {
+        format!(
+            "{name}: {unit} runs without the group of the factory's instance, and only a restart \
+             gives it that group, which ends every cycle that this manager runs; {e}. A drain \
+             (sudo industry factory drain {name}) waits for the cycles; undrain the factory \
+             after this"
+        )
+    })?;
     let words = argv_owners::systemd_argv("restart", &[], &unit);
     let step = root_step(
         m,
@@ -5953,27 +6022,6 @@ fn restart_user_manager<R: Runner>(
         &words,
     )?;
     run_steps(runner, &[step], say)
-}
-
-/// The units of the cycles that run now, by the factory user's own manager.
-/// No answer is an error: a cycle may run.
-fn running_cycles<R: Runner>(runner: &R, m: &Machine<'_>, ids: Ids) -> Result<Vec<String>, String> {
-    let words = argv_owners::systemd_user_argv(
-        "list-units",
-        &[
-            "--plain",
-            "--no-legend",
-            "--state=active,activating,deactivating,reloading",
-        ],
-        &["tehas-cycle@*.service"],
-    );
-    let what = format!("ask which cycles of {} run", m.name);
-    let said = ask_as_user(runner, m, ids, &m.home(), &what, &words)?;
-    Ok(String::from_utf8_lossy(&said)
-        .lines()
-        .filter_map(|line| line.split_whitespace().next())
-        .map(str::to_owned)
-        .collect())
 }
 
 /// Whether the factory user's manager runs and does not hold the group of
@@ -5996,45 +6044,13 @@ fn manager_lacks_the_group<R: Runner>(
     Ok(!groups.contains(&gid))
 }
 
-/// The cycles that run on the machine of the factory `name`, whose user is
-/// `user`, asked without the factory's tehas program: [`running_cycles`],
-/// for a caller that knows no more of the machine. A manager that does not
-/// run has none. No answer is an error, an empty one to the question of the
-/// manager's pid too: a cycle may run.
-pub(crate) fn cycles_now<R: Runner>(
+/// The main pid of the factory user's manager `unit`, none where it does not
+/// run. Nothing here starts one.
+fn manager_pid<R: Runner>(
     runner: &R,
-    name: &str,
-    user: &str,
-) -> Result<Vec<String>, String> {
-    // Only asked, never made: the size and the image are read by no one.
-    let m = Machine {
-        name,
-        user,
-        image: "",
-        cpus: 0,
-        memory_gib: 0,
-    };
-    let ids = ids(runner, &m)?;
-    let unit = user_manager_unit(ids.uid);
-    match manager_pid(runner, &m, &unit)? {
-        ManagerPid::None => Ok(Vec::new()),
-        ManagerPid::Unsaid => Err(format!("ask the main pid of {unit}: it answered nothing")),
-        ManagerPid::Runs(_) => running_cycles(runner, &m, ids),
-    }
-}
-
-/// What the machine answers to the question of a manager's main pid.
-enum ManagerPid {
-    /// `0`: it does not run, or the machine does not know it.
-    None,
-    /// Nothing at all, which systemd does not say of any unit.
-    Unsaid,
-    Runs(String),
-}
-
-/// The main pid of the factory user's manager `unit`. Nothing here starts
-/// one.
-fn manager_pid<R: Runner>(runner: &R, m: &Machine<'_>, unit: &str) -> Result<ManagerPid, String> {
+    m: &Machine<'_>,
+    unit: &str,
+) -> Result<Option<String>, String> {
     let asked = format!("ask the main pid of {unit}");
     let words = argv_owners::systemd_argv("show", &["-p", "MainPID", "--value"], unit);
     let ran = m
@@ -6046,18 +6062,15 @@ fn manager_pid<R: Runner>(runner: &R, m: &Machine<'_>, unit: &str) -> Result<Man
     let pid = ran.stdout.trim_ascii();
     // An answer that is no number is not a machine industry knows, and the
     // command stops.
-    if pid.is_empty() {
-        return Ok(ManagerPid::Unsaid);
-    }
-    if pid == b"0" {
-        return Ok(ManagerPid::None);
+    if pid.is_empty() || pid == b"0" {
+        return Ok(None);
     }
     let pid = std::str::from_utf8(pid)
         .map_err(|e| format!("{asked}: {unit} answered bytes that are no words: {e}"))?;
     if !pid.bytes().all(|b| b.is_ascii_digit()) {
         return Err(format!("{asked}: {unit} answered {}", quoted(pid)));
     }
-    Ok(ManagerPid::Runs(pid.to_owned()))
+    Ok(Some(pid.to_owned()))
 }
 
 /// The groups the factory user's manager `unit` runs with, or `None` when
@@ -6068,9 +6081,7 @@ fn manager_groups<R: Runner>(
     m: &Machine<'_>,
     unit: &str,
 ) -> Result<Option<Vec<u32>>, String> {
-    // An empty answer restarts nothing, as before: only what ends a machine
-    // asks for more ([`cycles_now`]).
-    let ManagerPid::Runs(pid) = manager_pid(runner, m, unit)? else {
+    let Some(pid) = manager_pid(runner, m, unit)? else {
         return Ok(None);
     };
     let status = format!("/proc/{pid}/status");
@@ -6631,6 +6642,50 @@ fn stopped<R: Runner>(runner: &R, m: &Machine<'_>) -> Result<bool, String> {
     Ok(state.map_err(|e| format!("read the state of {}: {e}", m.name))? == Presence::Stopped)
 }
 
+/// Holds the factory's machine to its address on the bridge
+/// ([`crate::address`]), which its reads over HTTPS need. Nothing else does, so
+/// what stops it is said and stops no install. An upgrade has `drained` the
+/// factory; a create may be of one that works, whose network nobody touches.
+fn hold_address<R: Runner>(
+    runner: &R,
+    settings: &settings::Settings,
+    m: &Machine<'_>,
+    drained: bool,
+    say: &mut impl FnMut(&str),
+) {
+    let Ok((bridge, _)) = settings::bridge::bridge(settings) else {
+        return;
+    };
+    let name = m.name;
+    let hold = || -> Result<(), String> {
+        let on = m.target()?;
+        if crate::address::held(&runner.machines(), &on)
+            .map_err(|e| e.to_string())?
+            .is_some()
+        {
+            return Ok(());
+        }
+        if !drained && !crate::lifecycle::at_rest(runner, m)? {
+            return Err(format!(
+                "{name} is not held to one address, since it is not drained: sudo industry \
+                 factory drain {name}, then this create again, then sudo industry factory \
+                 undrain {name}"
+            ));
+        }
+        let anew = format!(
+            "sudo industry factory stop {name}, sudo industry factory start {name}, then sudo \
+             industry factory create {name} while it is drained"
+        );
+        crate::address::hold(runner, &on, bridge, &anew).map(drop)
+    };
+    if let Err(why) = hold() {
+        say(&format!(
+            "{why}. The factory works on, and its reads go as before; they cannot go over HTTPS \
+             until that is done"
+        ));
+    }
+}
+
 /// Keep that a create's install of the factory's tag has begun, once its
 /// machine is there to carry the record ([`installed`]): the create that ends
 /// keeps it as done. An upgrade has kept its own before its `tehas update`.
@@ -6699,9 +6754,10 @@ pub fn install<R: Runner>(
     // and a checkout upgrade's: the road's calls are asked here instead.
     bot_login: Option<Option<&str>>,
     // The folder holding the release this run fetched and checked before
-    // its bump: the only bytes an upgrade's root step works from. The
-    // create passes `None` and fetches its own, into a folder of this
-    // install's own; an upgrade whose root step has no folder in front of
+    // its bump: the only bytes an upgrade's root step works from. A
+    // create passes one where the release was looked at first
+    // ([`crate::patch_line`]), and `None` to fetch its own, into a folder of
+    // this install's own; an upgrade whose root step has no folder in front of
     // it refuses rather than fetching after the drain
     // (tehas-app/tehas-industry#2664).
     checked: Option<&Path>,
@@ -6867,6 +6923,7 @@ pub fn install<R: Runner>(
         &all_tokens,
         gateway_providers.as_deref(),
         industry_version,
+        takes_reads(&f.tag, &words),
     )?;
     let mcp = mcp_readers(settings, name);
     let instance_files = settings::view::files(f, true);
@@ -6956,6 +7013,7 @@ pub fn install<R: Runner>(
             }
             resize(runner, &m, say)?;
             run_steps(runner, &machine_steps(&m)?, say)?;
+            hold_address(runner, settings, &m, upgrade, say);
             begun(runner, f, upgrade)?;
             let ids = ids(runner, &m)?;
             run_steps(runner, &machine_extra_steps(&m, ids, &f.machine)?, say)?;
@@ -7093,7 +7151,7 @@ pub fn install<R: Runner>(
             // made before the bump, and downloads nothing here
             // (tehas-app/tehas-industry#2664).
             let work_dir = work.0.join(RELEASE_FOLDER);
-            let dir: &Path = if upgrade {
+            let dir: &Path = if upgrade || checked.is_some() {
                 checked.unwrap_or(&work_dir)
             } else {
                 std::fs::create_dir(&work_dir)
@@ -7131,6 +7189,7 @@ pub fn install<R: Runner>(
                     crate::lifecycle::started_takes_a_drain(runner, settings, &m)?;
                 }
             }
+            hold_address(runner, settings, &m, upgrade, say);
             begun(runner, f, upgrade)?;
             // The installer refuses a credential file that is not there,
             // so on the upstream's path the client's files go on first,
@@ -7785,7 +7844,7 @@ fn read_release<R: Runner>(
 /// else the last refusal, which is what a person sees, so a
 /// trusted-comment refusal of a fixture-signed tarball reads as the key
 /// that matches the bytes would.
-fn checked_tarball(dir: &Path, tag: &str) -> Result<Vec<u8>, String> {
+pub(crate) fn checked_tarball(dir: &Path, tag: &str) -> Result<Vec<u8>, String> {
     let mut refusal = String::new();
     for key in trusted_tehas_keys() {
         match crate::layout::checked_tehas_tarball(dir, &key, tag) {

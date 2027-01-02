@@ -19,6 +19,7 @@ use std::sync::{Arc, Mutex};
 
 use factory_api::OrderShow;
 use factory_api::mcp::StatusAnswer;
+use factory_read::Factory;
 use port_site::callers::WORKSHOP_SYNC;
 use port_site::entry::{
     GIT_FILES, SHIPPED_LIST, SHIPPED_PIN, SHIPPED_WORLD, adapter, git_files, label,
@@ -39,6 +40,7 @@ use tehas_ports::{
     Unread, Window, WorkItem,
 };
 
+use crate::factory_words;
 use crate::holders::{self, Holders, Judged};
 use crate::ports::Orders;
 use crate::tickets::{LabelEvent, Read};
@@ -1194,8 +1196,11 @@ pub struct SyncReport {
     /// What was read of each open ticket, for a managed factory's state.
     /// Empty for a factory whose tickets are kept by labels alone.
     pub tickets: Vec<Read>,
-    /// The cycles the factory's status says are running.
+    /// The cycles the factory's status says are running; of a stale one the
+    /// last count known, where that is the higher.
     pub running: u32,
+    /// `running` is all that run: the status was not stale.
+    pub runs_whole: bool,
     /// Each open issue's creation, in seconds since the epoch.
     pub created: BTreeMap<u64, i64>,
     /// Each open ticket as read, by number: a ticket page paints first from
@@ -1222,6 +1227,9 @@ pub struct SyncReport {
 pub struct Rules<'a> {
     /// Its size's `concurrency`.
     pub lanes: u32,
+    /// The cycles that ran by the last sync, for a status that does not say
+    /// all that run now ([`running`]).
+    pub known_running: u32,
     /// `MW_RESERVED`, expanded.
     pub reserved: &'a BTreeSet<u64>,
     /// The accounts whose blocked marker tehas counts.
@@ -1245,10 +1253,34 @@ pub struct Rules<'a> {
     pub holds: &'a KeptHolds,
 }
 
-/// How many cycles the factory says are running, from `factory_status`.
+/// The factory's status, by the road that its record names now. One that leaves
+/// out a fact is refused: taken for an answer it would say that nothing runs.
+async fn status(factory: &Factory) -> Result<StatusAnswer, String> {
+    let read = async { factory.reads()?.status().await };
+    let status = read.await.map_err(|e| {
+        let why = factory_words::unread(factory, &e);
+        format!("the factory's status could not be read: {why}")
+    })?;
+    status.answer().cloned().ok_or_else(|| {
+        "the factory's status could not be read: it leaves out a fact that the queue rests on"
+            .to_owned()
+    })
+}
+
+/// The cycles of a factory as its status has them.
+#[derive(Clone, Copy)]
+struct Runs {
+    count: u32,
+    /// They are all that run. Only then is a slot that they leave free.
+    is_whole: bool,
+}
+
+/// How many cycles the factory says are running. A stale answer says nothing
+/// of now, and over MCP one that could not read all of its cycles is stale:
+/// the last count `known` stands then, where it is the higher.
 /// An answer without a status, or of another repository, is refused, and
 /// the start order is left as it is.
-fn running(status: &StatusAnswer, repo: &str) -> Result<u32, String> {
+fn running(status: &StatusAnswer, repo: &str, known: u32) -> Result<Runs, String> {
     let status = status.status()?;
     status.health()?;
     if let Some(r) = status.repo.as_deref()
@@ -1256,11 +1288,17 @@ fn running(status: &StatusAnswer, repo: &str) -> Result<u32, String> {
         && !r.eq_ignore_ascii_case(repo)
     {
         return Err(format!(
-            "factory_status is of {r}, not {repo}: the MCP setting names another factory"
+            "the factory's status is of {}, not {repo}: another factory answers where this one is read",
+            factory_words::quoted(r)
         ));
     }
     let building = status.queue.building.unwrap_or(0);
-    Ok(u32::try_from((status.running() as u64).max(building)).unwrap_or(u32::MAX))
+    let listed = u32::try_from((status.running() as u64).max(building)).unwrap_or(u32::MAX);
+    let is_whole = !status.is_stale();
+    Ok(Runs {
+        count: if is_whole { listed } else { listed.max(known) },
+        is_whole,
+    })
 }
 
 /// The most decisions one sync reads, the most `factory_decisions` gives.
@@ -1268,13 +1306,14 @@ const DECISIONS: u32 = 200;
 
 /// The newest decision of each issue the factory's dispatcher logged, as
 /// the stall rule reads it (`queue::stall`).
-async fn decisions(mcp: &mcp::Client) -> Result<BTreeMap<u64, queue::Decided>, String> {
+async fn decisions(factory: &Factory) -> Result<BTreeMap<u64, queue::Decided>, String> {
     use factory_api::mcp::DecisionKind;
     use queue::{Decided, Said};
-    let read = mcp
-        .decisions(DECISIONS)
-        .await
-        .map_err(|e| format!("the factory's decisions could not be read: {e}"))?;
+    let read = async { factory.reads()?.decisions(DECISIONS).await };
+    let read = read.await.map_err(|e| {
+        let why = factory_words::unread(factory, &e);
+        format!("the factory's decisions could not be read: {why}")
+    })?;
     Ok(read
         .newest()
         .into_iter()
@@ -1284,7 +1323,7 @@ async fn decisions(mcp: &mcp::Client) -> Result<BTreeMap<u64, queue::Decided>, S
                 DecisionKind::Wait => Said::Waits,
                 _ => Said::Other,
             };
-            let reason = d.reason.clone().unwrap_or_default();
+            let reason = factory_words::kept(d.reason.as_deref().unwrap_or_default());
             Some((
                 n,
                 Decided {
@@ -1301,8 +1340,9 @@ async fn decisions(mcp: &mcp::Client) -> Result<BTreeMap<u64, queue::Decided>, S
 /// the chat.
 pub fn stalled_says(reason: &str) -> String {
     format!(
-        "the factory refused it on {} syncs running while it was first and a lane was free: {reason}",
-        queue::SYNCS
+        "the factory refused it on {} syncs running while it was first and a lane was free: {}",
+        queue::SYNCS,
+        factory_words::quoted(reason)
     )
 }
 
@@ -1624,7 +1664,7 @@ async fn mark_epics(q: &QueueSite, numbers: Vec<u64>) -> Vec<(u64, Result<(), Ou
 
 /// Hands what the queue rule ranks for `order` to the factory, and marks
 /// `epic` on each open ticket whose title marks it an epic (`queue::epic`).
-/// `factory_status` is read first: when it cannot be read, nothing changes.
+/// The factory's status is read first: when it cannot be read, nothing changes.
 /// The open tickets are read through the board as the factory's account,
 /// on the seam's pass, which keeps nothing; a ticket that did not
 /// read is left out of the view alone, never read as closed, and a marker
@@ -1635,18 +1675,15 @@ async fn mark_epics(q: &QueueSite, numbers: Vec<u64>) -> Vec<(u64, Result<(), Ou
 /// mark of order is written or read.
 pub async fn sync(
     q: &QueueSite,
-    mcp: &mcp::Client,
+    factory: &Factory,
     repo: &str,
     order: &Order,
     rules: &Rules<'_>,
 ) -> Result<SyncReport, String> {
-    let status = mcp
-        .status()
-        .await
-        .map_err(|e| format!("the factory's status could not be read: {e}"))?;
-    let running = running(&status, repo)?;
+    let status = status(factory).await?;
+    let runs = running(&status, repo, rules.known_running)?;
     let live = Live::of(&status);
-    let (decided, decisions_unread) = match decisions(mcp).await {
+    let (decided, decisions_unread) = match decisions(factory).await {
         Ok(d) => (Some(d), None),
         Err(why) => (None, Some(why)),
     };
@@ -1723,7 +1760,7 @@ pub async fn sync(
     let stalls = rules.stalls.step(&queue::Seen {
         decided,
         first: picked.ranked.first().copied(),
-        free: running < rules.lanes,
+        free: runs.is_whole && runs.count < rules.lanes,
         updated: items
             .iter()
             .filter_map(|i| Some((number(i)?, i.ticket.digest.updated.secs().to_string())))
@@ -1739,7 +1776,11 @@ pub async fn sync(
         !unread.is_empty(),
     )
     .await?;
-    let next = picked.first(rules.lanes, running);
+    let next = if runs.is_whole {
+        picked.first(rules.lanes, runs.count)
+    } else {
+        Vec::new()
+    };
     let mut tickets = match rules.managed {
         Some(_) => ticket_reads(&items, &view),
         None => Vec::new(),
@@ -1770,7 +1811,8 @@ pub async fn sync(
         labelled,
         unlabelled,
         tickets,
-        running,
+        running: runs.count,
+        runs_whole: runs.is_whole,
         created,
         open,
         unread,

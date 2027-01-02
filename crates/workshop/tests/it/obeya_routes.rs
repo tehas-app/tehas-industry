@@ -4,7 +4,6 @@
 //! filing and the live stream, with GitHub stood in for.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -12,9 +11,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use factory_api::factory::{AnswerAsk, AnswerOutcome, Choice, Output};
 use http_body_util::{BodyExt, Full};
-use hyper::Request;
 use hyper::body::Incoming;
-use hyper_util::rt::TokioIo;
 use net::now;
 use queue::milestone::{self as ms, Version};
 use queue::ticket;
@@ -27,11 +24,12 @@ use tehas_ports::{
     Outcome, Passing, Pool, Realm, Refusal, Scope, Sent, Site, Standing, TicketKey, Unread, Write,
 };
 use testing::TestDir;
-use tokio::net::{TcpListener, TcpStream};
+use tokio::io::AsyncWrite;
+use tokio::net::TcpListener;
 use tokio::sync::broadcast;
 use workshop::web::App;
 use workshop::web::{BODY_MAX, page_ask};
-use workshop_auth::{Auth, Person, Sites, challenge, form};
+use workshop_auth::{Person, Sites, challenge};
 use workshop_sessions::{Input, Sink};
 use workshop_sync::AnswerFault;
 use workshop_sync::Answering;
@@ -44,9 +42,12 @@ use workshop_sync::open_work::Speaker;
 use workshop_sync::ticket_chat::{Fut, Setup};
 use workshop_sync::{By, Floor, GatePlace as Place, Places};
 
+use crate::doors::{Ask, Doors, PERSON};
 use crate::ports_forward::PassWrites;
 use crate::samples;
-use crate::support::{FACTORY, JULES, LANDING, OBEYA, OBEYA_KEY, OFF, REPO, item, padded, person};
+use crate::support::{
+    FACTORY, JULES, LANDING, OBEYA, OBEYA_KEY, OFF, REPO, cookie_of_a_handle, item, padded, person,
+};
 
 mod frames;
 mod half_done;
@@ -1102,6 +1103,12 @@ struct Runs {
     later: Mutex<VecDeque<String>>,
     /// What `factory_status` answers.
     status: Mutex<Value>,
+    /// What is in doubt of each ticket's runs.
+    doubts: Mutex<Vec<factory_read::Doubt>>,
+    /// How many logs each run left that its list does not have.
+    left_out: Mutex<BTreeMap<String, u64>>,
+    /// Why the factory gives no run in full, where it gives none.
+    refuses: Mutex<Option<String>>,
 }
 
 /// 406's console: colour, a progress line, and secrets.
@@ -1132,6 +1139,9 @@ impl Default for Runs {
             sized: AtomicBool::new(false),
             reads: Mutex::default(),
             later: Mutex::default(),
+            doubts: Mutex::default(),
+            left_out: Mutex::default(),
+            refuses: Mutex::default(),
             status: Mutex::new(
                 json!({"api": 1, "status": "pass", "time": "2026-11-21T09:30:00Z",
                 "cycles": [{"issue": 406, "running": true, "step": "implement",
@@ -1212,22 +1222,30 @@ impl Runs {
 }
 
 impl workshop::Consoles for Runs {
-    fn sessions(&self, n: u64) -> Fut<'_, factory_api::mcp::Sessions> {
-        Box::pin(async move { typed(self.page(n)) })
-    }
-
-    fn session_lines(&self, n: u64) -> Fut<'_, factory_api::mcp::SessionLines> {
-        Box::pin(async move { typed(self.page(n)) })
+    /// The first run without an end is the one at work here.
+    fn runs(&self, n: u64) -> Fut<'_, factory_read::TicketRuns> {
+        Box::pin(async move {
+            let lines: factory_api::mcp::SessionLines = typed(self.page(n))?;
+            let ended = |run: &&Value| run["ended"].as_str().is_some_and(|e| !e.is_empty());
+            let at_work = lines.sessions.iter().find(|run| !ended(run));
+            let at_work = at_work.map(|run| run["id"].as_str().unwrap().to_owned());
+            let doubts = self.doubts.lock().unwrap().clone();
+            Ok(factory_read::TicketRuns::new(lines, at_work, doubts))
+        })
     }
 
     fn session<'a>(&'a self, id: &'a str) -> Fut<'a, factory_api::mcp::SessionDetail> {
         Box::pin(async move {
+            if let Some(why) = self.refuses.lock().unwrap().clone() {
+                return Err(why);
+            }
             let logs = if self.logs.lock().unwrap().contains_key(id) {
                 json!([{"file": "console", "bytes": 1}])
             } else {
                 json!([])
             };
-            typed(json!({"id": id, "logs": logs}))
+            let left = self.left_out.lock().unwrap().get(id).copied();
+            typed(json!({"id": id, "logs": logs, "logsLeftOut": left}))
         })
     }
 
@@ -1319,17 +1337,17 @@ struct Rig {
     runs: Arc<Runs>,
     /// Obeya's own repository, which a debug output is filed in.
     report: Report,
-    addr: SocketAddr,
+    doors: Doors,
+    /// The handle of jules's sign-in.
+    mine: String,
     app: Arc<App>,
-    auth: Arc<Auth>,
     tracker: Arc<Tracker>,
     heard: Arc<Heard>,
-    cookie: String,
     store: Arc<Store>,
 }
 
-/// The workshop with Obeya on for `FACTORY` alone, jules signed in on the
-/// landing site; synced and with its milestones read when `read` is set.
+/// The workshop with Obeya on for `FACTORY` alone, jules signed in; synced and
+/// with its milestones read when `read` is set.
 async fn rig_with(read: bool) -> Rig {
     rig_of(read, false).await
 }
@@ -1404,10 +1422,8 @@ async fn rig_reporting(
         notify,
         vec![(FACTORY.to_string(), sink)],
     );
-    let auth = Arc::new(Auth::new(Sites {
-        origin: format!("http://{LANDING}"),
-    }));
-    app.sign_in_with(Arc::clone(&auth));
+    let sites = Sites::new(format!("http://{LANDING}"));
+    app.sign_in_with(sites.with_factories([FACTORY.to_owned()]));
     app.obeya_with(
         ObeyaAccess::new(OBEYA.into(), OBEYA_KEY.into()).with_factories([FACTORY.to_string()]),
     );
@@ -1485,10 +1501,8 @@ async fn rig_reporting(
             BTreeMap::new(),
         );
     }
-    let id = auth.session_for(jules.clone(), now()).unwrap();
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(Arc::clone(&app).serve(listener));
+    let doors = Doors::of(&app, dir.path());
+    let mine = doors.handle(jules.clone());
     Rig {
         dir,
         jules,
@@ -1498,12 +1512,11 @@ async fn rig_reporting(
         places,
         runs,
         report,
-        addr,
+        doors,
+        mine,
         app,
-        auth,
         tracker,
         heard,
-        cookie: format!("industry_session={id}"),
         store,
     }
 }
@@ -1513,6 +1526,7 @@ async fn rig() -> Rig {
 }
 
 impl Rig {
+    /// What an annex asks at the port, as far as the answer's head.
     async fn request(
         &self,
         method: &str,
@@ -1520,34 +1534,17 @@ impl Rig {
         headers: &[(&str, &str)],
         body: Option<Value>,
     ) -> hyper::Response<Incoming> {
-        let stream = TcpStream::connect(self.addr).await.unwrap();
-        self.request_on(stream, method, path, headers, body).await
+        let body = body.map(|b| b.to_string()).unwrap_or_default();
+        let body = Full::new(Bytes::from(body));
+        let ask = (method, LANDING, path);
+        self.doors.open(ask, None, headers, body).await
     }
 
-    /// The same on a connection there is.
-    async fn request_on(
-        &self,
-        stream: TcpStream,
-        method: &str,
-        path: &str,
-        headers: &[(&str, &str)],
-        body: Option<Value>,
-    ) -> hyper::Response<Incoming> {
-        let (mut tx, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
-            .await
-            .unwrap();
-        tokio::spawn(conn);
-        let mut req = Request::builder()
-            .method(method)
-            .uri(path)
-            .header("host", LANDING);
-        for (k, v) in headers {
-            req = req.header(*k, *v);
-        }
-        let body = body.map(|b| b.to_string()).unwrap_or_default();
-        tx.send_request(req.body(Full::new(Bytes::from(body))).unwrap())
-            .await
-            .unwrap()
+    /// The answer to `ask`, an address of the pages, for the sign-in of
+    /// `handle`: the program asks it at its socket.
+    async fn page(&self, ask: Ask<'_>, handle: &str, body: &str) -> (u16, Value) {
+        let got = self.doors.ask(ask, Some(handle), &[], body).await;
+        (got.status, got.json())
     }
 
     async fn send(
@@ -1598,7 +1595,7 @@ impl Rig {
     }
 
     async fn session(&self) -> String {
-        self.session_of(&self.cookie).await
+        self.framed(&self.mine).await
     }
 
     /// A session of `login` beside the rig's own: opened, known to the
@@ -1606,41 +1603,12 @@ impl Rig {
     async fn signed_in(&self, login: &str, token: &str) -> String {
         let p = person(login, token);
         self.tracker.sign_in(&p);
-        let id = self.auth.session_for(p, now()).unwrap();
-        self.session_of(&format!("industry_session={id}")).await
+        self.framed(&self.doors.handle(p)).await
     }
 
     /// The person's actor: the key their sessions are known by.
     fn jules_actor(&self) -> Actor {
         Actor::Person(tehas_ports::PersonKey::new(self.jules.key().to_owned()))
-    }
-
-    /// A frame session for whoever signed in with `cookie` on the landing
-    /// site.
-    async fn session_of(&self, cookie: &str) -> String {
-        let path = format!(
-            "/auth/frame?origin={}&challenge={}",
-            form(OBEYA),
-            challenge(VERIFIER)
-        );
-        let (status, page) = self.send("GET", &path, &[("cookie", cookie)], None).await;
-        assert_eq!(status, 200, "{page}");
-        let page = page.as_str().unwrap().to_owned();
-        let at = page.find("{code:\"").expect("a code in the page") + "{code:\"".len();
-        let code = page[at..at + 64].to_owned();
-        let (status, body) = self
-            .send(
-                "POST",
-                "/annex/obeya/take",
-                &[
-                    ("x-industry-annex", "obeya"),
-                    ("x-industry-annex-key", OBEYA_KEY),
-                ],
-                Some(json!({"code": code, "verifier": VERIFIER})),
-            )
-            .await;
-        assert_eq!(status, 200, "{body}");
-        body["session"].as_str().unwrap().to_owned()
     }
 
     /// The milestone writes made as the person, as (issue, milestone).
@@ -1699,7 +1667,7 @@ async fn every_route_wants_the_key_then_the_session() {
     assert_eq!(body["title"], "sign in first");
     let (status, _) = r.obeya("not-a-session", "GET", "tickets", None).await;
     assert_eq!(status, 401);
-    // A landing cookie is no session here.
+    // A cookie, or a person's handle, is no session here.
     let (status, _) = r
         .send(
             "GET",
@@ -1707,7 +1675,8 @@ async fn every_route_wants_the_key_then_the_session() {
             &[
                 ("x-industry-annex", "obeya"),
                 ("x-industry-annex-key", OBEYA_KEY),
-                ("cookie", &r.cookie),
+                ("cookie", &cookie_of_a_handle(&r.mine)),
+                (PERSON, &r.mine),
             ],
             None,
         )
@@ -1720,7 +1689,7 @@ async fn every_route_wants_the_key_then_the_session() {
 /// stream alike, from the one table industry says them from.
 #[tokio::test]
 async fn every_answer_says_the_served_apis() {
-    let want = "obeya=2.3,view-list=2.0,a2ui=2.0,gateway=2.0,door=2.1";
+    let want = "obeya=2.4,view-list=2.0,a2ui=2.0,gateway=2.0,door=2.1";
     assert_eq!(
         wire::SERVED_APIS
             .iter()
@@ -1759,11 +1728,10 @@ async fn every_answer_says_the_served_apis() {
 
 /// The dispatcher's 400 for a path that is not plain is an answer under
 /// the annex door too when the path is under `/annex/obeya/`, so it says
-/// the served APIs like every other (#2457); the same 400 elsewhere does
-/// not.
+/// the served APIs like every other (#2457).
 #[tokio::test]
 async fn a_path_that_is_not_plain_under_the_door_says_the_served_apis() {
-    let want = "obeya=2.3,view-list=2.0,a2ui=2.0,gateway=2.0,door=2.1";
+    let want = "obeya=2.4,view-list=2.0,a2ui=2.0,gateway=2.0,door=2.1";
     let r = rig().await;
     let key = [
         ("x-industry-annex", "obeya"),
@@ -1782,13 +1750,10 @@ async fn a_path_that_is_not_plain_under_the_door_says_the_served_apis() {
         }
     }
     for path in ["/a/../b", "/a/./b", "/a%2fb", "/annex/other/../who"] {
-        let resp = r.request("GET", path, &key, None).await;
-        assert_eq!(resp.status(), 400, "{path}");
-        assert!(
-            !resp.headers().contains_key("x-industry-apis"),
-            "{path}: {:?}",
-            resp.headers()
-        );
+        // The port says them with every answer, so it tells no annex by them.
+        let got = r.doors.at_the_port(("GET", LANDING, path), &key, "").await;
+        assert_eq!(got.headers["x-industry-apis"], want, "{path}");
+        assert!([400, 404].contains(&got.status), "{path}: {got:?}");
     }
 }
 
@@ -2187,8 +2152,7 @@ async fn an_account_has_one_share_among_the_annexes_whatever_its_login() {
 
     let other = of("jules", "11");
     r.tracker.sign_in(&other);
-    let id = r.auth.session_for(other, now()).unwrap();
-    let other = r.session_of(&format!("industry_session={id}")).await;
+    let other = r.framed(&r.doors.handle(other)).await;
     for (method, path, body) in all {
         let (status, v) = r.obeya(&other, method, path, body).await;
         assert_eq!(status, 200, "{path}: {v}");
@@ -3578,6 +3542,29 @@ fn note_posts(r: &Rig, text: &str) -> usize {
         .count()
 }
 
+/// Refine was removed: Obeya's press of it is told so and what to ask for
+/// instead, and nothing is written.
+#[tokio::test]
+async fn a_refine_press_from_obeya_is_refused_with_what_to_ask_instead() {
+    let r = rig().await;
+    let session = r.session().await;
+    for body in [
+        json!({"kind": "refine"}),
+        json!({"kind": "refine", "by": "jules"}),
+    ] {
+        let (status, why) = r
+            .obeya(&session, "POST", "ticket/432/act", Some(body.clone()))
+            .await;
+        assert_eq!(status, 400, "{body}: {why}");
+        assert!(
+            why.to_string()
+                .contains(workshop_sync::ticket_chat::REFINE_REMOVED),
+            "{why}"
+        );
+    }
+    assert!(r.tracker.writes().is_empty());
+}
+
 /// A press GitHub answered nothing has left a cut: its note is at GitHub
 /// and its end is not. One repeat is finishing that cut; a second repeat
 /// of the same key must not become a fresh press of the same comment once
@@ -4086,8 +4073,8 @@ async fn every_route_wants_a_person_who_may_read_the_repository() {
 async fn a_sign_in_github_no_longer_takes_is_refused_and_ended() {
     let r = rig().await;
     let revoked = person("jules", "gho_revoked");
-    let id = r.auth.session_for(revoked.clone(), now()).unwrap();
-    let session = r.session_of(&format!("industry_session={id}")).await;
+    let handle = r.doors.handle(revoked.clone());
+    let session = r.framed(&handle).await;
     // GitHub no longer takes this session's token.
     r.tracker
         .world
@@ -4095,6 +4082,8 @@ async fn a_sign_in_github_no_longer_takes_is_refused_and_ended() {
     let (status, body) = r.obeya(&session, "GET", "tickets", None).await;
     assert_eq!(status, 401, "{body}");
     assert!(body["title"].is_string());
+    // The code host refuses each read, so the next 401 does not say that it ended.
+    assert!(!r.lives(&handle), "the sign-in has ended");
     let (status, _) = r.obeya(&session, "GET", "queue", None).await;
     assert_eq!(status, 401, "every Obeya session of the login ended");
 }
@@ -4793,10 +4782,13 @@ async fn the_stream_ends_when_the_session_does() {
 async fn the_stream_ends_when_its_sign_ins_token_does() {
     let r = rig().await;
     let ends = now() + 5;
+    // A sign-in begins with a token that is good for a minute at the least.
+    let mut then = frames::this_moment();
+    then.wall -= 60;
     let p = Person::signed_in("jules".into(), "id-jules".into(), "gho_first".into(), ends);
     r.tracker.sign_in(&p);
-    let id = r.auth.session_for(p, now()).unwrap();
-    let first = r.session_of(&format!("industry_session={id}")).await;
+    let first = r.app.people().open(p, then).unwrap();
+    let first = r.framed(first.expose()).await;
     let second = r.session().await;
     let resp = r
         .request(
@@ -5329,8 +5321,7 @@ async fn a_ticket_is_walked_back_by_the_account_that_filed_it() {
         let person = Person::signed_in(login.into(), number.into(), "gho_any".into(), i64::MAX);
         let _ = r.tracker.world.clone().person(person.key(), by_now);
         r.tracker.shaped.as_person(person.key(), by_now);
-        let id = r.auth.session_for(person, now()).unwrap();
-        let session = r.session_of(&format!("industry_session={id}")).await;
+        let session = r.framed(&r.doors.handle(person)).await;
         let (_, page) = r.obeya(&session, "GET", "ticket/432", None).await;
         let walk = json!({"may_withdraw": may, "may_change": may});
         assert_eq!(page["walk"], walk, "{login} {number}: {page}");
@@ -5379,8 +5370,7 @@ async fn a_ticket_with_no_author_is_walked_back_by_who_may_triage() {
             Person::signed_in("person-1".into(), number.into(), "gho_any".into(), i64::MAX);
         let _ = r.tracker.world.clone().person(person.key(), "person-1");
         r.tracker.shaped.as_person(person.key(), "person-1");
-        let id = r.auth.session_for(person, now()).unwrap();
-        let session = r.session_of(&format!("industry_session={id}")).await;
+        let session = r.framed(&r.doors.handle(person)).await;
         let (_, page) = r.obeya(&session, "GET", "ticket/432", None).await;
         let walk = json!({"may_withdraw": may, "may_change": may});
         assert_eq!(page["walk"], walk, "{number:?} {standing:?}: {page}");
@@ -5857,8 +5847,7 @@ async fn obeya_is_not_given_the_number_of_a_question() {
     ] {
         r.floor.will_ask(sample);
         let page = format!("/api/{FACTORY}/ticket/{n}");
-        let cookie = [("cookie", r.cookie.as_str())];
-        let (status, v) = r.send("GET", &page, &cookie, None).await;
+        let (status, v) = r.page(("GET", LANDING, &page), &r.mine, "").await;
         assert_eq!(status, 200, "{v}");
         assert!(v[asked]["id"].as_u64().is_some_and(|id| id > 0), "{v}");
         let (status, v) = r.obeya(&session, "GET", &format!("ticket/{n}"), None).await;
@@ -6379,8 +6368,7 @@ async fn the_samples_are_what_the_routes_answer() {
     let one = Person::signed_in("jules".into(), "1".into(), TOKEN.into(), i64::MAX);
     r.tracker.sign_in(&one);
     r.report.register(&one);
-    let id = r.auth.session_for(one, now()).unwrap();
-    r.cookie = format!("industry_session={id}");
+    r.mine = r.doors.handle(one);
     let key = ("x-industry-annex-key", OBEYA_KEY);
 
     // The gate.
@@ -6404,15 +6392,8 @@ async fn the_samples_are_what_the_routes_answer() {
     samples::check("error.session.json", answer(status, body));
 
     // Sign-in: the frame's code traded for a session.
-    let path = format!(
-        "/auth/frame?origin={}&challenge={}",
-        form(OBEYA),
-        challenge(VERIFIER)
-    );
-    let (_, page) = r.send("GET", &path, &[("cookie", &r.cookie)], None).await;
-    let page = page.as_str().unwrap().to_owned();
-    let at = page.find("{code:\"").unwrap() + "{code:\"".len();
-    let code = page[at..at + 64].to_owned();
+    let asked = challenge(VERIFIER);
+    let code = r.doors.frame(&r.mine, OBEYA, &asked).await;
     let (status, body) = r
         .send(
             "POST",
@@ -6844,6 +6825,41 @@ async fn the_samples_are_what_the_routes_answer() {
     samples::check("tickets.left-out.json", answer(status, body));
     let (status, body) = r.obeya(&session, "GET", "releases", None).await;
     samples::check("releases.left-out.json", answer(status, body));
+
+    // A stale status: no next start is shown, and each answer with the queue says why.
+    let r = rig().await;
+    let session = r.session().await;
+    r.app
+        .board()
+        .line_read(FACTORY, Default::default(), (0, false));
+    // The doubt is there before the queue is told, and no start stands beside it then.
+    let (_, body) = r.obeya(&session, "GET", "queue", None).await;
+    assert_eq!(body["next"], json!([]), "{body}");
+    r.app.synced(FACTORY, view(), Vec::new()).await.unwrap();
+    let (status, body) = r.obeya(&session, "GET", "queue", None).await;
+    let unsure = body["unsure"].clone();
+    assert!(unsure.is_string(), "{body}");
+    assert_eq!(body["next"], json!([]));
+    samples::check("queue.unsure.json", answer(status, body));
+    let moved = json!({"kind": "loose", "issue": 432, "at": 0});
+    let (status, body) = r.obeya(&session, "POST", "queue", Some(moved)).await;
+    assert_eq!((status, &body["unsure"]), (200, &unsure));
+    assert_eq!(body["next"], json!([]));
+    let resp = r
+        .request(
+            "GET",
+            &format!("/annex/obeya/f/{FACTORY}/events"),
+            &[
+                ("x-industry-annex", "obeya"),
+                ("x-industry-annex-key", OBEYA_KEY),
+                ("x-industry-session", &session),
+            ],
+            None,
+        )
+        .await;
+    let (mut stream, mut buf) = (resp.into_body(), String::new());
+    let event = next_event(&mut stream, &mut buf, "queue").await;
+    assert_eq!((&event["unsure"], &event["next"]), (&unsure, &json!([])));
 
     // A person who may not read the factory's repository.
     let r = rig().await;
@@ -7299,6 +7315,160 @@ fn lines(from: usize, n: usize) -> String {
         .collect()
 }
 
+/// Every place that shows a ticket's runs, the console and the debug output, says each doubt
+/// there is of them. Where the last run is not known no older one is shown. A cycle at work
+/// is shown with the age of the word on it. What follows a first look goes on as ever.
+#[tokio::test]
+async fn each_place_that_shows_the_runs_says_what_is_in_doubt() {
+    use factory_read::Doubt;
+    let r = rig().await;
+    let session = r.session().await;
+    let doubt = |doubts: &[Doubt]| *r.runs.doubts.lock().unwrap() = doubts.to_vec();
+    let look = async |rest: &str| {
+        r.obeya(&session, "GET", &format!("ticket/406/{rest}"), None)
+            .await
+    };
+    let ends = |ended: &str| {
+        r.runs.sessions.lock().unwrap().get_mut(&406).unwrap()[0]["ended"] = json!(ended);
+    };
+    let time = chrono::DateTime::from_timestamp(1_792_485_967, 0);
+    // The doubt, whether it hides an ended run, whether it is said of a cycle at work.
+    let doubts = [
+        (Doubt::NoCycles, true, true),
+        (Doubt::OldCycles(time), true, true),
+        (Doubt::OldAtWork(time), false, true),
+        (Doubt::MaybeUnread, false, true),
+        (Doubt::OldList, false, false),
+        (Doubt::CutList(3), false, false),
+    ];
+    for (live, ended) in [(true, ""), (false, "2026-11-21T10:00:00Z")] {
+        ends(ended);
+        r.runs.console("one\n");
+        doubt(&[]);
+        let (status, sure) = look("session").await;
+        assert_eq!(
+            (status, &sure["text"], &sure["live"]),
+            (200, &json!("one\n"), &json!(live))
+        );
+        let (_, flow) = look("debug").await;
+        assert_eq!(flow["unread"], json!([]));
+        for (one, hides, of_live) in &doubts {
+            let what = format!("live {live}: {one:?}");
+            doubt(std::slice::from_ref(one));
+            let (_, flow) = look("debug").await;
+            assert_eq!(flow["unread"], json!(["factory_sessions"]), "{what}");
+            assert!(flow.to_string().contains("work-406-2"), "{what}");
+            let (status, body) = look("session").await;
+            let words = one.to_string();
+            if *hides {
+                assert_eq!(status, 502, "{what}");
+                let body = body.to_string();
+                assert!(
+                    body.contains("last run is not known") && body.contains(&words),
+                    "{body}"
+                );
+                assert!(!body.contains("work-406"), "{body}");
+                continue;
+            }
+            assert_eq!(status, 200, "{what}: {body}");
+            let is_said = !live || *of_live;
+            let before = if is_said {
+                format!("[industry: {words}]\n\n")
+            } else {
+                String::new()
+            };
+            assert_eq!(body["text"], format!("{before}one\n"), "{what}");
+            assert_eq!(
+                (&body["offset"], &body["next"]),
+                (&sure["offset"], &sure["next"])
+            );
+            // Further on there is no place to say it: a run at work is not followed then.
+            let (status, body) = look("session?offset=0").await;
+            if live && is_said {
+                assert_eq!(status, 502, "{what}");
+                assert!(body.to_string().contains(&words), "{body}");
+                assert!(body.get("live").is_none(), "{body}");
+            } else {
+                assert_eq!((status, &body["text"]), (200, &json!("one\n")), "{what}");
+            }
+        }
+    }
+    // Two of them are both said, with the time and the number.
+    doubt(&[Doubt::OldList, Doubt::CutList(3)]);
+    let text = look("session").await.1["text"].as_str().unwrap().to_owned();
+    assert!(
+        text.contains("list of runs is old") && text.contains("left 3 damaged"),
+        "{text}"
+    );
+    // A run without a console is no word that the ticket has none, while one may be missing.
+    r.runs.logs.lock().unwrap().remove("work-406-2");
+    assert_eq!(look("session").await.0, 502);
+    doubt(&[]);
+    assert_eq!(look("session").await.1, json!({"run": null}));
+}
+
+/// A status that grows old while a page follows the console: the next look says so in place
+/// of a further piece, and the console opened again has the line before it.
+#[tokio::test]
+async fn a_console_is_not_followed_on_an_old_word() {
+    let r = rig().await;
+    let session = r.session().await;
+    let look = async |query: String| {
+        let path = format!("ticket/406/session{query}");
+        r.obeya(&session, "GET", &path, None).await
+    };
+    r.runs.console("one\n");
+    let (status, first) = look(String::new()).await;
+    assert_eq!((status, &first["live"]), (200, &json!(true)));
+    let further = format!("?offset={}", first["next"]);
+    r.runs.console("one\ntwo\n");
+    let (status, next) = look(further.clone()).await;
+    assert_eq!((status, &next["text"]), (200, &json!("two\n")));
+    let since = chrono::DateTime::from_timestamp(1_792_485_967, 0);
+    let doubt = factory_read::Doubt::OldAtWork(since);
+    *r.runs.doubts.lock().unwrap() = vec![doubt.clone()];
+    let (status, body) = look(further).await;
+    assert_eq!(status, 502, "{body}");
+    assert!(body.to_string().contains(&doubt.to_string()), "{body}");
+    let (status, again) = look(String::new()).await;
+    assert_eq!((status, &again["live"]), (200, &json!(true)));
+    let text = again["text"].as_str().unwrap();
+    assert_eq!(text, format!("[industry: {doubt}]\n\none\ntwo\n"));
+}
+
+/// With words before it a full piece is no longer than one without, which is the most that
+/// Obeya takes, and nothing of the log is lost from where the piece says that it starts.
+/// One line alone that is longer than what the words leave is before that: a first look
+/// never shows the line that it starts in the middle of, for a secret in it would be cut.
+#[tokio::test]
+async fn words_before_a_console_take_nothing_from_it() {
+    let r = rig().await;
+    let session = r.session().await;
+    // A run that has ended: one at work is not followed while it is in doubt.
+    r.runs.sessions.lock().unwrap().get_mut(&406).unwrap()[0]["ended"] =
+        json!("2026-11-21T10:00:00Z");
+    *r.runs.doubts.lock().unwrap() = vec![factory_read::Doubt::OldList];
+    let look = async |query: String| {
+        let path = format!("ticket/406/session{query}");
+        r.obeya(&session, "GET", &path, None).await.1
+    };
+    let one_line = format!("{}\n", "x".repeat(workshop::CHUNK - 40));
+    for (log, least) in [(lines(0, 9000), workshop::CHUNK / 2), (one_line, 0)] {
+        r.runs.console(&log);
+        let mut piece = look(String::new()).await;
+        let text = piece["text"].as_str().unwrap();
+        assert!(text.len() <= workshop::CHUNK, "{}", text.len());
+        let mut shown = text.split_once("]\n\n").unwrap().1.to_owned();
+        let from = usize::try_from(piece["offset"].as_u64().unwrap()).unwrap();
+        while piece["next"].as_u64() < piece["size"].as_u64() {
+            piece = look(format!("?offset={}", piece["next"])).await;
+            shown.push_str(piece["text"].as_str().unwrap());
+        }
+        assert!(shown.len() >= least, "{}", shown.len());
+        assert_eq!(shown, log[from..]);
+    }
+}
+
 /// The size is asked once, as a long console is first shown, and only of a
 /// factory that leaves it out; a short console takes one read, and so does
 /// each look at what follows.
@@ -7485,6 +7655,35 @@ async fn a_session_console_opens_on_its_end_and_reads_on() {
     assert_eq!(status, 400, "{body}");
 }
 
+/// The log of a run that has ended is parted between two lines too while more of it follows:
+/// a secret in two halves is known in neither. Its last line is shown without an end.
+#[tokio::test]
+async fn the_rest_of_an_ended_console_is_parted_between_lines() {
+    let r = rig().await;
+    let session = r.session().await;
+    r.runs.sessions.lock().unwrap().get_mut(&406).unwrap()[0]["ended"] =
+        json!("2026-11-21T10:00:00Z");
+    let before = lines(0, workshop::CHUNK / lines(0, 1).len());
+    // The bound falls behind `ghp_a`, and neither half of that key is known as one.
+    let secret = "the key is ghp_abcdefghijklmnopqrstuvwxyz0123456789\n";
+    let half = &secret[..workshop::CHUNK - before.len()];
+    assert_eq!(half, "the key is ghp_a");
+    r.runs.console(&format!("{before}{secret}the last line"));
+    let look = async |offset: usize| {
+        let path = format!("ticket/406/session?offset={offset}");
+        r.obeya(&session, "GET", &path, None).await.1
+    };
+    let first = look(0).await;
+    assert_eq!(first["live"], false);
+    assert_eq!(first["next"], before.len());
+    assert_eq!(first["text"], before);
+    let rest = look(before.len()).await;
+    let text = rest["text"].as_str().unwrap();
+    assert!(!text.contains("bcdefghij"), "{text}");
+    assert!(text.starts_with("the key is ") && text.ends_with("\nthe last line"));
+    assert_eq!(rest["next"], rest["size"]);
+}
+
 #[tokio::test]
 async fn a_session_console_hides_secrets_and_escapes() {
     let r = rig().await;
@@ -7500,6 +7699,48 @@ async fn a_session_console_hides_secrets_and_escapes() {
     );
     assert!(!body.to_string().contains("ghp_"));
     assert!(!body.to_string().contains("eyJ"));
+}
+
+/// Harm: a person reads that the ticket has no run with a console, and the factory has
+/// one that it cannot give, or cannot give now.
+#[tokio::test]
+async fn a_console_that_the_factory_does_not_give_is_not_said_to_be_none() {
+    let r = rig().await;
+    let session = r.session().await;
+    for s in r.runs.sessions.lock().unwrap().get_mut(&406).unwrap() {
+        s["ended"] = json!("2026-11-21T10:00:00Z");
+    }
+    let look = || r.obeya(&session, "GET", "ticket/406/session", None);
+
+    let busy = "factory_session: 503 busy";
+    *r.runs.refuses.lock().unwrap() = Some(busy.to_owned());
+    let (status, body) = look().await;
+    assert_eq!(status, 502, "{body}");
+    assert_eq!(body["title"], "The console could not be read.");
+    *r.runs.refuses.lock().unwrap() = None;
+
+    // The list has no console, and a log is left out of it.
+    r.runs.logs.lock().unwrap().remove("work-406-2");
+    let left_out = |n| {
+        let mut left = r.runs.left_out.lock().unwrap();
+        left.insert("work-406-2".to_owned(), n);
+    };
+    left_out(1);
+    let (status, body) = look().await;
+    assert_eq!(status, 502, "{body}");
+    assert_eq!(
+        body["title"],
+        "The console could not be read. It is not shown because the factory left out a log \
+         of this run that it cannot give, and that may be the console."
+    );
+    left_out(0);
+    assert_eq!(look().await, (200, json!({"run": null})));
+
+    // One that is in the list is shown, whatever else is left out.
+    left_out(1);
+    r.runs.console("the end\n");
+    let (status, body) = look().await;
+    assert_eq!((status, &body["text"]), (200, &json!("the end\n")));
 }
 
 #[tokio::test]
@@ -8252,7 +8493,8 @@ async fn the_obeya_post_doors_give_a_body_its_time() {
     ];
     let doors = doors.map(|rest| format!("/annex/obeya/f/{FACTORY}/{rest}"));
     for path in doors.into_iter().chain(["/annex/obeya/take".to_owned()]) {
-        let mut c = TcpStream::connect(r.addr).await.unwrap();
+        let slow = path.ends_with("/report") || path.ends_with("/take");
+        let mut c = r.doors.port_line().await;
         let head = format!(
             "POST {path} HTTP/1.1\r\nhost: {LANDING}\r\nx-industry-annex: obeya\r\n\
              x-industry-annex-key: {OBEYA_KEY}\r\nx-industry-session: {session}\r\n\
@@ -8271,10 +8513,7 @@ async fn the_obeya_post_doors_give_a_body_its_time() {
         let head = said.to_lowercase();
         assert!(head.contains("\r\nconnection: close\r\n"), "{path}: {said}");
         let took = began.elapsed().as_secs();
-        let time = match path.ends_with("/report") || path.ends_with("/take") {
-            true => 30..40,
-            false => 10..20,
-        };
+        let time = if slow { 30..40 } else { 10..20 };
         assert!(time.contains(&took), "{path}: {took} s");
     }
     assert!(posted(&r).is_empty() && r.report.filed().is_empty());
@@ -9283,30 +9522,34 @@ async fn a_signed_out_release_press_or_filing_ends_the_sessions() {
 /// Longer than any press of a test takes.
 const LONG: std::time::Duration = std::time::Duration::from_secs(20);
 
-/// Sends `body` to `path` of the landing site and cuts the connection while
+/// Sends `body` to `path` on `stream` and cuts the connection while
 /// the press writes to the code host, then lets that write go on. Ends when
 /// the press has woken the pass, which a press that is dropped with its
 /// connection never does (#3244).
-async fn cut_off(r: &Rig, session: &str, path: &str, headers: &[(&str, &str)], body: Value) {
+async fn cut_off(
+    r: &Rig,
+    stream: impl AsyncWrite + Unpin,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: Value,
+) {
     let woken = r.app.milestones_wanted(FACTORY).unwrap();
     // The wake of a press before this one is not this one's.
     let _ = tokio::time::timeout(std::time::Duration::ZERO, woken.notified()).await;
     let (began, writing) = tokio::sync::oneshot::channel();
     let (go, wait) = std::sync::mpsc::channel();
     *r.bumps.hold.lock().unwrap() = Some((began, wait));
-    hang_up(r, LANDING, session, path, headers, body, writing).await;
+    hang_up(stream, path, headers, body, writing).await;
     go.send(()).unwrap();
     tokio::time::timeout(LONG, woken.notified())
         .await
         .expect("the press ends and wakes the pass");
 }
 
-/// Sends `body` to `path` of `host` and closes the connection once
+/// Sends `body` to `path` on `stream` and closes the connection once
 /// `writing` says that the press writes to the code host.
 async fn hang_up(
-    r: &Rig,
-    host: &str,
-    session: &str,
+    mut stream: impl AsyncWrite + Unpin,
     path: &str,
     headers: &[(&str, &str)],
     body: Value,
@@ -9315,15 +9558,12 @@ async fn hang_up(
     use tokio::io::AsyncWriteExt;
     let body = body.to_string();
     let mut ask = format!(
-        "POST {path} HTTP/1.1\r\nhost: {host}\r\ncookie: {}\r\n\
-         x-industry-session: {session}\r\ncontent-length: {}\r\n",
-        r.cookie,
+        "POST {path} HTTP/1.1\r\nhost: {LANDING}\r\ncontent-length: {}\r\n",
         body.len()
     );
     for (k, v) in headers {
         ask.push_str(&format!("{k}: {v}\r\n"));
     }
-    let mut stream = TcpStream::connect(r.addr).await.unwrap();
     stream
         .write_all(format!("{ask}\r\n{body}").as_bytes())
         .await
@@ -9338,11 +9578,14 @@ async fn hang_up(
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
 }
 
-/// Obeya's key, for a route under its door.
-const AS_OBEYA: [(&str, &str); 2] = [
-    ("x-industry-annex", "obeya"),
-    ("x-industry-annex-key", OBEYA_KEY),
-];
+/// Obeya's name and key with `session`, for a route under its door.
+fn as_obeya(session: &str) -> [(&str, &str); 3] {
+    [
+        ("x-industry-annex", "obeya"),
+        ("x-industry-annex-key", OBEYA_KEY),
+        ("x-industry-session", session),
+    ]
+}
 
 /// The one bump is recorded, and a press of the other kind is refused for
 /// it.
@@ -9367,7 +9610,9 @@ async fn a_prepare_cut_off_while_its_bump_opens_records_it() {
     release_github(&r);
     let session = r.session().await;
     let path = format!("/annex/obeya/f/{FACTORY}/releases/prepare");
-    cut_off(&r, &session, &path, &AS_OBEYA, json!({"kind": "minor"})).await;
+    let stream = r.doors.port_line().await;
+    let minor = json!({"kind": "minor"});
+    cut_off(&r, stream, &path, &as_obeya(&session), minor).await;
     one_bump_in_hand(&r, &session).await;
 }
 
@@ -9376,10 +9621,10 @@ async fn a_milestones_press_cut_off_while_its_bump_opens_records_it() {
     let r = rig_of(true, true).await;
     release_github(&r);
     let session = r.session().await;
-    let path = format!("/factory/{FACTORY}/milestones");
-    let origin = format!("http://{LANDING}");
-    let headers = [("origin", origin.as_str())];
-    cut_off(&r, &session, &path, &headers, json!({"action": "release"})).await;
+    let path = format!("/v1/f/{FACTORY}/milestones");
+    let stream = r.doors.socket_line().await;
+    let body = json!({"action": "release", "version": "0.11.0"});
+    cut_off(&r, stream, &path, &[(PERSON, &r.mine)], body).await;
     one_bump_in_hand(&r, &session).await;
 }
 
@@ -9395,7 +9640,8 @@ async fn a_release_cut_off_while_it_merges_wakes_the_pass() {
     assert_eq!(status, 200, "{body}");
     read_prepared(&r, "clean");
     let path = format!("/annex/obeya/f/{FACTORY}/releases/release");
-    cut_off(&r, &session, &path, &AS_OBEYA, minor).await;
+    let stream = r.doors.port_line().await;
+    cut_off(&r, stream, &path, &as_obeya(&session), minor).await;
     assert_eq!(r.merges().len(), 1);
 }
 
@@ -9425,17 +9671,9 @@ async fn a_press_releases_only_the_version_its_page_showed() {
     assert_eq!(got, (409, says.into()));
     assert!(r.proposed().is_empty() && r.app_pending().is_none());
     // The Milestones page's own press.
-    let origin = format!("http://{LANDING}");
     let path = format!("/factory/{FACTORY}/milestones");
-    let old = json!({"action": "release", "version": "0.10.0"});
-    let (status, body) = r
-        .send(
-            "POST",
-            &path,
-            &[("origin", origin.as_str()), ("cookie", r.cookie.as_str())],
-            Some(old),
-        )
-        .await;
+    let old = json!({"action": "release", "version": "0.10.0"}).to_string();
+    let (status, body) = r.page(("POST", LANDING, &path), &r.mine, &old).await;
     assert_eq!((status, &body["title"]), (409, &json!(says)));
     assert!(r.proposed().is_empty() && r.app_pending().is_none());
 
@@ -9508,16 +9746,8 @@ async fn a_comment_cut_off_while_it_is_posted_is_not_posted_twice() {
     let asked = asked_with_key("One word.", "chat-9");
     let path = format!("/annex/obeya/f/{FACTORY}/ticket/432/comment");
     let (writing, go) = hold_write(&r);
-    hang_up(
-        &r,
-        LANDING,
-        &session,
-        &path,
-        &AS_OBEYA,
-        asked.clone(),
-        writing,
-    )
-    .await;
+    let stream = r.doors.port_line().await;
+    hang_up(stream, &path, &as_obeya(&session), asked.clone(), writing).await;
     go.send(()).unwrap();
     ends("the comment's address is recorded", || {
         matches!(
@@ -9537,7 +9767,7 @@ async fn a_comment_cut_off_while_it_is_posted_is_not_posted_twice() {
 /// connection that is cut while that press finishes it, and stopped at the
 /// same place: what is left to finish is kept, so the press after it posts
 /// no second note (#3246).
-async fn finished_once(host: &str, path: &str, headers: &[(&str, &str)]) {
+async fn finished_once(on_the_page: bool) {
     let r = rig().await;
     let session = r.session().await;
     r.tracker
@@ -9560,7 +9790,15 @@ async fn finished_once(host: &str, path: &str, headers: &[(&str, &str)]) {
     let left = || r.store.cut(FACTORY, 432, JULES).unwrap().is_some();
     assert!(left(), "the first press is cut short");
     let (writing, go) = hold_write(&r);
-    hang_up(&r, host, &session, path, headers, hold.clone(), writing).await;
+    if on_the_page {
+        let stream = r.doors.socket_line().await;
+        let path = format!("/v1/f/{FACTORY}/ticket/432/act");
+        hang_up(stream, &path, &[(PERSON, &r.mine)], hold.clone(), writing).await;
+    } else {
+        let stream = r.doors.port_line().await;
+        let path = format!("/annex/obeya/f/{FACTORY}/ticket/432/act");
+        hang_up(stream, &path, &as_obeya(&session), hold.clone(), writing).await;
+    }
     assert!(!left(), "the second press has taken the cut");
     go.send(()).unwrap();
     ends("what is left to finish is kept", left).await;
@@ -9574,15 +9812,12 @@ async fn finished_once(host: &str, path: &str, headers: &[(&str, &str)]) {
 
 #[tokio::test]
 async fn a_cut_press_finished_from_obeya_and_cut_off_posts_one_note() {
-    let path = format!("/annex/obeya/f/{FACTORY}/ticket/432/act");
-    finished_once(LANDING, &path, &AS_OBEYA).await;
+    finished_once(false).await;
 }
 
 #[tokio::test]
 async fn a_cut_press_finished_on_the_ticket_page_and_cut_off_posts_one_note() {
-    let host = "chat.example.org";
-    let path = format!("/api/{FACTORY}/ticket/432/act");
-    finished_once(host, &path, &[("origin", &format!("http://{host}"))]).await;
+    finished_once(true).await;
 }
 
 /// The code host refusing the factory's app on a release press is no word on
@@ -9658,9 +9893,7 @@ async fn no_route_takes_the_apps_refusal_for_the_persons() {
 
 /// Each write counts from its own question, not from when the call looked the
 /// person up: a sign-in that opened between the two was there, and the refusal
-/// ends it with the older ones. One that opened once it was asked stays. So at the
-/// people's address and at the annexes' port, there for the people of the
-/// workshop's pages and for those of the program.
+/// ends it with the older ones. One that opened once it was asked stays.
 #[tokio::test]
 async fn a_refused_write_counts_from_its_own_question() {
     let idea = || json!({"draft": "s1", "kind": "idea", "title": "T", "body": "B"});
@@ -9693,9 +9926,7 @@ async fn a_refused_write_counts_from_its_own_question() {
         ("release", "releases/release", minor()),
         ("the report", "report", filing("E", "out")),
     ];
-    let each = held::FROM.into_iter();
-    let each = each.flat_map(|from| writes.clone().map(|w| (from, w)));
-    for (from, (what, rest, body)) in each {
+    for (what, rest, body) in writes {
         let released = rest.starts_with("releases/p") || rest == "releases/release";
         let r = match released {
             true => {
@@ -9705,13 +9936,12 @@ async fn a_refused_write_counts_from_its_own_question() {
             }
             false => rig().await,
         };
-        let own = from.own(&r);
-        let session = from.session(&r, &own).await;
+        let session = r.session().await;
         if what == "release" {
             let prepared = r.obeya(&session, "POST", "releases/prepare", Some(minor()));
             assert_eq!(prepared.await.0, 200);
         }
-        let opens = from.opens(&r);
+        let opens = r.opens();
         let (tell, told) = std::sync::mpsc::channel();
         let newer = || -> Once {
             let (tell, opens) = (tell.clone(), opens.clone());
@@ -9737,22 +9967,16 @@ async fn a_refused_write_counts_from_its_own_question() {
             r.tracker.person.when_asked(newer());
         };
         let path = format!("/annex/obeya/f/{FACTORY}/{rest}");
-        let stream = r.way(from.way).await;
-        let headers = [
-            ("x-industry-annex", "obeya"),
-            ("x-industry-annex-key", OBEYA_KEY),
-            ("x-industry-session", session.as_str()),
-        ];
+        let stream = r.doors.port_line().await;
+        let (at, headers) = ((LANDING, path.as_str()), as_obeya(&session));
         let body = body.to_string();
-        let (status, said) =
-            crate::support::post_late(stream, (LANDING, &path), &headers, &body, meanwhile).await;
-        let what = format!("{from:?} {what}");
+        let answer = crate::support::post_late(stream, at, &headers, &body, meanwhile);
+        let (status, said) = answer.await;
         assert_eq!(status, 401, "{what}: {said}");
-        let lives = |sign_in: &str| from.lives(&r, sign_in);
-        assert!(!lives(&own), "{what}: its own");
-        assert!(!lives(&told.recv().unwrap()), "{what}: the one between");
+        assert!(!r.lives(&r.mine), "{what}: its own");
+        assert!(!r.lives(&told.recv().unwrap()), "{what}: the one between");
         if let Ok(newer) = told.try_recv() {
-            assert!(lives(&newer), "{what}: the newer");
+            assert!(r.lives(&newer), "{what}: the newer");
         } else {
             assert!(released || rest == "report", "{what}: none is newer");
         }
@@ -9763,25 +9987,22 @@ async fn a_refused_write_counts_from_its_own_question() {
 /// asked of the report's own repository after the door's.
 #[tokio::test]
 async fn a_refused_look_at_the_reports_repository_counts_from_its_question() {
-    for from in held::FROM {
-        let r = rig().await;
-        let own = from.own(&r);
-        let session = from.session(&r, &own).await;
-        r.app.rights_run_out();
-        let (tell, told) = std::sync::mpsc::channel();
-        let opens = || -> Once {
-            let (opens, tell) = (from.opens(&r), tell.clone());
-            Box::new(move || tell.send(opens()).unwrap())
-        };
-        r.tracker.person.when_asked(opens());
-        r.report.person.when_asked(opens());
-        r.report.person.facts_fail(Some(Outcome::SignedOut));
-        assert_eq!(held::read(&r, from.way, &session, "report").await, 401);
-        let lives = || from.lives(&r, &told.recv().unwrap());
-        assert!(!from.lives(&r, &own), "{from:?}: its own");
-        assert!(!lives(), "{from:?}: the one between");
-        assert!(lives(), "{from:?}: the newer");
-    }
+    let r = rig().await;
+    let session = r.session().await;
+    r.app.rights_run_out();
+    let (tell, told) = std::sync::mpsc::channel();
+    let opens = || -> Once {
+        let (opens, tell) = (r.opens(), tell.clone());
+        Box::new(move || tell.send(opens()).unwrap())
+    };
+    r.tracker.person.when_asked(opens());
+    r.report.person.when_asked(opens());
+    r.report.person.facts_fail(Some(Outcome::SignedOut));
+    assert_eq!(r.obeya(&session, "GET", "report", None).await.0, 401);
+    let lives = || r.lives(&told.recv().unwrap());
+    assert!(!r.lives(&r.mine), "its own");
+    assert!(!lives(), "the one between");
+    assert!(lives(), "the newer");
 }
 
 /// A sign-in that opens while a press of an older one is asked stays when the
@@ -9859,18 +10080,14 @@ async fn a_debug_report_that_is_refused_counts_from_its_filing() {
     obeya_repo(&r, 200, false);
     let session = r.session().await;
     let (between, seen) = std::sync::mpsc::channel();
-    let auth = Arc::clone(&r.auth);
-    *r.report.first.lock().unwrap() = Some(Box::new(move || {
-        let who = person("jules", "gho_between");
-        between.send(auth.session_for(who, now()).unwrap()).unwrap();
-    }));
+    let opens = r.opens();
+    *r.report.first.lock().unwrap() = Some(Box::new(move || between.send(opens()).unwrap()));
     *r.report.shaped.state.fail_file.lock().unwrap() = Some(Outcome::SignedOut);
     let filed = r.obeya(&session, "POST", "report", Some(filing("E", "out")));
     let (status, body) = filed.await;
     assert_eq!(status, 401, "{body}");
-    let between = format!("industry_session={}", seen.try_recv().unwrap());
-    assert!(r.auth.person(Some(&between), now()).is_none(), "it stayed");
-    assert!(r.auth.person(Some(&r.cookie), now()).is_none());
+    assert!(!r.lives(&seen.try_recv().unwrap()), "it stayed");
+    assert!(!r.lives(&r.mine));
 }
 
 /// Each write of a filing is a question of its own: a sign-in that opened
@@ -9906,23 +10123,21 @@ async fn a_filing_refused_at_a_later_write_counts_from_that_write() {
 async fn a_refused_question_at_the_door_spares_the_sign_in_after_it() {
     let who = format!("who?factory={FACTORY}");
     let read = format!("f/{FACTORY}/tickets");
-    for from in held::FROM {
-        for rest in [&who, &read] {
-            let r = rig().await;
-            let (own, older) = (from.own(&r), from.opens(&r)());
-            let session = from.session(&r, &own).await;
-            r.app.rights_run_out();
-            let (tell, told) = std::sync::mpsc::channel();
-            let (opens, facts) = (from.opens(&r), r.tracker.person.clone());
-            r.tracker.person.when_asked(Box::new(move || {
-                facts.facts_fail(Some(Outcome::SignedOut));
-                tell.send(opens()).unwrap();
-            }));
-            let got = held::ask(&r, from.way, &session, rest).await;
-            assert_eq!(got, 401, "{from:?} {rest}");
-            let newer = told.try_recv().unwrap();
-            let all = [&own, &older, &newer].map(|s| from.lives(&r, s));
-            assert_eq!(all, [false, false, true], "{from:?} {rest}");
-        }
+    for rest in [&who, &read] {
+        let r = rig().await;
+        let older = r.opens()();
+        let session = r.session().await;
+        r.app.rights_run_out();
+        let (tell, told) = std::sync::mpsc::channel();
+        let (opens, facts) = (r.opens(), r.tracker.person.clone());
+        r.tracker.person.when_asked(Box::new(move || {
+            facts.facts_fail(Some(Outcome::SignedOut));
+            tell.send(opens()).unwrap();
+        }));
+        let (got, _) = r.annex(Some(&session), "GET", rest).await;
+        assert_eq!(got, 401, "{rest}");
+        let newer = told.try_recv().unwrap();
+        let all = [&r.mine, &older, &newer].map(|s| r.lives(s));
+        assert_eq!(all, [false, false, true], "{rest}");
     }
 }

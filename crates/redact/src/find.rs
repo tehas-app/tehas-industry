@@ -59,6 +59,10 @@ pub enum Shape {
     ModelKey,
     /// `AKIA` and 16 or more after it.
     AwsKeyId,
+    /// A key to a factory's read port: `tehasr_`, its id of 8 hex digits, `_`
+    /// and 43 of base64url. It counts inside a word too, and cut short once a
+    /// character of its secret is there; all of the word after it goes.
+    ReadKey,
     /// A PEM private key: the block from its BEGIN line to its END line, or
     /// a BEGIN line and the lines of key after it when the end is cut off.
     PrivateKey,
@@ -77,12 +81,13 @@ pub enum Shape {
 
 impl Shape {
     /// Every shape, once.
-    pub const ALL: [Shape; 11] = [
+    pub const ALL: [Shape; 12] = [
         Shape::HostToken,
         Shape::GitlabToken,
         Shape::SlackToken,
         Shape::ModelKey,
         Shape::AwsKeyId,
+        Shape::ReadKey,
         Shape::PrivateKey,
         Shape::Jwt,
         Shape::Bearer,
@@ -101,6 +106,12 @@ const TOKENS: [(&str, usize, Shape); 5] = [
     ("sk-", 16, Shape::ModelKey),
     ("AKIA", 16, Shape::AwsKeyId),
 ];
+
+/// What a key to a factory's read port begins with, before its id.
+const READ_KEY: &str = "tehasr_";
+
+/// How many hex digits its id has.
+const READ_KEY_ID: usize = 8;
 
 /// Every known prefix, the code host's first, as [`TOKENS`] writes a row.
 fn prefixes() -> impl Iterator<Item = (&'static str, usize, Shape)> {
@@ -437,6 +448,7 @@ fn line_spans(line: &str, joins: Joins) -> Vec<(Shape, Range<usize>)> {
     hide.extend(bearers(line, joins).into_iter().map(|r| (Shape::Bearer, r)));
     hide.extend(userinfo(line).into_iter().map(|r| (Shape::UrlPassword, r)));
     hide.extend(tokens(line, joins));
+    hide.extend(read_keys(line).into_iter().map(|r| (Shape::ReadKey, r)));
     hide.extend(jwts(line, joins).into_iter().map(|r| (Shape::Jwt, r)));
     hide
 }
@@ -1484,6 +1496,30 @@ fn tokens(line: &str, joins: Joins) -> Vec<(Shape, Range<usize>)> {
                 out.push((shape, start..start + len));
                 covered = covered.max(start + len);
             }
+        }
+    }
+    out
+}
+
+/// Keys to a factory's read port, wherever they stand, also glued to a word before
+/// them: no word holds the prefix and an id. Each goes to the end of its word, as the
+/// factory's own mask has it, so one that is cut short goes too.
+fn read_keys(line: &str) -> Vec<Range<usize>> {
+    let mut out: Vec<Range<usize>> = Vec::new();
+    for (start, _) in line.match_indices(READ_KEY) {
+        // Inside one found, whose end is this one's too.
+        if out.last().is_some_and(|last| start < last.end) {
+            continue;
+        }
+        let rest = &line[start + READ_KEY.len()..];
+        let is_id = |id: &str| id.bytes().all(|b| b.is_ascii_hexdigit());
+        let secret = rest
+            .get(..READ_KEY_ID)
+            .filter(|id| is_id(id))
+            .and_then(|_| rest[READ_KEY_ID..].strip_prefix('_'))
+            .map_or(0, |secret| run(secret, is_word));
+        if secret > 0 {
+            out.push(start..start + READ_KEY.len() + READ_KEY_ID + 1 + secret);
         }
     }
     out

@@ -1609,6 +1609,88 @@ fn a_card_is_taken_out_once() {
     assert_eq!(words(&done), [kind]);
 }
 
+/// A folder is shown once, read only and not needed for a start. Where another
+/// one is shown it goes first, which a cut in between leaves undone.
+#[test]
+fn a_folder_of_the_host_is_shown_read_only() {
+    let on = Target::of("workshop").unwrap();
+    let from = HostPath::new(Path::new("/var/lib/made-up")).unwrap();
+    let at = GuestPath::new("/shown").unwrap();
+    let source = "incus config device get workshop shown source";
+    let path = "incus config device get workshop shown path";
+    let only = "incus config device get workshop shown readonly";
+    let remove = "incus config device remove workshop shown";
+    let add = "incus config device add workshop shown disk source=/var/lib/made-up path=/shown \
+               readonly=true required=false";
+    let gone = "Error: Device doesn't exist";
+    let none = Rec::answering(&[(add, 0, "")])
+        .with(source, 1, "", gone)
+        .with(path, 1, "", gone);
+    assert_eq!(over_runner(&none).shown(&on), Ok(None));
+    words(&none);
+    assert_eq!(over_runner(&none).show(&on, &from, &at), Ok(()));
+    assert_eq!(words(&none).last().unwrap(), add);
+    let other = Rec::answering(&[
+        (source, 0, "/var/lib/made-up\n"),
+        (path, 0, "/else\n"),
+        (only, 0, "true\n"),
+        (remove, 0, ""),
+        (add, 0, ""),
+    ]);
+    let elsewhere = GuestPath::new("/else").unwrap();
+    let shown = over_runner(&other).shown(&on);
+    assert_eq!(shown, Ok(Some((from.clone(), elsewhere))));
+    words(&other);
+    assert_eq!(over_runner(&other).show(&on, &from, &at), Ok(()));
+    assert_eq!(words(&other), [source, remove, add]);
+    // One that a person let the machine write in is not this one, and goes.
+    for may in ["false\n", "\n"] {
+        let open = Rec::answering(&[
+            (source, 0, "/var/lib/made-up\n"),
+            (path, 0, "/shown\n"),
+            (only, 0, may),
+            (remove, 0, ""),
+            (add, 0, ""),
+        ]);
+        assert_eq!(over_runner(&open).shown(&on), Ok(None), "{may:?}");
+        words(&open);
+        assert_eq!(over_runner(&open).show(&on, &from, &at), Ok(()));
+        assert_eq!(words(&open), [source, remove, add]);
+    }
+    let unread = Rec::answering(&[]).with(source, 1, "", "Error: boom");
+    over_runner(&unread).show(&on, &from, &at).unwrap_err();
+    assert_eq!(words(&unread), [source]);
+}
+
+/// Every address that the host gave out or holds, by the machine's name. One row
+/// that does not read spoils the answer: its address would look like nobody's.
+#[test]
+fn the_host_says_which_addresses_it_gave() {
+    let line = "incus network list-leases incusbr0 --format json";
+    let rows = r#"[
+        {"hostname":"incusbr0.gw","hwaddr":"","address":"192.0.2.1","type":"gateway","location":""},
+        {"hostname":"workshop","hwaddr":"00:16:3e:00:00:01","address":"192.0.2.9","type":"static"},
+        {"hostname":"acme","hwaddr":"00:16:3e:00:00:02","address":"192.0.2.21","type":"dynamic"},
+        {"hostname":"acme","hwaddr":"00:16:3e:00:00:02","address":"2001:db8::2","type":"dynamic"},
+        {"hostname":"beta","hwaddr":"00:16:3e:00:00:03","address":"none","type":"static"}]"#;
+    let some = Rec::answering(&[(line, 0, rows)]);
+    let got = over_runner(&some).leases().unwrap();
+    let got: Vec<_> = got.iter().map(|l| (l.machine.as_str(), l.at)).collect();
+    let at = |last| std::net::Ipv4Addr::new(192, 0, 2, last);
+    let want = [
+        ("incusbr0.gw", at(1)),
+        ("workshop", at(9)),
+        ("acme", at(21)),
+    ];
+    assert_eq!(got, want);
+    for spoilt in [r#"[{"hostname":"acme","address":""}]"#, "[{}]", "", "null"] {
+        let some = Rec::answering(&[(line, 0, spoilt)]);
+        over_runner(&some).leases().unwrap_err();
+    }
+    let failed = Rec::default().with(line, 1, "", BOOM);
+    over_runner(&failed).leases().unwrap_err();
+}
+
 /// The card comes back as the profile has it, and only where it was out.
 #[test]
 fn a_card_that_was_taken_out_is_put_back() {

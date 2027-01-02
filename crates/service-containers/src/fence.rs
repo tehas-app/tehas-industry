@@ -5,9 +5,11 @@
 //! behind it. Whether it holds is asked of the fence itself, as the user.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::time::Duration;
 
 use port_site::sites::is_mill_user;
 use provision::create::{Runner, Step, run_steps};
+use provision::layout::Layout;
 use provision::{Ended, MachineState, Machines, Presence, Run, Service, Target};
 
 use crate::machine::{self, Built, root, unless};
@@ -17,6 +19,8 @@ const ON: Service = Service::Workshop;
 /// The unit that loads the fence.
 pub(crate) const UNIT: &str = "industry-fence.service";
 const FILE: &str = "/etc/industry-fence.nft";
+/// The table of the rules, of the family inet.
+const TABLE: &str = "industry_fence";
 pub(crate) const HOSTS: &str = "/etc/hosts";
 const PROGRAM: &str = "/usr/local/bin/industry-workshop";
 
@@ -40,9 +44,7 @@ pub(crate) fn rules(users: &[Fenced]) -> String {
         for at in &f.to {
             let family = if at.is_ipv4() { "ip" } else { "ip6" };
             let (ip, port) = (at.ip(), at.port());
-            out.push_str(&format!(
-                "    {family} daddr {ip} tcp dport {port} accept\n"
-            ));
+            out.push_str(&format!("    {family} daddr {ip} {}\n", opens(port)));
         }
         out.push_str("    counter reject\n  }\n");
     }
@@ -62,11 +64,15 @@ pub(crate) fn rules(users: &[Fenced]) -> String {
 
 /// The file the fence is loaded from.
 pub(crate) fn file(users: &[Fenced]) -> Put {
+    written(rules(users))
+}
+
+fn written(text: String) -> Put {
     Put {
         path: FILE.to_owned(),
         owner: "root".to_owned(),
         mode: "0644",
-        text: rules(users),
+        text,
     }
 }
 
@@ -100,10 +106,11 @@ pub fn runs<R: Runner>(r: &R) -> bool {
 
 /// Has the package fetched into the container's own cache, and installs
 /// nothing. It ends with 0 where nft is there or the package came, and where
-/// that is not clear: out of time, or apt held by another.
+/// that is not clear: out of time, or apt held by another. `@SECONDS@` is the
+/// time it has.
 const FETCH: &str = "command -v nft >/dev/null && exit 0\n\
-    out=$(timeout 12 sh -c 'apt-get update -q; apt-get install -y -q --download-only \
-    --no-install-recommends -o DPkg::Lock::Timeout=12 nftables' 2>&1)\n\
+    out=$(timeout @SECONDS@ sh -c 'apt-get update -q; apt-get install -y -q --download-only \
+    --no-install-recommends -o DPkg::Lock::Timeout=@SECONDS@ nftables' 2>&1)\n\
     code=$?; [ $code = 124 ] && exit 0\n\
     case $out in *'Could not get lock'*) exit 0;; esac\n\
     [ $code = 0 ] && exit 0\n\
@@ -113,14 +120,19 @@ const FETCH: &str = "command -v nft >/dev/null && exit 0\n\
 /// an answer.
 const NONE_TO_HAVE: i32 = 69;
 
+/// The time that an upgrade's check has for its questions on nftables, all of
+/// them together: the release before waits 25 seconds for the whole check.
+pub const NFTABLES_BOUND: Duration = Duration::from_secs(12);
+
 /// Why the workshop cannot have nftables, where that is clear, asked before
-/// an upgrade changes anything. The answer comes within the bound on a
-/// question. None too where no workshop runs.
-pub fn nftables_unavailable<R: Runner>(r: &R) -> Option<String> {
+/// an upgrade changes anything. The fetch has the whole seconds of `within`,
+/// at least one. None too where no workshop runs.
+pub fn nftables_unavailable<R: Runner>(r: &R, within: Duration) -> Option<String> {
     if !runs(r) {
         return None;
     }
-    let run = root(&["sh", "-c", FETCH]).ok()?;
+    let fetch = FETCH.replace("@SECONDS@", &within.as_secs().max(1).to_string());
+    let run = root(&["sh", "-c", &fetch]).ok()?;
     let ran = r.machines().exec(&Target::Service(ON), &run).ok()?;
     (ran.ended == Ended::Exit(NONE_TO_HAVE)).then(|| {
         format!(
@@ -164,23 +176,88 @@ fn question(user: &str, refused: IpAddr) -> Built<Run> {
     machine::as_user(user, "/", &[], &cmd)
 }
 
+/// The fence loaded from its file, now and at boot.
+fn loaded() -> Built<Vec<Step>> {
+    let systemd = argv_owners::systemd_argv;
+    let at_boot = "load the network fence at boot";
+    Ok(vec![
+        machine::in_root(at_boot, ON, &systemd("enable", &[], UNIT))?,
+        machine::in_root("load the network fence", ON, &systemd("restart", &[], UNIT))?,
+    ])
+}
+
 /// The fence loaded, and seen to hold for each of `users`.
 pub(crate) fn load(users: &[String], refused: IpAddr) -> Built<Vec<Step>> {
-    let systemd = argv_owners::systemd_argv;
-    let mut steps = vec![
-        machine::in_root(
-            "load the network fence at boot",
-            ON,
-            &systemd("enable", &[], UNIT),
-        )?,
-        machine::in_root("load the network fence", ON, &systemd("restart", &[], UNIT))?,
-    ];
+    let mut steps = loaded()?;
     for user in users {
         let what = format!("see the network fence hold for {user}");
         let run = question(user, refused)?;
         steps.push(machine::step(&what, ON, run, provision::STEP_BOUND)?);
     }
     Ok(steps)
+}
+
+/// How a rule ends that lets a user reach `port`.
+fn opens(port: u16) -> String {
+    format!("tcp dport {port} accept")
+}
+
+/// The rules `text` without those that open `port`.
+fn without(text: &str, port: u16) -> String {
+    let rule = opens(port);
+    let kept = text.lines().filter(|line| !line.ends_with(&rule));
+    kept.map(|line| format!("{line}\n")).collect()
+}
+
+/// Closes `port` of the host to every user behind the fence. Nothing listens
+/// there by then, so what goes wrong is said and stops nothing: the next `create`
+/// writes the fence anew, of any release. The fence is loaded again where what is
+/// loaded has the port too, or is not known, whatever the file says: a run may
+/// have ended between the two. No session ends by it.
+pub(crate) fn shut<R: Runner>(r: &R, port: u16, say: &mut impl FnMut(&str)) {
+    let done = match runs(r) {
+        true => shut_now(r, port, say),
+        false => Err("the workshop's container does not run".to_owned()),
+    };
+    if let Err(why) = done {
+        say(&format!(
+            "{why}, so port {port} may be open in its network fence. Nothing listens there any \
+             more, and this goes on. sudo industry workshop create writes the fence anew"
+        ));
+    }
+}
+
+fn shut_now<R: Runner>(r: &R, port: u16, say: &mut impl FnMut(&str)) -> Result<(), String> {
+    let Some(have) = machine::read(r, ON, FILE)? else {
+        return Ok(());
+    };
+    let rule = opens(port);
+    let text = without(&have, port);
+    // Root's own look at what is loaded. The users behind the fence are asked
+    // nothing: each could hold up or end a question that runs as itself.
+    let list = root(&["nft", "list", "table", "inet", TABLE])?;
+    let is_shut = || machine::asked(r, ON, &list).is_some_and(|loaded| !loaded.contains(&rule));
+    let mut steps = Vec::new();
+    if text.trim_end() != have {
+        steps.push(machine::put_in(ON, &written(text))?);
+    }
+    if steps.is_empty() && is_shut() {
+        return Ok(());
+    }
+    steps.extend(loaded()?);
+    run_steps(r, &steps, say)?;
+    match is_shut() {
+        true => Ok(()),
+        false => Err("the network fence was loaded again and does not show it".to_owned()),
+    }
+}
+
+/// Whether the fence's file lets its users reach `port` of the host. The file is
+/// what each start of the container loads.
+pub(crate) fn has_open<R: Runner>(r: &R, port: u16) -> Built<bool> {
+    let rule = opens(port);
+    let text = machine::read(r, ON, FILE)?.unwrap_or_default();
+    Ok(text.lines().any(|line| line.ends_with(&rule)))
 }
 
 /// Whether the fence that is loaded now holds for each of `users`.
@@ -259,11 +336,13 @@ pub(crate) fn uid<R: Runner>(r: &R, user: &str) -> Built<u32> {
 
 /// The name a session of each of the workshop's factories reads its records
 /// by, beside that factory's, all of them the host's front, and a line for each factory whose records are
-/// elsewhere: its session does not reach them. A name in industry's own block
+/// elsewhere: its session does not reach them. One that is read over HTTPS has none:
+/// its session goes by the forwarder, wherever its MCP server is. A name in industry's own block
 /// of the container's hosts file is one of the front's, whatever address the
 /// bridge had when it was written: asked for, it would answer from there.
 pub(crate) fn records<R: Runner>(
     r: &R,
+    l: &Layout,
     s: &settings::Settings,
     bridge: IpAddr,
 ) -> (Vec<(String, String)>, Vec<String>) {
@@ -288,6 +367,7 @@ pub(crate) fn records<R: Runner>(
         });
         match found {
             Ok(found) => names.push((name.clone(), found)),
+            Err(_) if crate::read::is_https(l, name) => {}
             Err(why) => shut.push(format!(
                 "factory {name}: its session in the chat does not read the factory's records: \
                  {why}. Set MW_MCP_URL in factories/{name}/millwright.env to the factory's name \
@@ -301,8 +381,13 @@ pub(crate) fn records<R: Runner>(
 }
 
 /// The lines of [`records`] for the doctor.
-pub fn records_shut<R: Runner>(r: &R, s: &settings::Settings, bridge: IpAddr) -> Vec<String> {
-    records(r, s, bridge).1
+pub fn records_shut<R: Runner>(
+    r: &R,
+    l: &Layout,
+    s: &settings::Settings,
+    bridge: IpAddr,
+) -> Vec<String> {
+    records(r, l, s, bridge).1
 }
 
 const BEGIN: &str = "# industry workshop create: names behind the network fence";
@@ -356,6 +441,24 @@ pub(crate) fn hosts<R: Runner>(r: &R, bridge: IpAddr, names: &[String]) -> Built
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// [`shut`] finds the lines of a port in the text that
+    /// [`rules`] writes, and leaves what [`rules`] would write without it.
+    #[test]
+    fn a_port_is_taken_out_of_the_rules() {
+        let at = |port| SocketAddr::from((Ipv4Addr::new(192, 0, 2, 1), port));
+        let users = |ports: &[u16]| {
+            let users = [("one", 7), ("two", 8)];
+            let users = users.map(|(user, uid)| Fenced {
+                user: user.to_owned(),
+                uid,
+                to: ports.iter().map(|p| at(*p)).collect(),
+            });
+            rules(&users)
+        };
+        let text = without(&users(&[80, 8483, 18483]), 8483);
+        assert_eq!(text, users(&[80, 18483]));
+    }
 
     /// A block of before goes with its names, and
     /// every other line stays as it was.

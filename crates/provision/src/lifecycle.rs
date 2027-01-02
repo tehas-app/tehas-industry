@@ -17,10 +17,12 @@ use industry_loop::control::{ReadFrom, Stands};
 
 use crate::archive;
 use crate::create::{self, Runner, as_user, ids, install, run_steps, staging};
+use crate::cycles;
 use crate::hold::{self, Hold};
+use crate::incus::argv::stop_by_hand;
 use crate::incus::factory::{
     Backend, Factory, Output, first_said, installed_tehas, installed_tehas_script, no_program,
-    stop_by_hand,
+    no_user,
 };
 use crate::installed::{self, Install, Untold};
 use crate::layout::{Layout, as_root};
@@ -28,6 +30,7 @@ use crate::machines::{
     Did, Ended, Fault, Force, GuestCommand, Ids, MachineState, Machines, Note, Refusal, Run,
     Target, Who,
 };
+use crate::patch_line::{self, Beside};
 use settings::{FactoryChange, Locked};
 
 /// How long one `tehas drain --wait` waits. The backend's `RUN_TIMEOUT` covers
@@ -46,9 +49,15 @@ pub const DRAIN_FOR: Duration = Duration::from_secs(30 * 60);
 /// How often a drain says it still waits while the same cycles run.
 pub const STILL_EVERY: Duration = Duration::from_secs(5 * 60);
 
-/// How long a stop and a create wait for a poll of a drained factory to end:
-/// as long as tehas itself waits for one.
+/// How long a stop and a create wait for a drained factory to say which cycles
+/// run ([`UNSAID`]): as long as tehas itself waits for a poll.
 pub const POLL_FOR: Duration = Duration::from_secs(10 * 60);
+
+/// What a factory that is not drained and names no cycle leaves open. It is no
+/// word that none runs.
+const UNSAID: &str = "the factory cannot say yet which cycles run: a poll of it may hold the lock, a cycle may \
+     have ended without its record, or the folder of its cycles or its state store cannot be read \
+     (tehas drain on the factory names the next step)";
 
 /// The reason `tehas drain` gives its limit.
 const DRAINING: &str = "draining";
@@ -61,23 +70,10 @@ const DRAINING: &str = "draining";
 /// a factory file (AGENTS.md rule 1).
 const BY_UPGRADE: &str = "upgrade";
 
-/// The way out of an upgrade whose archive fails. Settings with [warehouse]
-/// and no [archive] do not load, so the two go together where both are.
-fn without_archive(settings: &settings::Settings) -> &'static str {
-    match settings.warehouse {
-        Some(_) => {
-            "To upgrade the factory without an archive, take [archive] and [warehouse] out of \
-             industry.toml, both, since [warehouse] alone does not load, and put both back after \
-             the upgrade: while they are out, no factory of this host is archived. The factory keeps the lines of its history, but tehas removes the logs \
-             of its cycles after seven days: archive again before that"
-        }
-        None => {
-            "To upgrade the factory without an archive, take [archive] out of industry.toml, and \
-             put it back after the upgrade: while it is out, no factory of this host is archived. The factory keeps the lines of its history, but tehas \
-             removes the logs of its cycles after seven days: archive again before that"
-        }
-    }
-}
+/// The way out of an upgrade whose archive fails.
+const WITHOUT_ARCHIVE: &str = "To upgrade the factory without an archive, take [archive] out of industry.toml, and \
+     put it back after the upgrade: while it is out, no factory of this host is archived. The factory keeps the lines of its history, but tehas \
+     removes the logs of its cycles after seven days: archive again before that";
 
 /// Whether `name`'s machine carries an upgrade's mark: `Ok(false)` when it
 /// carries none, and the failure when the mark does not read, kept apart
@@ -267,6 +263,28 @@ fn never_ran(f: &ReadFailure) -> bool {
     }
 }
 
+/// Whether the read failed because the machine has no such user: its create was
+/// cut before it made one, or the settings name another than the factory's.
+/// Nothing here tells the two apart, and a factory may work under the other name.
+fn user_gone(f: &ReadFailure) -> bool {
+    let (command, reason) = parts(f);
+    matches!(command, "tehas limit" | "tehas status") && no_user(reason)
+}
+
+/// Why a drain, a stop and a destroy do nothing on such a machine ([`user_gone`]),
+/// whatever cycles it shows: the factory cannot be drained. One way for each
+/// cause.
+fn no_user_there(project: Option<&str>, name: &str) -> String {
+    format!(
+        "the machine has no user of the name that [backend] user in industry.toml gives, so its \
+         factory cannot be asked; nothing was changed. Either the name is wrong: put it right and \
+         run this again. Or a create was cut before it made the user: where the machine is to go, \
+         stop it by hand ({}), which ends any cycle it runs, then destroy it (sudo industry \
+         factory destroy {name} --delete-disk)",
+        stop_by_hand(project, name)
+    )
+}
+
 /// The command a read of the factory failed on, and why: the first line of
 /// what the machine said, since words are looked for in it.
 fn parts(f: &ReadFailure) -> (&str, &str) {
@@ -288,62 +306,81 @@ fn program_gone(f: &ReadFailure) -> Option<&str> {
     no_program(reason).filter(|_| matches!(command, "tehas limit" | "tehas status"))
 }
 
-/// Why no cycle runs on a factory that answered [`never_ran`].
+/// What a factory lacks that answered [`never_ran`] and whose machine shows no
+/// cycle.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Idle {
+enum Lacks {
     /// Its machine holds no instance.
-    NoInstance,
-    /// Its machine holds an instance and no tehas program, and the user's
-    /// manager runs no cycle.
-    NoProgram,
+    Instance,
+    /// Its machine holds an instance and no tehas program.
+    Program,
 }
 
-impl Idle {
+impl Lacks {
     /// As a stop and a destroy say it once the machine is stopped or gone.
     fn said(self) -> &'static str {
         match self {
-            Idle::NoInstance => "its factory had no instance, so no cycle ran",
-            Idle::NoProgram => "its factory had no tehas program, and no cycle was running",
+            Lacks::Instance => "its factory had no instance, and the machine showed no cycle",
+            Lacks::Program => "its factory had no tehas program, and the machine showed no cycle",
         }
     }
 }
 
-/// Why no cycle runs on a factory that answered `f`, which [`never_ran`]
-/// took. A machine with an instance and no tehas program is one of two: its
-/// first create was cut after it pushed the instance and before `tehas
-/// setup` put the program in place, and no cycle ever ran; or it lost the
-/// program later, and a cycle started before that may still run. The user's
-/// manager tells them apart without the program ([`create::cycles_now`]). A
-/// cycle that runs, and no answer, are an error. Where `tehasbot` still
+/// What the factory lacks that answered `f`, which [`never_ran`] took, once its
+/// machine shows no cycle. Its words are no proof: one at work that lost its health
+/// file or its `instance.env` says the same, and so does one that works as
+/// another user than the settings name. A machine with an instance and no tehas
+/// program is one of two: its first create was cut after it pushed the instance
+/// and before `tehas setup` put the program in place, and no cycle ever ran; or
+/// it lost the program later, and a cycle started before that may still run. So
+/// the machine is asked, without the program ([`cycles::now`]). A cycle that
+/// runs, and no answer, are an error. Where `tehasbot` still
 /// stands, the factory's timer may start another cycle all the same, and
 /// without the program no drain keeps it from that
 /// (tehas-app/tehas-industry#3219).
-fn idle<R: Runner>(runner: &R, name: &str, f: &ReadFailure) -> Result<Idle, String> {
-    let Some(user) = program_gone(f) else {
-        return Ok(Idle::NoInstance);
+fn idle<R: Runner>(runner: &R, name: &str, f: &ReadFailure) -> Result<Lacks, String> {
+    let owner = program_gone(f);
+    let (gone, put_back, fails) = match owner {
+        Some(_) => (
+            "the machine runs and holds the factory's instance, but not its tehas program",
+            format!(
+                ", or put the program back first (sudo industry factory create {name}; one that \
+                 refuses the tag names the way)"
+            ),
+            "both fail",
+        ),
+        None => (
+            "the factory says that it never came up",
+            String::new(),
+            "that fails",
+        ),
     };
-    let gone = "the machine runs and holds the factory's instance, but not its tehas program";
+    let by_hand = stop_by_hand(runner.project(), name);
     let untold = |e: String| {
         format!(
             "{gone}, and whether a cycle runs cannot be told: {e}; nothing was changed. Run this \
-             again, or put the program back first (sudo industry factory create {name}; one that \
-             refuses the tag names the way). Where both fail and the machine is to go, stop it \
+             again{put_back}. Where {fails} and the machine is to go, stop it \
              ({}), which ends any cycle it runs, then destroy it (sudo industry factory destroy {name} --delete-disk)",
-            stop_by_hand(name)
+            by_hand
         )
     };
-    if !create::instance_there(runner, name, user).map_err(untold)? {
-        return Ok(Idle::NoInstance);
+    let instance = match owner {
+        Some(user) => create::instance_there(runner, name, user).map_err(untold)?,
+        None => false,
+    };
+    let cycles = cycles::now(runner, name).map_err(untold)?;
+    if !cycles.is_empty() {
+        return Err(format!(
+            "{gone}, and a cycle is still at work: {}; nothing was changed. Run this again once it \
+             has ended. To end it all the same, stop the machine by hand ({})",
+            cycles::named(&cycles),
+            by_hand
+        ));
     }
-    let cycles = create::cycles_now(runner, name, user).map_err(untold)?;
-    if cycles.is_empty() {
-        return Ok(Idle::NoProgram);
-    }
-    Err(format!(
-        "{gone}, and a cycle is still at work ({}); nothing was changed. Run this again once it \
-         has ended",
-        cycles.join(", ")
-    ))
+    Ok(match instance {
+        true => Lacks::Program,
+        false => Lacks::Instance,
+    })
 }
 
 /// A time as tehas writes and takes it.
@@ -454,29 +491,9 @@ fn person(reason: &str) -> String {
 
 const UNKNOWN_LIMIT: &str = "its limit is in a state industry does not know, and may hold the factory; a drain would replace it, so read `tehas limit` on the factory first";
 
-/// Drain the factory and wait until no cycle runs, for at most `bound`. The
-/// drain lasts until `undrain`, so stopping this command, or the bound
-/// passing, leaves it in place.
-pub async fn drain<B: Backend>(
-    backend: &B,
-    name: &str,
-    bound: Duration,
-    say: &mut impl FnMut(&str),
-) -> Result<(), String> {
-    // The backend alone cannot ask the machine about a program that is gone.
-    let idle = |f: &ReadFailure| match program_gone(f) {
-        Some(_) => Err(f.to_string()),
-        None => Ok(Idle::NoInstance),
-    };
-    drain_then(backend, name, bound, say, idle, &mut || {}, &mut || {})
-        .await
-        .map(|_| ())
-        .map_err(|e| e.undrain_named(name))
-}
-
 /// Why [`drain_then`] did not end drained.
 enum DrainStopped {
-    /// The wait ran out: the drain stands, and cycles still run.
+    /// The wait ended with the drain in place: cycles still run, or may.
     Waiting(String),
     Failed(String),
 }
@@ -505,20 +522,25 @@ impl From<String> for DrainStopped {
     }
 }
 
-/// `drain`, with `idle` to say why a factory that never came up runs no
-/// cycle ([`idle`]), and calling `asked` just before `tehas drain` first
+/// Drain the factory and wait until no cycle runs, for at most `bound`. The
+/// drain lasts until `undrain`, so stopping this command, or the bound
+/// passing, leaves it in place. The factory's word that it is drained counts
+/// once its machine shows no cycle either ([`cycles::now`]): while
+/// it shows one the wait goes on, and no answer ends it with the reason.
+///
+/// Calls `asked` just before `tehas drain` first
 /// runs, and `placed` once the factory holds the drain, before any wait:
 /// a drain cut off while it waits is still in place. Between the two the
 /// drain may stand or not: a run that failed or did not answer may have
 /// written the limit all the same. A limit that the loop would leave alone is
 /// named before that ([`replaces`]); the answer is the one with an end time
 /// that the drain replaced, for the undrain to name.
-async fn drain_then<B: Backend>(
+async fn drain_then<R: Runner, B: Backend>(
+    runner: &R,
     backend: &B,
     name: &str,
     bound: Duration,
     say: &mut impl FnMut(&str),
-    idle: impl Fn(&ReadFailure) -> Result<Idle, String>,
     placed: &mut impl FnMut(),
     asked: &mut impl FnMut(),
 ) -> Result<Option<Limit>, DrainStopped> {
@@ -528,18 +550,19 @@ async fn drain_then<B: Backend>(
     // cycle to drain. Any other answer that does not read keeps failing.
     let replaced = match Factory::new(backend, name).limit_read().await {
         Err(f) if never_ran(&f) => {
-            say(match idle(&f)? {
-                Idle::NoInstance => {
-                    "drained: the machine holds no instance yet, so no cycle runs and none \
-                     starts; create it again, or stop and destroy it"
+            say(match idle(runner, name, &f)? {
+                Lacks::Instance => {
+                    "drained: the factory says that it holds no instance yet, and the machine \
+                     shows no cycle; create it again, or stop and destroy it"
                 }
-                Idle::NoProgram => {
-                    "no cycle runs now, but the machine holds no tehas program, so it keeps no \
+                Lacks::Program => {
+                    "the machine shows no cycle now, but it holds no tehas program, so it keeps no \
                      drain; create it again, or stop and destroy it"
                 }
             });
             return Ok(None);
         }
+        Err(f) if user_gone(&f) => return Err(no_user_there(runner.project(), name).into()),
         Err(f) => return Err(f.to_string().into()),
         Ok(shown) => match held_by(&shown.limit) {
             Held::Person(reason) => return Err(person(&reason).into()),
@@ -551,11 +574,12 @@ async fn drain_then<B: Backend>(
         },
     };
     let began = tokio::time::Instant::now();
-    let mut last: Option<Vec<u64>> = None;
+    let mut last: Option<Option<String>> = None;
     let mut said_at = began;
     let mut first = true;
     asked();
     loop {
+        let round = tokio::time::Instant::now();
         let read = Factory::new(backend, name)
             .drain_wait_read(DRAIN_WAIT)
             .await;
@@ -571,35 +595,50 @@ async fn drain_then<B: Backend>(
             placed();
             first = false;
         }
-        if d.drained {
-            say("drained: no cycle runs, and none starts until undrain");
-            return Ok(replaced);
-        }
+        let running = if d.drained {
+            let units = cycles::now(runner, name).map_err(|e| {
+                DrainStopped::Waiting(format!(
+                    "the factory says that it is drained, but whether a cycle runs on its machine \
+                     cannot be told: {e}; the drain stays in place and no cycle was stopped"
+                ))
+            })?;
+            if units.is_empty() {
+                say("drained: no cycle runs, and none starts until undrain");
+                return Ok(replaced);
+            }
+            Some(cycles::named(&units))
+        } else {
+            (!d.running.is_empty()).then(|| issues(&d.running))
+        };
         let now = tokio::time::Instant::now();
         let waited = now - began;
         if waited >= bound {
+            let waited = minutes(waited);
+            let why = match running {
+                Some(running) => format!("{running} still running after {waited}"),
+                None => format!("after {waited} {UNSAID}"),
+            };
             return Err(DrainStopped::Waiting(format!(
-                "{} still running after {}: stopped waiting, but the drain stays in place \
-                 and no cycle was stopped",
-                issues(&d.running),
-                minutes(waited),
+                "{why}: stopped waiting, but the drain stays in place and no cycle was stopped"
             )));
         }
-        if last.as_ref() != Some(&d.running) {
-            say(&format!(
-                "draining; waiting for {} to finish",
-                issues(&d.running)
-            ));
-            last = Some(d.running);
+        if last.as_ref() != Some(&running) {
+            say(&match &running {
+                Some(running) => format!("draining; waiting for {running} to finish"),
+                None => format!("draining; {UNSAID}"),
+            });
+            last = Some(running);
             said_at = now;
         } else if now - said_at >= STILL_EVERY {
-            say(&format!(
-                "still waiting for {} after {}",
-                issues(&d.running),
-                minutes(waited)
-            ));
+            let waited = minutes(waited);
+            say(&match &running {
+                Some(running) => format!("still waiting for {running} after {waited}"),
+                None => format!("still waiting after {waited}: {UNSAID}"),
+            });
             said_at = now;
         }
+        // tehas may have answered at once, as where it had nothing to wait for.
+        tokio::time::sleep_until(round + Duration::from_secs(DRAIN_WAIT.into())).await;
     }
 }
 
@@ -619,11 +658,11 @@ pub async fn drain_held<R: Runner, B: Backend>(
 ) -> Result<(), String> {
     let mut kept = None;
     let done = drain_then(
+        runner,
         backend,
         name,
         bound,
         say,
-        |f| idle(runner, name, f),
         &mut || {
             kept = Some(hold::write(runner, name, note));
             drop(lock.take());
@@ -1125,8 +1164,8 @@ pub enum Stop {
 /// Refuse while `file` has a change that is not committed in the settings
 /// checkout, other than the tag `tag` that an upgrade is to write there: an
 /// earlier run may have written it, and there is nothing left to write.
-/// Industry never commits, so it refuses instead: `industry-pull` runs `git pull --ff-only`, and a checkout it cannot move is left as it
-/// is. The pull passes over a change here that is the one that comes in,
+/// Industry never commits, so it refuses instead: `industry-pull` only
+/// fast-forwards, and a checkout it cannot move is left as it is. The pull passes over a change here that is the one that comes in,
 /// and over no other: a second tag written over a first that waits for its
 /// merge would block every pull after that merge.
 fn checkout_is_clean<R: Runner>(
@@ -1314,20 +1353,16 @@ pub fn check_supported(tag: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Whether `tag` is a release newer than `known`, the tehas industry carries.
-/// Where one of the two is no release, a commit or a branch, there is no
-/// upper end.
-fn above_known(tag: &str, known: &str) -> bool {
-    create::at_or_past(tag, known) && !create::at_or_past(known, tag)
-}
-
 /// Refuse to move a factory to a `tag` newer than `known`, the tehas industry
 /// carries ([`Runner::kit_tag`]): the gateway answers a factory's calls by the
-/// lists of that one. Only a move asks this. A factory that runs a newer
-/// release keeps every other command, so it is no part of
-/// [`check_supported`].
-pub fn check_known(tag: &str, known: &str) -> Result<(), String> {
-    if above_known(tag, known) {
+/// lists of that one. A later patch of a final's minor passes where its
+/// `package` is to be looked at ([`patch_line::fits`]). Where one of the two is
+/// no release, a commit or a branch, there is no upper end. Only a move asks
+/// this. A factory that runs a newer release keeps every other command, so it
+/// is no part of [`check_supported`].
+pub fn check_known(tag: &str, known: &str, package: bool) -> Result<(), String> {
+    let beside = patch_line::beside(tag, known);
+    if beside == Beside::Past || beside == Beside::Patch && !package {
         return Err(format!(
             "tehas {tag} is newer than {known}, the newest release this industry knows; nothing \
              was changed. Industry first, then its factories: run sudo industry upgrade, to a \
@@ -1381,17 +1416,86 @@ async fn runs_what<R: Runner, B: Backend>(
 /// [`check_known`] of a create or an upgrade of `f` to `to`. A factory that
 /// runs `to` already is not moved: both commands are its repair, and go on. The
 /// refusal names what goes on without another industry, where something does.
+/// `package` says whether the release's own package is looked at before
+/// anything changes ([`refuse_misfit`]).
 async fn refuse_unknown<R: Runner, B: Backend>(
     runner: &R,
     backend: &B,
     settings: &settings::Settings,
     f: &settings::Factory,
     to: &str,
+    package: bool,
 ) -> Result<(), String> {
-    let (name, known) = (&f.name, runner.kit_tag());
-    let Err(e) = check_known(to, known) else {
+    match check_known(to, runner.kit_tag(), package) {
+        Ok(()) => Ok(()),
+        Err(e) => unless_it_runs(runner, backend, settings, f, to, e).await,
+    }
+}
+
+/// Refuse a move of `f` to `to`, whose checked package lies in `dir`, that the
+/// gateway or this industry of version `own` is too old for. As
+/// [`refuse_unknown`], a factory that runs `to` already goes on. So does one
+/// that goes back to a release before the carried one, or that does not say what
+/// it runs: a way back is not cut off for a question that its gateway will not
+/// answer, and that is said.
+async fn refuse_misfit<R: Runner, B: Backend>(
+    runner: &R,
+    backend: &B,
+    settings: &settings::Settings,
+    f: &settings::Factory,
+    to: &str,
+    (dir, own): (&Path, &str),
+    say: &mut impl FnMut(&str),
+) -> Result<(), Stop> {
+    let known = runner.kit_tag();
+    if patch_line::beside(to, known) == Beside::Same {
+        return Ok(());
+    }
+    let tarball = create::checked_tarball(dir, to)
+        .map_err(|e| Stop::Failed(format!("check tehas {to}: {e}")))?;
+    let lists = port_site::entry::SHIPPED_LIST;
+    let Err(why) = patch_line::fits(&tarball, to, known, own, lists) else {
         return Ok(());
     };
+    if patch_line::beside(to, known) == Beside::Before {
+        let goes_up = match runs_what(runner, backend, settings, f, to).await {
+            Runs::Release(runs) if runs == to => return Ok(()),
+            Runs::Release(runs) => create::before(&runs, to),
+            Runs::None => true,
+            Runs::Stopped | Runs::Unread(_) => false,
+        };
+        if !goes_up {
+            say(&format!("{}: {why}. The way back goes on", f.name));
+            return Ok(());
+        }
+    }
+    let e = patch_line::industry_first(&why, to);
+    unless_it_runs(runner, backend, settings, f, to, e)
+        .await
+        .map_err(Stop::Settings)
+}
+
+/// Whether the package of `tag` is looked at before a factory is moved to it.
+/// The plugin of a release before the carried one asks the gateway only where
+/// `words` open the adapter upstream.
+fn wants_package(tag: &str, known: &str, words: &[&str]) -> bool {
+    match patch_line::beside(tag, known) {
+        Beside::Same | Beside::Past => false,
+        Beside::Before => words.contains(&factory_api::ADAPTER_UPSTREAM),
+        Beside::Patch => true,
+    }
+}
+
+/// The refusal `e` of a move of `f` to `to`, unless `f` runs `to` already.
+async fn unless_it_runs<R: Runner, B: Backend>(
+    runner: &R,
+    backend: &B,
+    settings: &settings::Settings,
+    f: &settings::Factory,
+    to: &str,
+    e: String,
+) -> Result<(), String> {
+    let (name, known) = (&f.name, runner.kit_tag());
     let way = match runs_what(runner, backend, settings, f, to).await {
         Runs::Release(runs) if runs == to => return Ok(()),
         Runs::Release(runs) if create::before(&runs, known) => {
@@ -1412,12 +1516,12 @@ async fn refuse_unknown<R: Runner, B: Backend>(
 }
 
 /// What `industry settings check` notes of each factory whose tag is newer
-/// than the tehas industry carries, in name order. It refuses nothing: the
-/// factory may run that release already.
+/// than the tehas industry carries, and no patch of its minor, in name order.
+/// It refuses nothing: the factory may run that release already.
 pub fn unknown(s: &settings::Settings) -> Vec<String> {
     s.factories
         .iter()
-        .filter(|(_, f)| above_known(&f.tag, PULLED))
+        .filter(|(_, f)| patch_line::beside(&f.tag, PULLED) == Beside::Past)
         .map(|(name, f)| {
             format!(
                 "factories/{name}/factory.toml: factory {name}'s tehas {tag} is newer than \
@@ -1529,10 +1633,13 @@ pub async fn create_factory<R: Runner, B: Backend>(
         name,
         industry_version,
     } = target;
+    let settings::Backend::Incus { source, .. } = &settings.backend;
+    let from_release = matches!(source, settings::Source::Release { .. });
+    let mut checked = None;
     if let Some(f) = settings.factories.get(name) {
         let words = runner.kit_words();
         check_supported(&f.tag).map_err(|e| Stop::Settings(format!("{name}: {e}")))?;
-        refuse_unknown(runner, backend, settings, f, &f.tag)
+        refuse_unknown(runner, backend, settings, f, &f.tag, from_release)
             .await
             .map_err(Stop::Settings)?;
         create::refuse_pair(f, &words, &f.tag).map_err(Stop::Settings)?;
@@ -1541,12 +1648,40 @@ pub async fn create_factory<R: Runner, B: Backend>(
         crate::plugin_pins::refuse_own_cap(f, &f.tag).map_err(Stop::Settings)?;
         crate::plugin_pins::hold(runner, (settings, repo), f, &words, &[&f.tag], say)
             .map_err(Stop::Settings)?;
+        // The package that has to be looked at is fetched before the create
+        // asks anything else of the machine, and the create installs from the
+        // same files. A patch comes before the question for a drain, so that
+        // nobody drains for a create that is then refused; of a release
+        // before the carried one that question, which costs nothing, is first.
+        let look = match source {
+            settings::Source::Release { repo } => {
+                wants_package(&f.tag, runner.kit_tag(), &words).then_some(repo)
+            }
+            settings::Source::Checkout { .. } => None,
+        };
+        let is_patch = patch_line::beside(&f.tag, runner.kit_tag()) == Beside::Patch;
+        let of = (settings, f, industry_version);
+        if let Some(repo) = look.filter(|_| is_patch) {
+            checked = Some(looked_at(runner, backend, of, repo, say).await?);
+        }
         restart_takes_a_drain(runner, backend, settings, name, say)
             .await
             .map_err(Stop::Failed)?;
+        if let Some(repo) = look.filter(|_| !is_patch) {
+            checked = Some(looked_at(runner, backend, of, repo, say).await?);
+        }
     }
-    create::create(runner, settings, repo, secrets, name, industry_version, say)
-        .map_err(Stop::Failed)?;
+    let from = checked.as_ref().map(|(_, dir)| dir.as_path());
+    create::create(
+        runner,
+        settings,
+        repo,
+        secrets,
+        name,
+        (industry_version, from),
+        say,
+    )
+    .map_err(Stop::Failed)?;
     if let Some(f) = settings.factories.get(name) {
         installed::done(runner, name, &f.tag, say);
     }
@@ -1590,7 +1725,9 @@ fn drained_since_the_start<R: Runner>(
         return Ok(());
     }
     let why = match limit_on(runner, m).map(|l| (held_by(&l), l.cycles)) {
-        Ok((Held::Drain, Some(0))) => return Ok(()),
+        Ok((Held::Drain, Some(0))) => {
+            return cycles::none_run(runner, name);
+        }
         Ok((Held::Drain, _)) => "its drain lets cycles start".to_owned(),
         Ok((Held::No, _)) => "it holds no drain".to_owned(),
         Ok((Held::Person(reason), _)) => person(&reason),
@@ -1603,6 +1740,18 @@ fn drained_since_the_start<R: Runner>(
          (sudo industry factory drain {name}), which waits for its cycles, then create it (sudo \
          industry factory create {name}) and undrain it (sudo industry factory undrain {name})"
     ))
+}
+
+/// Whether nobody works on the machine `m`: it has no factory yet, or
+/// industry's drain holds it and no cycle runs. A question that is not answered
+/// is an error: a cycle may run.
+pub(crate) fn at_rest<R: Runner>(runner: &R, m: &create::Machine<'_>) -> Result<bool, String> {
+    if !create::path_there(runner, m.name, &installed_tehas(&m.home()))? {
+        return Ok(true);
+    }
+    let limit = limit_on(runner, m)?;
+    let drained = matches!(held_by(&limit), Held::Drain) && limit.cycles == Some(0);
+    Ok(drained && cycles::now(runner, m.name)?.is_empty())
 }
 
 /// The release that the factory on the machine `m` says it runs, asked from
@@ -1729,8 +1878,18 @@ async fn restart_takes_a_drain<R: Runner, B: Backend>(
         return Ok(());
     };
     match drained(runner, backend, name, say).await {
+        // Only this create puts a program back that is gone, and the restart
+        // asks for the cycles itself, right before.
+        Ok(Drained::Never(f)) if program_gone(&f).is_none() => idle(runner, name, &f)
+            .map(|_| ())
+            .map_err(|e| format!("{name}: {e}")),
         Ok(Drained::Ran | Drained::Never(_)) => Ok(()),
         Err(NotDrained::Poll(e)) => Err(format!("{name}: {e}")),
+        Err(NotDrained::Machine(e)) => Err(format!(
+            "{name}: this create restarts {unit}, the systemd manager of the factory's user, \
+             which ends every cycle it runs; nothing was changed. The factory says that it is \
+             drained, but {e}"
+        )),
         Err(NotDrained::Held { why: e, .. }) => Err(format!(
             "{name}: this create restarts {unit}, the systemd manager of the factory's user, \
              which ends every cycle it runs, and the factory is not drained: {e}; nothing was \
@@ -1895,7 +2054,9 @@ pub async fn upgrade<R: Runner, B: Backend>(
     // Before any other question: a move to a newer tag than industry knows is
     // refused whatever else the settings lack.
     let to = tag.unwrap_or(&f.tag);
-    refuse_unknown(runner, backend, settings, f, to)
+    let settings::Backend::Incus { source, .. } = &settings.backend;
+    let has_package = !target.no_drain && matches!(source, settings::Source::Release { .. });
+    refuse_unknown(runner, backend, settings, f, to, has_package)
         .await
         .map_err(|e| ways_out(runner, repo, name, to, e))?;
     // The upgrade pushes instance.env before the release's console can check
@@ -1940,13 +2101,10 @@ pub async fn upgrade<R: Runner, B: Backend>(
     } else {
         runner.kit_words()
     };
-    // The archive job's settings before anything is written or asked: a
-    // warehouse with no key, or an archive directory that is not there,
-    // would stop the upgrade later, after the drain (AGENTS.md rule 2).
-    let job = archive::Job::new(settings, Some(target.secrets)).map_err(|e| match e {
-        archive::Unready::Settings(e) => Stop::Settings(e),
-        archive::Unready::Failed(e) => Stop::Failed(e),
-    })?;
+    // The archive job's directory before anything is written or asked: one
+    // that is not there would stop the upgrade later, after the drain
+    // (AGENTS.md rule 2).
+    let job = archive::Job::new(settings).map_err(Stop::Failed)?;
     let newest;
     let tag = match (tag, &settings.backend) {
         (
@@ -1960,8 +2118,9 @@ pub async fn upgrade<R: Runner, B: Backend>(
             match &newest {
                 Some(newest) => {
                     say(&format!("the factory says {newest} is the newest release"));
-                    refuse_unknown(runner, backend, settings, f, newest)
+                    refuse_unknown(runner, backend, settings, f, newest, has_package)
                         .await
+                        .map_err(|e| patch_of_the_line(e, name, newest, runner.kit_tag()))
                         .map_err(|e| ways_out(runner, repo, name, newest, e))?;
                     Some(newest.as_str())
                 }
@@ -2197,10 +2356,11 @@ pub async fn upgrade<R: Runner, B: Backend>(
                 bot_login = Some(login);
             }
         }
-        // Only what the install is to use: its root step of the
-        // release, which is due when the upstream is given or the kit's
-        // words open the adapter upstream.
-        let (work, dir) = if words.contains(&factory_api::ADAPTER_UPSTREAM)
+        // What the install is to use: its root step of the release, which is
+        // due when the upstream is given or the kit's words open the adapter
+        // upstream. A package that has to be looked at is fetched too.
+        let (work, dir) = if wants_package(to_now, runner.kit_tag(), &words)
+            || words.contains(&factory_api::ADAPTER_UPSTREAM)
             || create::upstream_push(settings, f, &words, tag.unwrap_or(&f.tag))
                 .map_err(Stop::Settings)?
                 .is_some()
@@ -2212,23 +2372,14 @@ pub async fn upgrade<R: Runner, B: Backend>(
                 } => repo,
                 _ => unreachable!("the match above names the release source"),
             };
-            let guard = create::Scratch::new(name)
-                .map_err(|e| Stop::Failed(format!("a scratch directory: {e}")))?;
-            let made = guard.0.join(create::RELEASE_FOLDER);
-            std::fs::create_dir(&made)
-                .map_err(|e| Stop::Failed(format!("{}: {e}", made.display())))?;
-            // The release is read as a stranger through the child host
-            // the runner opens: no token travels, and the fetch reads, it
-            // does not mint.
-            create::fetch_release(
-                runner,
-                release_repo,
-                tag.unwrap_or(&f.tag),
-                &made,
-                &mut reads,
-                say,
-            )
-            .map_err(Stop::Failed)?;
+            let (guard, made) = fetched(runner, release_repo, name, to_now, &mut reads, say)?;
+            let checked = (made.as_path(), target.industry_version);
+            refuse_misfit(runner, backend, settings, f, to_now, checked, say)
+                .await
+                .map_err(|stop| match stop {
+                    Stop::Settings(e) => ways_out(e),
+                    other => other,
+                })?;
             (Some(guard), Some(made))
         } else {
             (None, None)
@@ -2414,6 +2565,62 @@ pub async fn upgrade<R: Runner, B: Backend>(
         }
     }
     done
+}
+
+/// The release of `f`'s settings, fetched for its create by an industry of
+/// version `own` and not refused ([`refuse_misfit`]).
+async fn looked_at<R: Runner, B: Backend>(
+    runner: &R,
+    backend: &B,
+    (settings, f, own): (&settings::Settings, &settings::Factory, &str),
+    release_repo: &str,
+    say: &mut impl FnMut(&str),
+) -> Result<(create::Scratch, std::path::PathBuf), Stop> {
+    let mut reads = crate::releases::FirstReads::before_a_change(runner);
+    let (work, dir) = fetched(runner, release_repo, &f.name, &f.tag, &mut reads, say)?;
+    refuse_misfit(runner, backend, settings, f, &f.tag, (&dir, own), say).await?;
+    Ok((work, dir))
+}
+
+/// The release `tag` of tehas, fetched and checked into a folder of this run's
+/// own, which goes with the first of the two. It is read as a stranger through
+/// the child host the runner opens: no token travels, and the fetch reads, it
+/// does not mint.
+fn fetched<R: Runner>(
+    runner: &R,
+    release_repo: &str,
+    name: &str,
+    tag: &str,
+    reads: &mut crate::releases::FirstReads<'_, R>,
+    say: &mut impl FnMut(&str),
+) -> Result<(create::Scratch, std::path::PathBuf), Stop> {
+    let guard = create::Scratch::new(name)
+        .map_err(|e| Stop::Failed(format!("a scratch directory: {e}")))?;
+    let made = guard.0.join(create::RELEASE_FOLDER);
+    std::fs::create_dir(&made).map_err(|e| Stop::Failed(format!("{}: {e}", made.display())))?;
+    create::fetch_release(runner, release_repo, tag, &made, reads, say).map_err(Stop::Failed)?;
+    Ok((guard, made))
+}
+
+/// The refusal `e` of an upgrade without `--tag` to `newest`, with the way that
+/// stays open where `newest` is of a later minor than `known`, a final: a patch
+/// of the minor that industry carries.
+fn patch_of_the_line(e: String, name: &str, newest: &str, known: &str) -> String {
+    let tag = queue::milestone::Tag::parse;
+    match (tag(newest), tag(known)) {
+        (Some(newest), Some(known)) if known.pre.is_none() => {
+            let (new, line) = (newest.version, known.version);
+            if (new.major, new.minor) <= (line.major, line.minor) {
+                return e;
+            }
+            let (x, y) = (line.major, line.minor);
+            format!(
+                "{e}. A later patch of tehas {x}.{y}, where one is out, wants no other industry: \
+                 sudo industry factory upgrade {name} --tag v{x}.{y}.N, with its number"
+            )
+        }
+        _ => e,
+    }
 }
 
 /// The refusal `e` of an upgrade of `name` to `to`, before its bump. A factory
@@ -2763,8 +2970,7 @@ fn plugins_left_off<R: Runner>(runner: &R, settings: &settings::Settings, name: 
 /// before the move, and a run that fails stops the upgrade there: a release
 /// that raises the analytics' schema starts an empty file, and a move that
 /// lost the history cannot be undone (spec, "The analytics copy",
-/// "Upgrades"). A warehouse that only did not take the copy is no failure:
-/// the copy waits in the archive. The caller's clock comes with the job and
+/// "Upgrades"). The caller's clock comes with the job and
 /// is read after the drain, just before the archive: its seconds name the
 /// analytics copy, and a drain can wait up to [`DRAIN_FOR`], so a time read
 /// before it would be too early.
@@ -2872,7 +3078,14 @@ async fn move_at<R: Runner, B: Backend>(
             let all = pre
                 .map(|p| p.tokens.clone())
                 .ok_or_else(|| format!("{name}: the upgrade carried no tokens of its own"))?;
-            Some(create::upgrade_tokens(settings, f, &all, industry_version)?)
+            Some(create::upgrade_tokens(
+                settings,
+                f,
+                &all,
+                industry_version,
+                from.as_deref(),
+                &runner.kit_words(),
+            )?)
         }
         _ => None,
     };
@@ -3011,11 +3224,11 @@ async fn move_at<R: Runner, B: Backend>(
         let mut asked = false;
         let drain = async {
             drain_then(
+                runner,
                 backend,
                 name,
                 DRAIN_FOR,
                 say,
-                |f| idle(runner, name, f),
                 &mut || placed = true,
                 &mut || asked = true,
             )
@@ -3069,12 +3282,21 @@ async fn move_at<R: Runner, B: Backend>(
         Some((job, clock)) => {
             say("archive before the upgrade");
             let now = u64::try_from(clock()).unwrap_or(0);
-            archive::archive(runner, &m, &job.dir, now, job.post().as_ref(), say).map_err(|e| {
-                let without = without_archive(settings);
-                format!("the archive before the upgrade: {e}. {without}{stays}")
+            archive::archive(runner, &m, job, now, say).map_err(|e| {
+                format!("the archive before the upgrade: {e}. {WITHOUT_ARCHIVE}{stays}")
             })?;
         }
         None => say("no [archive] in industry.toml: nothing is archived before the upgrade"),
+    }
+    // The archive takes its time, and the drain keeps only the dispatcher from
+    // a start: a person may have started a cycle's unit since.
+    if !no_drain {
+        cycles::none_run(runner, name).map_err(|e| {
+            format!(
+                "{e}; the upgrade stops before it moves the factory, and the same upgrade \
+                     again waits for its cycles by itself{stays}"
+            )
+        })?;
     }
     // From here on the machine changes, and the tag it reports soon says
     // nothing of the install: the record does, whoever set the drain.
@@ -3237,6 +3459,21 @@ async fn move_at<R: Runner, B: Backend>(
                 begun(to, &stays)?;
                 stays = stays_if(back);
                 same_again.store(back, Ordering::Relaxed);
+            }
+        }
+        // A release that offers no read interface has no unit to stop, or one that
+        // it does not run.
+        if from.as_deref().is_some_and(create::has_reads) && create::before_the_reads(to) {
+            let words =
+                argv_owners::systemd_user_argv("disable", &["--now"], &[factory_read::UNIT]);
+            let off = as_user(&m, ids, &m.home(), "stop the factory's read server", &words)
+                .and_then(|step| run_steps(runner, &[step], say));
+            if let Err(e) = off {
+                say(&format!(
+                    "{e}; {to} offers no read interface, so its health may warn of that unit \
+                     until, as the factory's user, systemctl --user disable --now {}",
+                    factory_read::UNIT
+                ));
             }
         }
         // tehas update downloads the release with gh, signed in as the bot.
@@ -3645,10 +3882,9 @@ fn clear_staging<R: Runner>(runner: &R, name: &str, home: &str) -> Result<Option
 /// its own words say it never came up.
 enum Drained {
     Ran,
-    /// A machine whose create stopped before the instance was pushed, or
-    /// in the install before tehas was in the factory user's home: no
-    /// cycle can run on it, so a stop has nothing to wait for. With the
-    /// failure that said so, for [`idle`].
+    /// In its words, a machine whose create stopped before the instance was
+    /// pushed, or in the install before tehas was in the factory user's home.
+    /// With the failure that said so, for [`idle`], which asks the machine.
     Never(ReadFailure),
 }
 
@@ -3660,9 +3896,12 @@ enum NotDrained {
     /// `drain` refuses it with, which the create follows with its own
     /// advice.
     Held { stop: String, why: String },
-    /// The factory is drained, and a poll of it that still runs may yet
-    /// start a cycle: the bound is over, or the command was interrupted.
+    /// The factory is drained, and could not say which cycles run
+    /// ([`UNSAID`]): the bound is over, or the command was interrupted.
     Poll(String),
+    /// The factory is drained, and its machine shows a cycle or did not say
+    /// ([`cycles::none_run`]).
+    Machine(String),
     /// No drain held, a cycle that still runs, or a read that failed.
     Not(String),
 }
@@ -3672,36 +3911,44 @@ impl NotDrained {
     fn line(self) -> String {
         match self {
             NotDrained::Held { stop, .. } => stop,
-            NotDrained::Poll(e) | NotDrained::Not(e) => e,
+            NotDrained::Poll(e) | NotDrained::Machine(e) | NotDrained::Not(e) => e,
         }
     }
 }
 
 /// Fail unless the factory holds a drain and no cycle runs. A factory that
 /// answers with its own words for a machine that never came up ([`never_ran`])
-/// is not refused: it has no cycles to wait for. The cycles are read with
+/// is not refused here: [`idle`] asks its machine. The cycles are read with
 /// `tehas drain`, which places the drain it reports, so it is asked only of
 /// a factory that holds industry's own drain already ([`held_by`]): a
 /// person's lasting limit, cycles 0 or not, and one in a state industry
-/// does not know are refused, and never replaced. While a poll of the factory
-/// runs, the cycles cannot be told: it is asked again, as the drain does, for
-/// at most [`POLL_FOR`]. A cycle that runs is not waited for.
+/// does not know are refused, and never replaced. While the factory cannot say
+/// which cycles run ([`UNSAID`]), it is asked again, as the drain does, for
+/// at most [`POLL_FOR`]. A cycle that runs is not waited for. The factory's
+/// word that none runs counts once its machine names none either, asked last
+/// ([`cycles::now`]): what follows may end every cycle there.
 async fn drained<R: Runner, B: Backend>(
     runner: &R,
     backend: &B,
     name: &str,
     say: &mut impl FnMut(&str),
 ) -> Result<Drained, NotDrained> {
-    match Factory::new(backend, name).status_read().await {
-        Err(f) if never_ran(&f) => return Ok(Drained::Never(f)),
-        Err(f) => return Err(NotDrained::Not(f.to_string())),
-        Ok(_) => {}
+    let unread = |f: ReadFailure| match f {
+        f if never_ran(&f) => Ok(Drained::Never(f)),
+        f if user_gone(&f) => Err(NotDrained::Not(no_user_there(runner.project(), name))),
+        f => Err(NotDrained::Not(f.to_string())),
+    };
+    if let Err(f) = Factory::new(backend, name).status_read().await {
+        return unread(f);
     }
     // The status's limit is the last poll's, older than a drain placed a
     // moment ago: `tehas limit` reads the one held now. tehas drain cannot
-    // say it, as it places the drain it reports. Past the status read, no
-    // failure of either is the never-ran shape.
-    let now = limit(backend, name).await.map_err(NotDrained::Not)?;
+    // say it, as it places the drain it reports. A factory that lost its
+    // `instance.env` alone says here that it never came up.
+    let now = match Factory::new(backend, name).limit_read().await {
+        Ok(shown) => shown.limit,
+        Err(f) => return unread(f),
+    };
     // Only tehas drain's own limit is a drain. A person's lasting limit of
     // 0 cycles holds the factory too, but tehas drain below would replace
     // it, and the stop would then hold the factory as drained unasked.
@@ -3739,7 +3986,9 @@ async fn drained<R: Runner, B: Backend>(
             .await
             .map_err(|f| NotDrained::Not(f.to_string()))?;
         if d.drained {
-            return Ok(Drained::Ran);
+            return cycles::none_run(runner, name)
+                .map(|()| Drained::Ran)
+                .map_err(NotDrained::Machine);
         }
         if !d.running.is_empty() {
             return Err(NotDrained::Not(format!(
@@ -3747,15 +3996,15 @@ async fn drained<R: Runner, B: Backend>(
                 issues(&d.running)
             )));
         }
-        // Not drained and no cycle: a poll had its lock for the whole wait.
+        // Not drained and no cycle named ([`UNSAID`]).
         let waited = began.elapsed();
         let why = if runner.interrupted() {
-            "interrupted while a poll of the factory runs".to_owned()
+            format!("interrupted: {UNSAID}")
         } else if waited >= POLL_FOR {
-            format!("a poll of the factory still runs after {}", minutes(waited))
+            format!("after {} {UNSAID}", minutes(waited))
         } else {
             if !told {
-                say("a poll of the factory runs; waiting for it to end");
+                say(&format!("{UNSAID}; waiting for its answer"));
                 told = true;
             }
             // tehas may answer at once, as where it cannot ask for the lock.
@@ -3764,7 +4013,7 @@ async fn drained<R: Runner, B: Backend>(
             continue;
         };
         return Err(NotDrained::Poll(format!(
-            "{why}: nothing was changed, and the factory stays drained; run the same command again"
+            "{why}; nothing was changed, and the factory stays drained: run the same command again"
         )));
     }
 }
@@ -3920,21 +4169,22 @@ pub async fn destroy<R: Runner, B: Backend>(
             Ok(())
         }
         Shape::There(Machine::Running) => {
-            // The status words say the dispatcher never ran; only the
-            // limit read proves there is no instance at all, and so no
-            // cycle that could be running; where the program is gone, the
-            // user's manager says that none runs. Only when both answer their
-            // shape is the machine forced away; otherwise the delete is
-            // asked without force and the port keeps a running machine.
+            // The status words say the dispatcher never ran, and the limit read
+            // that there is no instance at all. Only when both answer their
+            // shape, and the machine names no cycle, is it forced away;
+            // otherwise the delete is asked without force and the port keeps a
+            // running machine.
             let t = found(name)?;
             match Factory::new(backend, name).status_read().await {
+                Err(f) if user_gone(&f) => Err(no_user_there(runner.project(), name)),
                 Err(f) if never_ran(&f) => {
-                    let idle = idle(runner, name, &f)?;
                     let proved = matches!(
                         Factory::new(backend, name).limit_read().await,
                         Err(l) if never_ran(&l)
                     );
                     if proved {
+                        // Asked last: the force ends whatever runs there.
+                        let idle = idle(runner, name, &f)?;
                         let did = delete(runner, &t, Force::Yes, say);
                         match did {
                             Ok(()) => {

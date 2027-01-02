@@ -10,6 +10,10 @@ use crate::ticket::{AWAITING_MERGE, NEEDS_PERSON, REFRESHING, RUNNING};
 /// The prefixes titles carried before the labels; they come off and are
 /// never written.
 const OLD_PREFIXES: [&str; 3] = ["WIP: ", "HALT: ", "STUCK: "];
+/// What a branch of the factory's own is called before its issue's number and nothing after it:
+/// a lean cycle's, by the driver, and the draft of what a stopped cycle left (`tehas finish`).
+const OWN_BRANCHES: [&str; 2] = ["lean/issue-", "finish/issue-"];
+/// The branch of a cycle before tehas 2.4, which may have words after the number.
 const CYCLE_BRANCH: &str = "feature/issue-";
 
 /// The labels a pull request's state is said with. Only these are added or
@@ -93,12 +97,16 @@ pub fn bare(title: &str) -> &str {
     bare
 }
 
-/// The issue a cycle's branch names: `feature/issue-<n>` or
-/// `feature/issue-<n>-<words>`.
+/// The issue that a branch of the factory's own names: `lean/issue-<n>` and `finish/issue-<n>`,
+/// which take no words, or `feature/issue-<n>` and `feature/issue-<n>-<words>`, the names before
+/// tehas 2.4. A number as the factory writes one, so none that begins with a zero.
 pub fn issue_of(head: &str) -> Option<u64> {
-    let rest = head.strip_prefix(CYCLE_BRANCH)?;
-    let digits = rest.split('-').next()?;
-    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+    let own = OWN_BRANCHES.iter().find_map(|b| head.strip_prefix(b));
+    let digits = match own {
+        Some(rest) => rest,
+        None => head.strip_prefix(CYCLE_BRANCH)?.split('-').next()?,
+    };
+    if digits.is_empty() || digits.starts_with('0') || !digits.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
     digits.parse().ok()

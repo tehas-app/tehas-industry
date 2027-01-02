@@ -3,7 +3,7 @@
 
 use std::time::{Duration, Instant};
 
-use bounded::{Kill, Out, no_answer, run};
+use bounded::{Kill, Out, no_answer, run, run_until_silent};
 
 use super::support;
 
@@ -43,8 +43,8 @@ fn the_input_reaches_the_child() {
     assert!(ran.status.success(), "{ran:?}");
 }
 
-/// The rule of the post to the warehouse: a child that ends before taking
-/// any of a large input breaks the pipe, and its own exit is the answer.
+/// The rule of a large input: a child that ends before taking any of it
+/// breaks the pipe, and its own exit is the answer.
 #[test]
 fn a_child_that_ends_without_taking_its_input_still_gives_its_status() {
     let d = support::dir("unwiped");
@@ -190,4 +190,37 @@ fn a_streamed_run_keeps_nothing_but_the_status() {
     assert_eq!(ran.status.code(), Some(5));
     assert!(ran.stdout.is_empty() && ran.stderr.is_empty());
     assert_eq!(ran.last_line, None);
+}
+
+/// [`run_until_silent`] of `body`, with a second of silence.
+fn until_silent(body: &str) -> Result<bounded::Ran, bounded::Fail> {
+    let d = support::dir("silent");
+    let mut c = d.script("run", body);
+    let silence = Duration::from_secs(1);
+    run_until_silent("talker", &mut c, silence, Kill::Child, 1 << 10)
+}
+
+#[test]
+fn a_program_that_still_prints_is_not_ended_at_the_limit() {
+    for body in [
+        "for i in 1 2 3 4 5 6; do echo line $i; sleep 0.4; done; exit 3",
+        "for i in 1 2 3 4 5; do echo err $i >&2; sleep 0.4; done; echo line 6; exit 3",
+    ] {
+        let ran = until_silent(body).unwrap();
+        assert_eq!(ran.status.code(), Some(3));
+        assert!(ran.stdout.ends_with(b"line 6\n"));
+    }
+}
+
+/// What came before the silence is kept, half a line too, and the program is
+/// not waited for to its own end.
+#[test]
+fn a_program_that_goes_silent_is_ended_and_what_it_said_stays() {
+    let began = std::time::Instant::now();
+    let fail = until_silent("echo one; printf half; echo err >&2; exec sleep 15").unwrap_err();
+    assert!(fail.timed_out);
+    assert_eq!(fail.why, "talker: no answer in 1s");
+    assert_eq!(fail.stdout, b"one\nhalf");
+    assert_eq!(fail.stderr, b"err\n");
+    assert!(began.elapsed() < Duration::from_secs(10));
 }

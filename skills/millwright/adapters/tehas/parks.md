@@ -52,7 +52,8 @@ Try in this order.
    verdict.
 4. Run the failing test on current main. A pass means a stale base (#595) or
    a host-only failure.
-5. Take the cycle's branch, `feature/issue-<N>-...`, into a clone of your own, as the factory's manual says
+5. Take the cycle's branch, `lean/issue-<N>` (`feature/issue-<N>-...` before
+   tehas 2.4), into a clone of your own, as the factory's manual says
    (Troubleshooting, "Taking work out of a kept workspace"), and read it
    there: files outside the paths, an empty diff, or a committed scratch
    file. What was never committed is read as plain files.

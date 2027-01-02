@@ -1,10 +1,10 @@
-//! What the calls and the pages of every factory say to whom: a factory whose
+//! What the calls of every factory say to whom: a factory whose
 //! repository somebody may not read is in none of them, by its name, by its
 //! numbers or in a text of another. Every text of a factory here has the
 //! factory's name in it, and each type of the board is written out whole, so
 //! that a field that is new does not compile before it is looked at.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -16,9 +16,10 @@ use serde_json::{Value, json};
 use tehas_ports::fake::{FakeSite, Fault, World};
 use tehas_ports::{AccountKind, Actor, Outcome, PersonKey, Site, Standing};
 use tokio::io::{AsyncRead, AsyncWrite};
-use tokio::net::{TcpStream, UnixStream};
+use tokio::net::UnixStream;
 use wire::{alerts, disk, refreshes};
-use workshop_auth::{Auth, Person, Sites};
+use workshop::Moment;
+use workshop_auth::{Person, Sites};
 use workshop_sync::obeya::ObeyaAccess;
 use workshop_sync::ticket_chat::Setup;
 use workshop_sync::{Act, Known};
@@ -27,7 +28,6 @@ use crate::inside::{Workshop, own_uid};
 use crate::inside_calls::routes;
 use crate::ports_fake::PersonSite;
 use crate::ports_forward::{Hooks, PassSite};
-use crate::route_snapshots::own_gets;
 use crate::support::{FACTORY, LANDING, OBEYA, OBEYA_KEY, OFF};
 
 /// The moment the workshops of `inside.rs` are drawn at.
@@ -48,9 +48,6 @@ struct Rig {
     w: Workshop,
     /// The code host of each factory, as a person reaches it.
     sites: BTreeMap<&'static str, PersonSite>,
-    /// The session cookie of each handle's person.
-    cookies: BTreeMap<&'static str, String>,
-    auth: Arc<Auth>,
     /// What each code host knows.
     worlds: Vec<World>,
 }
@@ -61,27 +58,15 @@ async fn rig() -> Rig {
     let w = Workshop::bare_of(own_uid(), &[FACTORY, OFF, HIDDEN]).await;
     let app = &w.app;
     let origin = format!("https://{LANDING}");
-    let auth = Auth::new(Sites {
-        origin: origin.clone(),
-    });
-    let auth = Arc::new(
-        auth.with_factories([FACTORY, OFF, HIDDEN].map(str::to_owned))
-            .with_host_sites(true),
-    );
-    app.sign_in_with(Arc::clone(&auth));
+    let sites = Sites::new(origin).with_factories([FACTORY, OFF, HIDDEN].map(str::to_owned));
+    app.sign_in_with(sites.with_host_sites(true));
     app.obeya_with(
         ObeyaAccess::new(OBEYA.into(), OBEYA_KEY.into())
             .with_factories([FACTORY, OFF, HIDDEN].map(str::to_owned)),
     );
-    let mut cookies = BTreeMap::new();
     let mut people = Vec::new();
     for (handle, login) in [READER, STRANGER, WORKER] {
         let person = Person::new(login.into(), "made-up".into());
-        let id = auth.session_for(person.clone(), net::now()).unwrap();
-        cookies.insert(
-            handle,
-            format!("{}={id}", workshop_auth::cookie_names(&origin).0),
-        );
         people.push((handle.to_owned(), person));
     }
     let next = Person::signed_in(READER.1.into(), "9".into(), "made-up".into(), i64::MAX);
@@ -140,13 +125,7 @@ async fn rig() -> Rig {
     // The hidden factory's are the newest, and more than a page shows.
     let acts = acts.flat_map(|(i, f)| (0..30).map(move |n| act((i * 30 + n) as i64, f)));
     app.board().set_activity(acts.collect(), NOW - 20);
-    Rig {
-        w,
-        sites,
-        cookies,
-        auth,
-        worlds,
-    }
+    Rig { w, sites, worlds }
 }
 
 fn known(factories: &[&str]) -> Known {
@@ -517,11 +496,19 @@ impl Rig {
         serde_json::from_str(&body).unwrap()
     }
 
-    async fn page(&self, handle: &str, host: &str, path: &str) -> (u16, HeaderMap, String) {
-        let cookie = self.cookies.get(handle).map(String::as_str);
-        let with: Vec<_> = cookie.map(|c| ("cookie", c)).into_iter().collect();
-        let stream = TcpStream::connect(self.w.addr).await.unwrap();
-        get(stream, host, path, &with).await
+    /// The handle of a new sign-in with the login of [`READER`], whom each code
+    /// host lets read its repository.
+    fn signs_in(&self) -> String {
+        let account = "7".to_owned();
+        let person = Person::signed_in(READER.1.into(), account, "made-up".into(), i64::MAX);
+        for world in &self.worlds {
+            let _ = world.clone().person(person.key(), READER.1);
+        }
+        self.w.doors().handle(person)
+    }
+
+    fn lives(&self, handle: &str) -> bool {
+        self.w.app.people().person(handle, Moment::now()).is_some()
     }
 
     async fn mark(&self, handle: &str, path: &str) -> String {
@@ -542,13 +529,14 @@ const EVERY: [&str; 7] = [
     "/v1/annexes",
 ];
 
-/// No answer to a GET has a word of a factory its reader may not read, on the
-/// socket and on the workshop's own sites: every path of the router, and
-/// every one of the table of the routes. `hello` is left out, which tells the
-/// program its sites and names no person.
+/// No answer to a GET has a word of a factory its reader may not read: every
+/// path of the router and the live stream, asked of each factory, also of one
+/// they may not read. `hello` is left out, which tells the program its sites and
+/// names no person.
 #[tokio::test]
 async fn no_answer_has_a_word_of_a_factory_its_reader_may_not_read() {
     let r = rig().await;
+    r.public_words().await;
     let mut read = 0;
     for (handle, not) in [
         (READER.0, &[HIDDEN][..]),
@@ -569,22 +557,30 @@ async fn no_answer_has_a_word_of_a_factory_its_reader_may_not_read() {
             if method != "GET" || pattern == "/v1/hello" {
                 continue;
             }
-            let path = pattern.replace("{f}", OFF).replace("{n}", "7");
-            let (status, headers, body) = r.call(handle, &path).await;
-            clean(&path, &headers, &body);
-            read += u32::from(status == 200);
-            if EVERY.contains(&path.as_str()) {
-                assert_eq!((status, headers.contains_key(SEEN)), (200, true), "{path}");
+            let of = [OFF, FACTORY, HIDDEN].map(|f| pattern.replace("{f}", f));
+            for path in BTreeSet::from(of) {
+                let path = path.replace("{n}", "7");
+                let (status, headers, body) = r.call(handle, &path).await;
+                clean(&path, &headers, &body);
+                read += u32::from(status == 200);
+                if EVERY.contains(&path.as_str()) {
+                    assert_eq!((status, headers.contains_key(SEEN)), (200, true), "{path}");
+                }
             }
         }
-        for (host, path) in own_gets() {
-            let path = path.replace(FACTORY, OFF);
-            let (status, headers, body) = r.page(handle, host, &path).await;
+        for f in [OFF, FACTORY, HIDDEN] {
+            let path = format!("/v1/live?factory={f}");
+            let (status, headers, body) = r.call(handle, &path).await;
             clean(&path, &headers, &body);
-            read += u32::from(status == 200);
+            assert_eq!(
+                status == 200,
+                !not.contains(&f),
+                "{handle:?} {path}: {body}"
+            );
         }
     }
-    assert!(read > 60, "{read} answers");
+    // Counted, so that a factory or a call that is left out is told.
+    assert_eq!(read, 44, "answers");
 }
 
 /// What is left is whole: the texts of a factory that name no other, the sums
@@ -649,6 +645,10 @@ async fn what_they_may_read_is_whole() {
             (&json!(""), &nobody, &json!(10)),
         ];
         assert_eq!(others, want, "{part}");
+        // The local work of a factory's own people names them to its readers.
+        let own = rows.iter().find(|r| r["factory"] == OFF);
+        let person = format!("person-of-{OFF}");
+        assert_eq!(own.expect("their own row")["person"], person, "{part}");
         assert!(
             rows.iter()
                 .all(|r| r["factory"] == OFF || r["issue"].is_null())
@@ -764,14 +764,10 @@ async fn the_host_s_own_is_for_those_who_work_here() {
             works,
             "{handle:?}: {known}"
         );
-        if handle.is_empty() {
-            continue;
-        }
-        let (_, _, page) = r.page(handle, LANDING, "/").await;
+        let said = format!("{status}{known}");
         for word in ["the-host", "/the-mount", "https://gateway.example.org/main"] {
-            assert_eq!(page.contains(word), works, "{handle:?}: {word}: {page}");
+            assert_eq!(said.contains(word), works, "{handle:?}: {word}: {said}");
         }
-        assert!(page.contains("The disk guard is on"), "{handle:?}: {page}");
     }
     let mut free = status(&[FACTORY, OFF, HIDDEN]);
     free.disk.as_mut().unwrap().hold.holding = false;
@@ -816,15 +812,15 @@ async fn each_right_is_asked_for_once() {
     r.sites[HIDDEN].facts_fail(Some(Fault::Timeout.outcome()));
     for (round, (handle, _)) in (1..).zip([READER, STRANGER]) {
         for _ in 0..2 {
-            let ((status, _, _), a, b, c, d) = tokio::join!(
-                r.page(handle, LANDING, "/"),
+            let marks: [String; 5] = tokio::join!(
+                r.mark(handle, "/v1/line"),
                 r.mark(handle, "/v1/status"),
                 r.mark(handle, "/v1/known"),
                 r.mark(handle, "/v1/activity"),
                 r.mark(handle, "/v1/factories"),
-            );
-            assert_eq!(status, 200);
-            for mark in [a, b, c, d] {
+            )
+            .into();
+            for mark in marks {
                 assert!(mark.starts_with("waiting "), "{mark}");
             }
         }
@@ -834,25 +830,22 @@ async fn each_right_is_asked_for_once() {
     }
 }
 
-/// While a word is missing the page says so and comes again by itself, and
-/// what is known is on it.
+/// While a word is missing the answer says so, and what is known is in it.
 #[tokio::test]
-async fn a_page_says_that_a_word_is_missing() {
+async fn an_answer_says_that_a_word_is_missing() {
     let r = rig().await;
     let wait = r.sites[FACTORY].hold();
-    let says = "Industry is still finding out which factories you may read. \
-                What is missing comes by itself.";
     let all = r.sites[OFF].hold();
-    let (_, _, page) = r.page(READER.0, LANDING, "/").await;
-    assert!(page.contains(says), "{page}");
-    assert!(!page.contains("No pools") && !page.contains(OFF), "{page}");
+    let status = async || {
+        let (status, headers, body) = r.call(READER.0, "/v1/status").await;
+        assert_eq!(status, 200, "{body}");
+        let mark = headers[SEEN].to_str().unwrap();
+        let word = mark.split_once(' ').unwrap().0.to_owned();
+        (word, [OFF, FACTORY].map(|f| body.contains(f)))
+    };
+    assert_eq!(status().await, ("waiting".to_owned(), [false, false]));
     drop(all);
-    let (_, headers, page) = r.page(READER.0, LANDING, "/").await;
-    assert!(page.contains(says), "{page}");
-    // The page's script looks again by itself.
-    assert!(page.contains("class=\"shell-few\""), "{page}");
-    assert!(!headers.contains_key("refresh"), "{headers:?}");
-    assert!(page.contains(OFF) && !page.contains(FACTORY), "{page}");
+    assert_eq!(status().await, ("waiting".to_owned(), [true, false]));
     drop(wait);
     let whole = async {
         while !r.mark(READER.0, "/v1/status").await.starts_with("whole ") {
@@ -862,57 +855,42 @@ async fn a_page_says_that_a_word_is_missing() {
     tokio::time::timeout(Duration::from_secs(10), whole)
         .await
         .unwrap();
-    let (_, headers, page) = r.page(READER.0, LANDING, "/").await;
-    assert!(!page.contains(says) && page.contains(FACTORY), "{page}");
-    assert!(!headers.contains_key("refresh"), "{headers:?}");
+    assert_eq!(status().await, ("whole".to_owned(), [true, true]));
 }
 
-/// A session of the web that began while a page's question was under way is not
-/// ended by its refusal, nor by the pages that come after it.
+/// A sign-in that began while a question of the board was under way is not
+/// ended by its refusal, nor by the reads that come after it.
 #[tokio::test]
-async fn a_session_newer_than_a_refused_question_stays() {
-    let mut r = rig().await;
+async fn a_sign_in_newer_than_a_refused_question_of_the_board_stays() {
+    let r = rig().await;
     let site = &r.sites[FACTORY];
     let wait = site.hold();
-    let page = r.page(READER.0, LANDING, "/").await;
-    assert_eq!(page.0, 200, "{}", page.2);
-    let newer = Person::new(READER.1.into(), "made-up".into());
-    for world in &r.worlds {
-        let _ = world.clone().person(newer.key(), READER.1);
-    }
-    let newer = r.auth.session_for(newer, net::now()).unwrap();
-    let name = workshop_auth::cookie_names(&format!("https://{LANDING}")).0;
-    let newer = format!("{name}={newer}");
-    let lives = |cookie: &str| {
-        let origin = format!("https://{LANDING}");
-        let person = r.auth.person_at(&origin, Some(cookie), net::now());
-        person.is_some()
-    };
-    let before = &r.cookies[READER.0];
-    assert!(lives(before) && lives(&newer));
+    let before = r.signs_in();
+    let mark = r.mark(&before, "/v1/status").await;
+    assert!(mark.starts_with("waiting "), "{mark}");
+    let newer = r.signs_in();
+    assert!(r.lives(&before) && r.lives(&newer));
     site.facts_fail(Some(Outcome::SignedOut));
     drop(wait);
     let ended = async {
-        while lives(before) {
+        while r.lives(&before) {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
     };
     tokio::time::timeout(Duration::from_secs(10), ended)
         .await
         .unwrap();
-    assert!(lives(&newer));
-    // Its pages, drawn at once with a token that is good, are whole.
+    assert!(r.lives(&newer));
+    // What it reads at once, with a token that is good, is whole.
     site.facts_fail(None);
-    r.cookies.insert(READER.0, newer.clone());
-    let (status, _, page) = r.page(READER.0, LANDING, "/").await;
-    assert_eq!(status, 200, "{page}");
+    let (status, headers, body) = r.call(&newer, "/v1/status").await;
+    assert_eq!(status, 200, "{body}");
+    let mark = headers[SEEN].to_str().unwrap();
     assert!(
-        page.contains(FACTORY) && !page.contains("class=\"shell-few\""),
-        "{page}"
+        mark.starts_with("whole ") && body.contains(FACTORY),
+        "{mark}: {body}"
     );
-    let origin = format!("https://{LANDING}");
-    let person = r.auth.person_at(&origin, Some(&newer), net::now());
-    assert!(person.is_some());
+    assert!(r.lives(&newer));
 }
 
 /// The factory's app asks the last question about a person. When the code host
@@ -921,26 +899,25 @@ async fn a_session_newer_than_a_refused_question_stays() {
 #[tokio::test]
 async fn a_refused_app_says_nothing_of_the_person() {
     let r = rig().await;
-    let origin = format!("https://{LANDING}");
+    let person = r.signs_in();
     for refused in [Outcome::SignedOut, Outcome::Forbidden] {
         r.sites[FACTORY].standing_fails(Some(refused.clone()));
         for _ in 0..2 {
-            let mark = r.mark(READER.0, "/v1/status").await;
+            let (status, headers, body) = r.call(&person, "/v1/status").await;
+            let mark = headers[SEEN].to_str().unwrap();
+            assert_eq!(status, 200, "{refused:?}: {body}");
             assert!(mark.starts_with("waiting "), "{refused:?}: {mark}");
+            assert!(body.contains(OFF) && !body.contains(FACTORY), "{body}");
             let path = format!("/v1/people/reads/{FACTORY}");
-            let (status, _, said) = r.call(READER.0, &path).await;
+            let (status, _, said) = r.call(&person, &path).await;
             assert_eq!((status, said.as_str()), (200, r#"{"reads":"unsure"}"#));
-            let (status, _, page) = r.page(READER.0, LANDING, "/").await;
-            assert_eq!(status, 200, "{refused:?}");
-            assert!(page.contains("class=\"shell-few\""), "{refused:?}: {page}");
-            assert!(page.contains(OFF) && !page.contains(FACTORY), "{page}");
-            let path = format!("/factory/{FACTORY}");
-            let (status, _, page) = r.page(READER.0, LANDING, &path).await;
-            assert_eq!(status, 502, "{refused:?}: {page}");
+            let path = format!("/v1/live?factory={FACTORY}");
+            let (status, _, body) = r.call(&person, &path).await;
+            let said: Value = serde_json::from_str(&body).unwrap_or_default();
+            let unsure = json!("urn:tehas:industry:unsure");
+            assert_eq!((status, &said["type"]), (503, &unsure), "{refused:?}");
         }
-        let cookie = &r.cookies[READER.0];
-        let person = r.auth.person_at(&origin, Some(cookie), net::now());
-        assert!(person.is_some(), "{refused:?}");
+        assert!(r.lives(&person), "{refused:?}");
     }
 }
 

@@ -2594,3 +2594,20 @@ fn an_untold_that_breaks_its_rule_is_malformed_over_the_socket() {
         assert_eq!(read, Err(end), "{rows:?}");
     }
 }
+
+/// A process of many tests would keep the threads and the files of each host
+/// it served, past the limits of a container.
+#[test]
+fn a_dropped_host_leaves_no_socket_open_and_no_thread_that_accepts() {
+    let at = dir();
+    let fake = Arc::new(FakeSite::new(&World::same_item()));
+    let served = Served::start(&at, fake.clone()).expect("the sockets bind");
+    assert!(Arc::strong_count(&fake) > 1, "the threads hold the site");
+    drop(served);
+    let begun = std::time::Instant::now();
+    while Arc::strong_count(&fake) > 1 {
+        assert!(begun.elapsed().as_secs() < 20, "a thread still accepts");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(!at.exists());
+}

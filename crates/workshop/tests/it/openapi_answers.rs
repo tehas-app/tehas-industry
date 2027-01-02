@@ -8,20 +8,14 @@
 
 use std::sync::Arc;
 
-use bytes::Bytes;
-use http_body_util::{BodyExt, Full};
-use hyper::Request;
-use hyper::client::conn::http1;
-use hyper_util::rt::TokioIo;
-use tokio::net::TcpListener;
-use tokio::net::TcpStream;
 use tokio::sync::broadcast;
 use workshop::web::App;
-use workshop_auth::{Auth, Sites};
+use workshop_auth::Sites;
 use workshop_sessions::Sink;
 use workshop_sync::Store;
-use workshop_sync::obeya::ObeyaAccess;
+use workshop_sync::obeya::{KEY_REFUSED, ObeyaAccess};
 
+use crate::doors::{Answer, Doors};
 use crate::support::{FACTORY, LANDING, OBEYA, OBEYA_KEY, Quiet};
 
 /// Every `<placeholder>` segment filled with `1`. The table spells them
@@ -58,7 +52,7 @@ fn gated_routes() -> Vec<(String, String)> {
 
 struct Rig {
     _dir: testing::TestDir,
-    addr: std::net::SocketAddr,
+    doors: Doors,
 }
 
 async fn rig() -> Rig {
@@ -67,39 +61,29 @@ async fn rig() -> Rig {
     let (notify, _) = broadcast::channel(8);
     let sink: Arc<dyn Sink> = Arc::new(Quiet);
     let app = App::new(store, notify, vec![(FACTORY.to_string(), sink)]);
-    app.sign_in_with(Arc::new(Auth::new(Sites {
-        origin: format!("http://{LANDING}"),
-    })));
+    app.sign_in_with(Sites::new(format!("http://{LANDING}")));
     app.obeya_with(
         ObeyaAccess::new(OBEYA.into(), OBEYA_KEY.into()).with_factories([FACTORY.to_string()]),
     );
     app.annex_keys_with(crate::support::obeya_keys());
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(app.serve(listener));
-    Rig { _dir: dir, addr }
+    let doors = Doors::of(&app, dir.path());
+    Rig { _dir: dir, doors }
 }
 
 impl Rig {
-    /// One request with `headers` on the landing host; the answer's status.
-    async fn ask(&self, method: &str, path: &str, headers: &[(&str, &str)]) -> u16 {
-        let stream = TcpStream::connect(self.addr).await.unwrap();
-        let (mut tx, conn) = http1::handshake(TokioIo::new(stream)).await.unwrap();
-        tokio::spawn(conn);
-        let mut req = Request::builder()
-            .method(method)
-            .uri(path)
-            .header("host", LANDING);
-        for (k, v) in headers {
-            req = req.header(*k, *v);
-        }
-        let resp = tx
-            .send_request(req.body(Full::new(Bytes::new())).unwrap())
-            .await
-            .unwrap();
-        let status = resp.status().as_u16();
-        resp.into_body().collect().await.unwrap();
-        status
+    /// One request with `headers` on the landing host.
+    async fn ask(&self, method: &str, path: &str, headers: &[(&str, &str)]) -> Answer {
+        let ask = (method, LANDING, path);
+        self.doors.ask(ask, None, headers, "").await
+    }
+
+    /// The same, which the door refuses for its key: with the key's own sentence,
+    /// for a route that asks a session has a 401 of its own.
+    async fn refused(&self, method: &str, path: &str, headers: &[(&str, &str)]) {
+        let got = self.ask(method, path, headers).await;
+        assert_eq!(got.status, 401, "{method} {path} {headers:?}: {got:?}");
+        let title = got.json()["title"].clone();
+        assert_eq!(title, KEY_REFUSED, "{method} {path} {headers:?}");
     }
 }
 
@@ -112,11 +96,8 @@ async fn every_gated_route_refuses_a_missing_key() {
     );
     let r = rig().await;
     for (method, path) in &routes {
-        let status = r.ask(method, path, &[]).await;
-        assert_eq!(
-            status, 401,
-            "{method} {path} without a key answered {status}"
-        );
+        r.refused(method, path, &[("x-industry-annex", "obeya")])
+            .await;
     }
 }
 
@@ -130,11 +111,7 @@ async fn every_gated_route_refuses_a_wrong_key() {
             // An annex route needs its name at the door beside the key
             // (#2261), so the refusal tested here is the key's.
             let hs = [("x-industry-annex-key", key), ("x-industry-annex", "obeya")];
-            let status = r.ask(method, path, &hs).await;
-            assert_eq!(
-                status, 401,
-                "{method} {path} with key {key:?} answered {status}"
-            );
+            r.refused(method, path, &hs).await;
         }
     }
 }
@@ -145,7 +122,7 @@ async fn a_key_its_own_answers_where_no_session_is_asked() {
     // handler asks no session, so the tests above refuse because of the
     // key and not because the rig answers 401 to everything.
     let r = rig().await;
-    let status = r
+    let got = r
         .ask(
             "GET",
             "/annex/obeya/serves",
@@ -155,5 +132,5 @@ async fn a_key_its_own_answers_where_no_session_is_asked() {
             ],
         )
         .await;
-    assert_eq!(status, 200, "Obeya's serves with its key");
+    assert_eq!(got.status, 200, "Obeya's serves with its key: {got:?}");
 }

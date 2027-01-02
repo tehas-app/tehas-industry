@@ -1,0 +1,57 @@
+{
+  "api": 1,
+  "awaiting": [
+    {
+      "number": 5,
+      "title": "Awaiting review",
+      "updatedAt": "2026-10-19T20:00:00Z",
+      "url": "https://github.com/example/demo/pull/5"
+    }
+  ],
+  "completed": [
+    {
+      "closedAt": "2026-10-19T18:00:00Z",
+      "number": 3,
+      "title": "Done issue",
+      "updatedAt": "2026-10-19T18:00:00Z",
+      "url": "https://github.com/example/demo/issues/3"
+    }
+  ],
+  "generatedAt": "2026-10-20T08:46:04Z",
+  "planning": {
+    "count": 1,
+    "issues": [
+      6
+    ]
+  },
+  "queued": [
+    {
+      "number": 8,
+      "title": "Queued issue",
+      "updatedAt": "2026-10-20T06:23:35Z",
+      "url": "https://github.com/example/demo/issues/8"
+    },
+    {
+      "number": 9,
+      "title": "Another queued",
+      "updatedAt": "2026-10-20T06:23:38Z",
+      "url": "https://github.com/example/demo/issues/9"
+    }
+  ],
+  "running": [
+    {
+      "number": 7,
+      "title": "Running issue",
+      "updatedAt": "2026-10-20T08:10:09Z",
+      "url": "https://github.com/example/demo/issues/7"
+    }
+  ],
+  "stopped": [
+    {
+      "number": 4,
+      "title": "Stopped issue",
+      "updatedAt": "2026-10-19T19:00:00Z",
+      "url": "https://github.com/example/demo/issues/4"
+    }
+  ]
+}

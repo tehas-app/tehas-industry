@@ -48,7 +48,7 @@ order set --for --issues --json --only --reason --until
 pause --reason
 phase
 phase lift
-plan --answer --brief --comment --keep --kind --out --session internal=--answer,--brief,--comment,--keep,--kind,--out,--session
+plan --answer --brief --comment --keep --out --session internal=--answer,--brief,--comment,--keep,--out,--session
 plugin --json
 plugin check --json
 plugin disable --yes
@@ -61,6 +61,16 @@ plugin test --filter --json
 plugin update --tokens --yes
 preview --json
 question --after --json
+read
+read confirm
+read-cert
+read-cert make --days --json --replace
+read-cert show --json
+read-cert switch --json --to
+read-key
+read-key list --json
+read-key make --days --json --name --rights
+read-key remove --all --json
 refresh --json --pr
 remote building=remote-runner
 remote check-in --cycle --json building=remote-runner
@@ -82,7 +92,6 @@ state unpack --rehearse
 status --json
 stop --keep-workspace
 thaw --json
-top --every --json --once internal=--json
 update --accept-id --check --pending --to
 version
 wake --json
@@ -103,7 +112,7 @@ gh api graphql --hostname -F -f
 gh issue comment --body-file
 gh issue create --body-file --label --title
 gh issue edit --add-label --body-file --remove-label
-gh issue list --json --limit --search --state
+gh issue list --json --label --limit --search --state
 gh issue view --json
 gh label create --color --description --force
 gh label list --json --limit

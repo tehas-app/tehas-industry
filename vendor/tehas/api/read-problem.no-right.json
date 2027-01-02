@@ -1,0 +1,6 @@
+{
+  "type": "urn:tehas:factory:no-right",
+  "title": "This key has not the right to read this.",
+  "status": 403,
+  "right": "logs"
+}

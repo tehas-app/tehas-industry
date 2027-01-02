@@ -69,6 +69,8 @@ pub const QUESTION_NOT_ASKED: &str = "The factory's question has not been asked 
 pub const NO_OWN_SIGN_IN: &str = "Your own sign-in is needed to answer as yourself. Sign in again.";
 /// What a press says that is sent already and not acted on yet.
 pub const SENT: &str = "That is sent already. The factory acts on it at its next look.";
+/// What a press of `refine` says: it was removed, and nothing is written.
+pub const REFINE_REMOVED: &str = "Refine was removed. Ask for a blueprint instead, or split the ticket if it is too large for one pull request.";
 /// What a reply says once it is posted.
 pub const REPLY_SAID: &str = "Your reply is sent to the planner. It reads it on its next turn.";
 /// How long a press waits as pending before it is said to be stale, in
@@ -349,7 +351,6 @@ pub fn needs_allowed(a: &Action) -> bool {
         Action::Start
             | Action::Retry
             | Action::Plan
-            | Action::Refine
             | Action::Release
             | Action::Top
             | Action::Answer { .. }
@@ -372,7 +373,6 @@ pub fn pressed(a: &Action, by: &str) -> String {
         Action::Top => format!("{by} moved this to the top of the queue"),
         Action::Retry => format!("{by} asked the factory to try again"),
         Action::Plan => format!("{by} asked for a blueprint"),
-        Action::Refine => format!("{by} asked to refine this"),
         Action::Answer { choice } => format!("{by} answered: {}", choice.trim()),
         Action::Reply { .. } => format!("{by} replied to the planner"),
         Action::Log { .. } => format!("{by} added a message to the logbook"),
@@ -652,7 +652,6 @@ pub fn pending_of(a: &Action, by: &str, at: i64) -> Option<Pending> {
         Action::Start => ("start", None),
         Action::Retry => ("retry", None),
         Action::Plan => ("plan", None),
-        Action::Refine => ("refine", None),
         Action::Hold { .. } => ("hold", None),
         Action::Release => ("release", None),
         Action::Answer { choice } => ("answer", Some(choice.clone())),
@@ -1104,9 +1103,8 @@ pub fn shipped(item: &WorkItem, pr: Option<&ChangeDigest>) -> bool {
         || pr.is_some_and(|p| matches!(p.state, ChangeState::Merged { .. }))
 }
 
-/// Whether a planning flow's mark is on the ticket.
+/// Whether the planning flow's mark is on the ticket.
 pub fn planning_labels(item: &WorkItem) -> bool {
-    let marks = &item.ticket.digest.marks;
-    marks.contains(&Mark::Act(tehas_ports::Act::Plan))
-        || marks.contains(&Mark::Act(tehas_ports::Act::Refine))
+    let plan = Mark::Act(tehas_ports::Act::Plan);
+    item.ticket.digest.marks.contains(&plan)
 }

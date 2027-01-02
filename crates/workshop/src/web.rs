@@ -1,36 +1,28 @@
-//! The HTTP side of industry-workshop: the pages, each factory's lines and
-//! queue, the stream that keeps every window in step, and who is at the
-//! controls.
+//! What industry-workshop knows and does for the people the Interface's program
+//! answers: each factory's lines and queue, the tickets and the milestones, who
+//! may read and press, and who is at the controls. The program asks for it on its
+//! own socket (`inside/`); the annexes and the senders ask here with their keys.
 //!
-//! The site is chosen by the `Host` header's first label: `chat` for the
-//! chat, `industry` for the landing page and each factory's token page, a
-//! factory of `[workshop]` for that factory's site, where only `/host/` is
-//! served (spec `docs/specs/2026-11-08-host-bridge.md`): the host bridge's
-//! answer and a way on to the host site, and no session. `<factory>-host` is
-//! that factory's host site, where the ticket page and its session are.
-//! `<annex>-view` is an annex's view site, its embedded plugin files read
-//! only from the vouched copy, with no session (`annex_view`, #2528).
-//! Anything else is not found. Every window of a factory sees the same lines
-//! and queue; only the window at the controls may send a message or move the
-//! queue, and the server, not the page, decides that.
+//! The site a call is for is chosen by the `Host` header's first label: `chat`,
+//! `industry` for the landing site, a factory of `[workshop]` for its own site,
+//! `<factory>-host` for its host site and `<annex>-view` for an annex's view
+//! site. Any other name is not found. Every window of a factory sees the same
+//! lines and queue; only the window at the controls may send a message or move
+//! the queue, and the workshop, not the page, decides that.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::convert::Infallible;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::{Ipv4Addr, SocketAddr};
 use std::pin::Pin as StdPin;
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
-use axum::Router;
-use axum::extract::{Path as AxumPath, Request as AxumRequest, State};
-use axum::http::request::Parts;
-use axum::middleware::{self, Next};
-use axum::routing::{any, get, post};
+use axum::extract::Request as AxumRequest;
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full, Limited};
-use hyper::body::{Body, Frame, Incoming};
+use hyper::body::{Body, Frame};
 use hyper::header::{self, HeaderValue};
 use hyper::{HeaderMap, Method, Request, Response, StatusCode};
 use hyper_util::client::legacy::Client;
@@ -39,9 +31,7 @@ use queue::{Move, View};
 use redact::Secret;
 use serde_json::{Value, json};
 use tehas_ports::WorkItem;
-use tokio::net::TcpListener;
-use tokio::sync::{Notify, OwnedMutexGuard, OwnedSemaphorePermit, Semaphore, broadcast, mpsc};
-use tower_service::Service;
+use tokio::sync::{Notify, OwnedMutexGuard, broadcast, mpsc};
 
 use crate::annex_door::{self, AnnexAccess};
 use crate::fragment;
@@ -49,13 +39,13 @@ use crate::issues_kept::IssuesKept;
 use crate::people::{Moment, NoCode, People};
 use crate::ticket_acts;
 use crate::ui::usage::{self, Panel};
-use crate::ui::{self, activity_panel, pages, ticket_parts};
+use crate::ui::{self, ticket_parts};
 use net::now;
 use site::markdown::{Refs, render};
 use site::param;
 use wire::View as Status;
 use workshop_auth::presence::{Act, Window};
-use workshop_auth::{self as auth, Auth, Seat};
+use workshop_auth::{self as auth, Sites};
 use workshop_sessions::{Input, Keep, Kind, Line, Sink};
 
 use workshop_sync::milestones::{self, Press, Refused, Setup};
@@ -84,18 +74,14 @@ mod lender;
 mod logbook;
 /// The lender the adapter's hosts ask for a person's token (I-P15b): the
 /// one way in, as the module that owns it stays the workshop's own.
-pub fn people_lender(
-    auth: Arc<Auth>,
-    people: Arc<People>,
-) -> Arc<dyn tehas_adapter_api::site::Lender> {
-    lender::Sessions::new(auth, people)
+pub fn people_lender(people: Arc<People>) -> Arc<dyn tehas_adapter_api::site::Lender> {
+    lender::SignIns::new(people)
 }
 mod labellers;
 mod nobody;
 pub(crate) use nobody::To;
 mod obeya;
 mod passed_on;
-mod places;
 pub use labellers::{Chatless, NOT_A_LABELLER};
 mod public_word;
 mod readable;
@@ -105,11 +91,9 @@ pub(crate) mod relay;
 mod seen;
 mod streams;
 mod trade;
-mod view_page;
 // The 409 a held comment key answers, said by the tests through its owner
 // rather than a copy of the words.
 pub use obeya::KEY_ON_WAY;
-use readable::Reader;
 pub(crate) use readable::SignedOut;
 pub(crate) use reader::Reads;
 pub(crate) use seen::Seen;
@@ -141,15 +125,6 @@ pub use ticket_port::{page_ask, says};
 /// The header a person's frame session rides in: on an annex's calls of
 /// the door, and on the relay's calls of an annex.
 const SESSION_HEADER: &str = "x-industry-session";
-/// The header beside [`LOGIN_HEADER`](settings::view::annex::LOGIN_HEADER) with
-/// the number of that person's account, which a page has where industry knows
-/// it. No annex sends or is sent it.
-const ACCOUNT_HEADER: &str = "x-industry-account";
-/// The header, `true`, by which a page tells the 409 that says that somebody else
-/// is signed in now from every other. [`App::check_named`] alone says it, and no
-/// answer of an annex or a factory is passed on with it.
-const OTHER_PERSON_HEADER: &str = "x-industry-other-person";
-
 /// The largest request body taken: a message or a move is far smaller.
 pub const BODY_MAX: usize = 64 << 10;
 /// The longest text a sender may post (spec `2026-11-01-chat-messages.md`,
@@ -275,21 +250,6 @@ impl ViewListAnnexes {
             Some(annex_view::Pins::of(repo.to_path_buf()).with_between(between)),
         )
     }
-
-    /// The annex of [`settings::view::annex::NAME`] alone at `origin`, as
-    /// a registry holding only its `[annex.<name>] url` gives: for the
-    /// oracle's fixture, which stands the annex in with no settings
-    /// repository.
-    pub fn one_at(origin: String) -> ViewListAnnexes {
-        ViewListAnnexes(
-            vec![view_lists::Annex {
-                name: settings::view::annex::NAME.to_owned(),
-                origin: Some(origin),
-            }],
-            BTreeSet::new(),
-            None,
-        )
-    }
 }
 
 /// The allowance `industry status --json` gives `factory`, when it has one.
@@ -306,16 +266,6 @@ fn allowed_of(status: &Status, factory: &str) -> Option<u32> {
 struct Walk<'a> {
     access: &'a dyn auth::Served,
     kept: &'a ticket_acts::Kept,
-    auth: &'a SignedIn,
-}
-
-/// The sign-in as the App holds it: the sessions. GitHub's side of a
-/// sign-in goes through the home row's credential host
-/// ([`App::sign_in_via`] and [`App::credential_via`]), and a signed-in
-/// person's presses through the factories' sites as them (I4 slice 20b,
-/// I-P15b).
-pub(crate) struct SignedIn {
-    auth: Arc<Auth>,
 }
 
 /// The workshop's side of the sign-in: the client id the authorize link
@@ -343,14 +293,6 @@ pub trait CredentialOpener: Send + Sync {
     /// How the row stands now, by one look that sends nothing and waits for
     /// no host that starts.
     fn home_row(&self) -> HomeRow;
-}
-
-impl std::ops::Deref for SignedIn {
-    type Target = Auth;
-
-    fn deref(&self) -> &Auth {
-        &self.auth
-    }
 }
 
 /// A ticket page's JSON, with the state it shows and its place in an epic.
@@ -455,7 +397,7 @@ struct What {
 }
 
 /// The person of a press, told by the account's number, and by the login only
-/// where there is no number, as [`auth::Person::is`] tells them.
+/// where there is no number.
 #[derive(PartialEq)]
 struct Presser {
     account: String,
@@ -582,32 +524,22 @@ struct Milestones {
     read: Mutex<BTreeMap<String, Result<milestones::View, String>>>,
 }
 
+/// Why a queue shows no next start while the factory's status is stale.
+const RUNS_UNSURE: &str = "The factory did not say all of its running cycles, or its status is old: which slots are free is not known, so no next start is shown.";
+
 pub struct App {
     store: Arc<Store>,
     /// What the App keeps between requests, and the channels its streams
     /// hear on.
     board: Board,
-    /// The route tables the sites answer from (#2090), built once on the
-    /// first ask. The chat and landing sites ask theirs for health and the
-    /// files the pages load, a host site asks its own for the ticket page's
-    /// files, a factory site asks its own for its three answers, the
-    /// landing site asks its own for the page and the factory's pages, and
-    /// the chat site asks its own for the whole chat family. The door's own
-    /// table, the sign-in's routes in front of the dispatcher with the
-    /// gate's layer over both, is `door` (#2090).
-    site_router: OnceLock<Router<Arc<App>>>,
-    host_router: OnceLock<Router<Arc<App>>>,
-    factory_router: OnceLock<Router<Arc<App>>>,
-    landing_router: OnceLock<Router<Arc<App>>>,
-    chat_router: OnceLock<Router<Arc<App>>>,
-    /// The door's table: `auth_router` merged in front of the dispatcher's
-    /// fallback, with the gate's layer over the whole (#2090), built once
-    /// on the first connection.
-    door: OnceLock<Router<Arc<App>>>,
-    /// The sign-in, once `serve` sets it. Without it the pages answer as
-    /// before, which only a test's server does: `serve` refuses to start
-    /// without the App's client secret.
-    pub(crate) auth: OnceLock<SignedIn>,
+    /// The names of the headers of each call that came to [`App::answered`].
+    #[cfg(test)]
+    pub(crate) heard: Mutex<Vec<Vec<String>>>,
+    /// The sites people come to, once `serve` sets them. Without them nobody
+    /// signs in and no annex's door opens, which only a test's server does.
+    pub(crate) sites: OnceLock<Sites>,
+    /// The places to trade a sign-in's code in.
+    trades: auth::Trades,
     /// The people signed in through the Interface's program.
     people: Arc<People>,
     /// The client id the sign-in's link names, once boot read it: what
@@ -678,16 +610,9 @@ pub struct App {
     /// The annexes the settings register, by whose names a view site's
     /// `Host` is read.
     annex_names: OnceLock<BTreeSet<String>>,
-    /// A place for each file of them under way.
-    view_places: Arc<Semaphore>,
-    /// The places of the event streams at the people's address.
-    stream_places: Arc<places::Places>,
     /// What the relay of the annexes' framed views keeps: its client and
     /// each person's frame session for it.
     relay: relay::Kept,
-    /// Set once millwright asks for the queue on a socket of its own
-    /// (`inside::mill`): the people's address takes nobody for it then.
-    millwright_apart: OnceLock<()>,
     /// The ticket pages, once `serve` sets them.
     tickets: OnceLock<Tickets>,
     /// [`ISSUE_FRESH`], unless a test shortened it.
@@ -728,15 +653,7 @@ pub struct Sender {
     pub factories: BTreeSet<String>,
 }
 
-/// Who asks: a window, by its id, or millwright through `industry-workshop
-/// queue`.
-#[derive(Debug, PartialEq, Eq)]
-enum Who {
-    Viewer(String),
-    Millwright,
-}
-
-/// Who asks about a ticket: the person the page's cookie signs in.
+/// Who asks about a ticket.
 pub(crate) struct Asker {
     pub(crate) person: auth::Person,
 }
@@ -794,16 +711,6 @@ fn new_name(said: &mut BTreeSet<String>, host: &str) -> Option<String> {
     let new = said.len() < OTHER_NAMES && said.insert(name.clone());
     let last = (said.len() == OTHER_NAMES).then_some(" (the last name said here)");
     new.then(|| name + last.unwrap_or_default())
-}
-
-/// Whether `host` is a name of this machine itself, by which the queue's
-/// command asks the chat site (main.rs). It is taken from any address: it
-/// picks the same chat site as the real name does, all that follows goes by
-/// the origin of `[workshop] url`, and the cookies are host-only. What the
-/// millwright may do without a sign-in rests on the peer being this machine
-/// ([`App::millwright_queue`]), never on this name, and has to stay so.
-fn on_loopback(host: &str) -> bool {
-    suffix(host).eq_ignore_ascii_case("localhost")
 }
 
 /// The site `host` names. `factory` says whether a name is a factory of
@@ -867,21 +774,6 @@ pub fn bridge_answer(tickets: bool, releases: Option<&str>, now: i64) -> Value {
     v
 }
 
-/// The domain the pages are served under, from the `Host` the request
-/// came with: `chat.example.org` is under `example.org`. The port is kept,
-/// so the links work wherever the pages are reached. None when the rest is
-/// not a plain host name, so no link is made from a header that is odd.
-fn domain_of(host: &str) -> Option<String> {
-    let (_, rest) = host.split_once('.')?;
-    let name = host_name(rest);
-    let port = &rest[name.len()..];
-    let plain = !name.is_empty()
-        && name
-            .split('.')
-            .all(|l| !l.is_empty() && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'));
-    plain.then(|| format!("{}{port}", name.to_ascii_lowercase()))
-}
-
 /// A viewer id as the page makes it. Checked so it can go into a log line
 /// or an event without escaping.
 pub(crate) fn is_viewer(id: &str) -> bool {
@@ -889,28 +781,6 @@ pub(crate) fn is_viewer(id: &str) -> bool {
         && id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-}
-
-/// The window an `X-Viewer` header names, or why it names none.
-fn viewer_of(header: Option<&HeaderValue>) -> Result<String, &'static str> {
-    match header.map(|v| v.to_str()) {
-        Some(Ok(v)) if is_viewer(v) => Ok(v.to_owned()),
-        Some(_) => Err("X-Viewer is not a viewer id"),
-        None => Err("X-Viewer is missing"),
-    }
-}
-
-/// Who moves the queue at the people's address where millwright has no
-/// socket of its own ([`App::mover`]): a window, or, with no `X-Viewer` and
-/// only from this machine, millwright through `industry-workshop queue`.
-/// Where the Interface's program has the address, that socket is there. Windows reach
-/// the server through the host's proxy, never from the loopback, so a
-/// missing header from anywhere else is refused, not taken as millwright.
-fn mover_of(header: Option<&HeaderValue>, peer: IpAddr) -> Result<Who, &'static str> {
-    if header.is_none() && peer.is_loopback() {
-        return Ok(Who::Millwright);
-    }
-    viewer_of(header).map(Who::Viewer)
 }
 
 /// The issue's text without its first line, [`ticket_acts::SHAPED`], which
@@ -940,172 +810,6 @@ fn full(status: StatusCode, kind: &'static str, body: impl Into<Bytes>) -> Respo
     kit(site::reply(status, kind, body))
 }
 
-/// A file a page loads. One named by the hash of its bytes never changes,
-/// so a browser keeps it for a year without asking again, and it goes out
-/// gzip, compressed once, to a browser that takes that. Any other, such as a
-/// script under the plain name an import asks for, is checked before each
-/// use, as a page is, and costs a 304 with no body while it reads the same.
-fn asset_reply(
-    path: &str,
-    kind: &'static str,
-    bytes: Bytes,
-    request: &hyper::HeaderMap,
-) -> Response<Out> {
-    static PACKED: site::gzip::Packed = site::gzip::Packed::new();
-    if !pages::hashed(path) {
-        let tag = tag_of(&bytes);
-        let mut r = full(StatusCode::OK, kind, bytes);
-        r.extensions_mut().insert(File);
-        r.headers_mut().insert(header::ETAG, tag);
-        return unless_held(request.get(header::IF_NONE_MATCH), r);
-    }
-    let body = PACKED.body(path, request, bytes);
-    let mut r = full(StatusCode::OK, kind, body.bytes.clone());
-    body.mark(r.headers_mut());
-    r.extensions_mut().insert(File);
-    r.headers_mut().insert(
-        header::CACHE_CONTROL,
-        HeaderValue::from_static("public, max-age=31536000, immutable"),
-    );
-    r
-}
-
-/// Marks the answer of [`asset_reply`]: a file of the pages, the same for
-/// everybody.
-#[derive(Clone)]
-struct File;
-
-fn is_file(r: &Response<Out>) -> bool {
-    r.extensions().get::<File>().is_some()
-}
-
-/// `r` for a person who is signed in: no cache keeps it, the browser's own
-/// neither. A browser asks for nothing again when it goes back or restores a
-/// tab, also not for what says `no-cache`, and somebody else may be signed in by
-/// then. So there is no tag by which it could ask either. What nobody keeps
-/// anyway stays as it is.
-fn of_one(mut r: Response<Out>) -> Response<Out> {
-    let h = r.headers_mut();
-    if h.get(header::CACHE_CONTROL).is_none_or(|v| v != "no-store") {
-        let one = HeaderValue::from_static("private, no-store");
-        h.insert(header::CACHE_CONTROL, one);
-    }
-    h.remove(header::ETAG);
-    r
-}
-
-/// A page: no script, style, connection or form target but the site's own,
-/// and no frame. The sign-out button is a form that posts to the site.
-const POLICY: &str = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; \
-     font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; \
-     form-action 'self'; frame-ancestors 'none'";
-
-/// The policy of a page whose bar is `shell` (#2528): [`POLICY`] with a
-/// `frame-src` naming, for each plugin whose view the bar frames, that
-/// plugin's versioned path on its view site,
-/// `<origin>/_v/<version>/plugin/<name>/`, each once,
-/// in one order, and nothing else. A path ending in `/` lets in that
-/// folder and what is under it, so a frame cannot load another plugin's
-/// path or the rest of the view site, though a bar that frames several
-/// plugins lets each frame reach the others' paths. The match also lets
-/// in the folder's name without its slash
-/// (`/_v/<version>/plugin/<name>`) and a name
-/// with encoded parts (a browser may match an encoded slash by the
-/// decoded path's prefix): each of those is safe only because the view
-/// site refuses it, answering 404 for a path with nothing after the
-/// plugin and for any path that holds a `%`. The path is the one
-/// [`view_lists::PluginView::src`] frames, from the same origin and the
-/// checked plugin name. A bar that frames none leaves [`POLICY`] as it
-/// is, with no `frame-src`, so the page frames nothing from another
-/// origin. The origins are the view sites of annexes on for a factory
-/// whose copy industry vouched for, made from the landing origin by the
-/// settings' one rule and checked as origins, and the names are checked
-/// as the element takes them, so none can carry a space or a `;` into
-/// the header.
-fn shell_policy(shell: &pages::Shell) -> String {
-    framing_policy(shell.entries.iter().filter_map(|e| e.view.as_ref()))
-}
-
-/// [`POLICY`] with a `frame-src` naming the plugin path of each of
-/// `frames`, as [`shell_policy`] says, for a page that frames views
-/// beside its bar's.
-fn framing_policy<'f>(frames: impl IntoIterator<Item = &'f pages::PluginFrame>) -> String {
-    let paths: BTreeSet<String> = frames
-        .into_iter()
-        .map(|v| annex_view::scope(&v.origin, &v.version, &v.name))
-        .collect();
-    if paths.is_empty() {
-        return POLICY.to_owned();
-    }
-    let paths: Vec<String> = paths.into_iter().collect();
-    format!("{POLICY}; frame-src {}", paths.join(" "))
-}
-
-/// A page with [`POLICY`].
-fn page(body: String) -> Response<Out> {
-    page_under(POLICY, body)
-}
-
-/// A page with `policy`, which allows no script inside the page: the pages
-/// have no import map ([`pages::asset`]). A policy that cannot be a header
-/// leaves the page with [`POLICY`].
-fn page_under(policy: &str, body: String) -> Response<Out> {
-    let tag = tag_of(body.as_bytes());
-    let policy = HeaderValue::from_str(policy).unwrap_or(HeaderValue::from_static(POLICY));
-    let mut r = full(StatusCode::OK, "text/html; charset=utf-8", body);
-    r.headers_mut()
-        .insert(header::CONTENT_SECURITY_POLICY, policy);
-    r.headers_mut().insert(header::ETAG, tag);
-    r
-}
-
-/// A page's entity tag: a hash of its bytes, so `no-cache` costs a 304 and
-/// no body while the page reads the same. The page is built per request, so
-/// the tag comes from what was built, not from a version.
-fn tag_of(body: &[u8]) -> HeaderValue {
-    use base64::Engine;
-    use sha2::Digest;
-    let hash = sha2::Sha256::digest(body);
-    let tag = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&hash[..16]);
-    HeaderValue::from_str(&format!("\"{tag}\"")).unwrap_or(HeaderValue::from_static("\"\""))
-}
-
-/// Whether `if_none_match` names `tag`, by the weak comparison the header
-/// takes (RFC 9110, 13.1.2): a proxy that compresses may mark it weak.
-fn names_tag(if_none_match: &HeaderValue, tag: &HeaderValue) -> bool {
-    let (Ok(list), Ok(tag)) = (if_none_match.to_str(), tag.to_str()) else {
-        return false;
-    };
-    let tag = tag.trim_start_matches("W/");
-    list.split(',')
-        .map(str::trim)
-        .any(|t| t == "*" || t.trim_start_matches("W/") == tag)
-}
-
-/// `r`, or a 304 with no body when it is a page the client already holds.
-fn unless_held(if_none_match: Option<&HeaderValue>, r: Response<Out>) -> Response<Out> {
-    let held = r.status() == StatusCode::OK
-        && if_none_match
-            .zip(r.headers().get(header::ETAG))
-            .is_some_and(|(asked, tag)| names_tag(asked, tag));
-    if !held {
-        return r;
-    }
-    let (mut parts, _) = r.into_parts();
-    parts.status = StatusCode::NOT_MODIFIED;
-    parts.headers.remove(header::CONTENT_TYPE);
-    Response::from_parts(parts, axum::body::Body::empty())
-}
-
-/// `s` as a JavaScript string, with nothing that could end the script.
-fn js_string(s: &str) -> String {
-    Value::from(s)
-        .to_string()
-        .replace('<', "\\u003c")
-        .replace('>', "\\u003e")
-        .replace('&', "\\u0026")
-}
-
 /// The annex door's [`settings::view::annex::APIS_HEADER`]'s value, `obeya=2.0,view-list=2.0,...`, from
 /// [`wire::SERVED_APIS`] in its order.
 pub(crate) fn served_apis() -> String {
@@ -1116,9 +820,9 @@ pub(crate) fn served_apis() -> String {
         .join(",")
 }
 
-/// `POST /annex/<name>/take`: `seat`'s program trades a frame's code and its
-/// verifier for a frame session.
-async fn take<B>(app: &App, auth: &Auth, seat: Seat<'_>, req: Request<B>) -> Response<Out>
+/// `POST /annex/<name>/take`: `annex` trades a frame's code and its verifier for
+/// a frame session.
+async fn take<B>(app: &App, annex: &str, req: Request<B>) -> Response<Out>
 where
     B: Body<Data = Bytes> + Send + 'static,
     B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
@@ -1136,8 +840,9 @@ where
             "the body needs a code and a verifier",
         );
     };
-    match app.frame_trade(auth, seat, code, verifier) {
-        Some(id) => json_answer(StatusCode::OK, &json!({ "session": id })),
+    let session = app.people.frame_take(annex, code, verifier, Moment::now());
+    match session {
+        Some(id) => json_answer(StatusCode::OK, &json!({ "session": id.expose() })),
         None => error(
             StatusCode::UNAUTHORIZED,
             "the code is not one the workshop gave for this verifier, or it took too long",
@@ -1147,7 +852,8 @@ where
 
 /// One annex's door, as [`App::door`] finds it.
 struct Door<'a> {
-    seat: Seat<'a>,
+    /// The annex's name.
+    name: &'a str,
     /// What the shared `who` asks: whether the annex is on for a factory,
     /// and the sentence that says it is not.
     access: &'a dyn workshop_auth::Served,
@@ -1158,38 +864,6 @@ struct Door<'a> {
     key: &'a str,
     at: Option<std::net::SocketAddr>,
     authority: &'a str,
-}
-
-/// The pop-up's page that hands a program's frame its code: one inline
-/// script, allowed by its hash alone, that posts the code to `origin` and
-/// nowhere else. Never framed and never kept, since the code is in it.
-fn frame_page(origin: &str, code: &str) -> Response<Out> {
-    use base64::Engine;
-    use sha2::Digest;
-    let script = format!(
-        "if(window.opener)window.opener.postMessage({{code:{}}},{});window.close();",
-        js_string(code),
-        js_string(origin)
-    );
-    let hash = base64::engine::general_purpose::STANDARD.encode(sha2::Sha256::digest(&script));
-    let body = format!(
-        "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n\
-         <title>Signing in · tehas industry</title>\n</head>\n<body>\n\
-         <p>Signed in. This window closes by itself.</p>\n<script>{script}</script>\n</body>\n</html>\n"
-    );
-    let policy = POLICY.replace("script-src 'self'", &format!("script-src 'sha256-{hash}'"));
-    let Ok(policy) = HeaderValue::from_str(&policy) else {
-        return error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "the page's policy is not a header",
-        );
-    };
-    let mut r = full(StatusCode::OK, "text/html; charset=utf-8", body);
-    r.headers_mut()
-        .insert(header::CONTENT_SECURITY_POLICY, policy);
-    r.headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    r
 }
 
 fn json_answer(status: StatusCode, v: &Value) -> Response<Out> {
@@ -1413,14 +1087,6 @@ fn lower_first(s: &str) -> String {
 /// closed.
 struct Sse(mpsc::Receiver<Bytes>);
 
-/// The answer past a number of the workshop's own.
-fn try_again(why: &str) -> Response<Out> {
-    let mut r = error(StatusCode::SERVICE_UNAVAILABLE, why);
-    r.headers_mut()
-        .insert(header::RETRY_AFTER, HeaderValue::from_static("5"));
-    r
-}
-
 impl Body for Sse {
     type Data = Bytes;
     type Error = Infallible;
@@ -1493,11 +1159,6 @@ impl Tick {
     }
 }
 
-/// The blocks that move each second: requests in flight and the graph.
-fn second((flight, graph): (String, String)) -> Bytes {
-    event("second", None, &json!({ "flight": flight, "html": graph }))
-}
-
 /// The token use as [`App::usage_kept`] found it.
 struct UsageKept {
     /// The gate's last answer that read, and how old it is.
@@ -1505,43 +1166,6 @@ struct UsageKept {
     book: ui::spent::Book,
     failed: Option<Failure>,
     live: Option<Arc<ui::spent::LiveLine>>,
-}
-
-/// The landing page, of what its reader may see.
-fn landing(seen: &Seen, domain: Option<&str>) -> Response<Out> {
-    let at = seen.at();
-    let status = seen.status();
-    // A status the pages cannot read is drawn as one not read yet.
-    let drawn = status.as_ref().and_then(|s| {
-        s.drawn()
-            .map_err(|e| eprintln!("industry-workshop: {e}"))
-            .ok()
-    });
-    let known = seen.known();
-    let chat: Vec<String> = seen.tabs();
-    let site = seen.landing_site();
-    let shell = seen.bar();
-    let policy = shell_policy(&shell);
-    let opts = pages::Landing {
-        now: at,
-        domain: domain.map(str::to_owned),
-        usage: seen.usage_view(|view, _| usage::section(view)),
-        activity: match seen.none() {
-            true => String::new(),
-            false => activity_panel::section(
-                &ui::activity(&seen.activity()),
-                &known.factories,
-                &ui::ticket_links(site, &known),
-                at,
-            ),
-        },
-        login: seen.login(),
-        line: status.as_ref().map(|s| ui::line_rows(&s.view, at)),
-        annexes: seen.rooms(),
-        shell: Some(shell),
-    };
-    let page = pages::landing(drawn.as_ref(), &ui::known(&known), &chat, &opts);
-    page_under(&policy, page)
 }
 
 /// The chat's tabs, of those its reader may see.
@@ -1593,1190 +1217,15 @@ impl workshop_sync::Hub for App {
     }
 }
 
-/// The factory a factory site's door named, put on the request for the
-/// route table. Never read from the wire (#2090).
-#[derive(Clone)]
-struct FactorySite(String);
-
-/// The peer address of the connection a request came in on, put on the
-/// request by the accept loop, before the gate's layer and every table.
-/// The gate's millwright exemption and the queue arm's millwright rule
-/// read it. The door's own, set at the accept, never read from the wire
-/// (#2090, as `FactorySite`).
-#[derive(Clone, Copy)]
-struct Peer(SocketAddr);
-
-/// Whether `n` is a ticket number: digits, and at least one.
-fn digits(n: &str) -> bool {
-    !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())
-}
-
-/// Whether the chat and landing tables answer `path`: health or a file the
-/// pages load. The door asks only for these, and the old arms below stay
-/// for the rest. It lives outside `handle` because the reader of the public
-/// list reads `handle`'s comparisons as routes: only the arms may name one
-/// (#2090).
-fn asked_of_table(path: &str) -> bool {
-    path == "/health" || pages::asset(path).is_some()
-}
-
-/// Whether the factory table answers `path`: the bridge file, or one of
-/// the two ticket links with a plain digits number, as the raw path
-/// came. A spelling the old dispatcher did not answer as one of these,
-/// percent-encoded or doubled, never reaches the table: it keeps the
-/// old answer, and the table never decodes one (#2090, read 1 of #2146).
-/// It lives outside `handle` for the same reader as `asked_of_table`.
-fn factory_asked_of_table(path: &str) -> bool {
-    let Some(rest) = path.strip_prefix("/host/") else {
-        return false;
-    };
-    if rest == "bridge.json" {
-        return true;
-    }
-    match rest
-        .strip_prefix("obeya/ticket/")
-        .or_else(|| rest.strip_prefix("ticket/"))
-    {
-        Some(n) => digits(n),
-        None => false,
-    }
-}
-
-/// The landing table's shapes, each written once (#2163): the consult
-/// admits exactly these, the table registers exactly these, and each arm
-/// matches the raw path against the shape it answers. `{name}` stands for
-/// one non-empty segment as the door sent it.
-const P_LANDING: &str = "/";
-const P_USAGE_JSON: &str = "/usage.json";
-const P_LIVE: &str = "/live";
-const P_FACTORY_PAGE: &str = "/factory/{name}";
-const P_MILESTONES: &str = "/factory/{name}/milestones";
-const P_MILESTONES_JSON: &str = "/factory/{name}/milestones.json";
-const P_RELEASES: &str = "/factory/{name}/releases";
-const P_RELEASES_JSON: &str = "/factory/{name}/releases.json";
-const P_SIGNIN: &str = "/signin";
-const P_ROOM: &str = "/room";
-const P_CHAT: &str = "/chat";
-const P_CHAT_TAIL: &str = "/chat/{name}";
 /// A factory's ticket page inside the shell (#2098, spec 5's table): the
 /// factory's name, then the issue's number.
 const P_SHELL_TICKET: &str = "/f/{name}/t/{n}";
-/// A view an annex's embedded plugin opens as a page (#2587, spec 5's
-/// table): the annex, then the view's id.
-const P_VIEW_PAGE: &str = "/v/{part}/{view}";
-
-/// The `{name}` that `path` binds where it has the shape `pattern`, and
-/// `None` where it has another: the raw segments as `site::segments`
-/// splits them, equal except that `{x}` stands for one non-empty
-/// segment. A shape with no `{x}` binds nothing and answers `Some("")`.
-/// The consult asks this for every shape and the arms for their own, so
-/// the consts above are the one owner of the landing shapes (#2163).
-/// Nothing decodes: the answers go on the raw segments, as `handle` had
-/// them (#2090, read 1 of #2146).
-fn landing_shape<'a>(path: &'a str, pattern: &str) -> Option<&'a str> {
-    landing_binds(path, pattern).map(|b| b.last().copied().unwrap_or(""))
-}
-
-/// Every `{x}` that `path` binds where it has the shape `pattern`, in
-/// order, as [`landing_shape`] reads them: the raw segments, each one
-/// non-empty, nothing decoded. A shape with two names, the shell's
-/// ticket page (`P_SHELL_TICKET`), reads both here.
-fn landing_binds<'a>(path: &'a str, pattern: &str) -> Option<Vec<&'a str>> {
-    let got = site::segments(path);
-    let want = site::segments(pattern);
-    if got.len() != want.len() {
-        return None;
-    }
-    let mut binds = Vec::new();
-    for (seg, want) in got.iter().zip(&want) {
-        match want.strip_prefix('{').and_then(|w| w.strip_suffix('}')) {
-            Some(_) if !seg.is_empty() => binds.push(*seg),
-            None if want == seg => {}
-            _ => return None,
-        }
-    }
-    Some(binds)
-}
-
 /// The shell's address of ticket `n` of factory `f` on the landing site
 /// (#2098, spec 5's table), written from its shape, `P_SHELL_TICKET`,
 /// the one owner of the spelling. An empty `n` is the address without
 /// its number, which the queue's links end with.
 pub(crate) fn shell_ticket_path(f: &str, n: &str) -> String {
     P_SHELL_TICKET.replace("{name}", f).replace("{n}", n)
-}
-
-/// The part the core's own menu items sort as in a tie (spec 7.2.1, N3):
-/// the program's own name, compared like any part's, so a part's view at
-/// a core item's number sorts before the core's item or after it by its
-/// part's name alone, never by a rule only the core has.
-pub(crate) const CORE_PART: &str = "industry";
-
-/// When a core menu item is drawn.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum CoreShown {
-    /// On every page.
-    Always,
-    /// While no one is signed in.
-    SignedOut,
-    /// Once someone is signed in, one entry per factory, all at the
-    /// item's number in the order given.
-    EachFactory,
-    /// Once someone is signed in, one entry per factory that offers the
-    /// page, in the order given: where [`shell_entries`]'s `offers` names
-    /// a site for that factory and offer.
-    EachFactoryOffering(Offer),
-    /// Never: a number the `view-list` 2.0 record holds, which a removal
-    /// would move to its next major. The removed ticket wizard's "New
-    /// ticket" keeps 700 so (#2745). Deprecated: for removal in v3.0, with
-    /// the record's next major.
-    Held,
-}
-
-/// A page a factory may offer, which a core menu item leads to only for
-/// the factories that have it (#2104).
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum Offer {
-    /// The read-only Releases view: a factory with milestones.
-    Releases,
-}
-
-/// The site an offered page is on: the landing site, under the bar's own
-/// prefix.
-#[derive(Clone, PartialEq, Eq, Debug)]
-pub(crate) enum OfferedAt {
-    Landing,
-}
-
-/// One of the core's menu items: its id (the tie's second key), the name
-/// spec 7.2.1 lists it by, its number, its path on its site (`{name}` a
-/// factory's; the landing site's but for an offered page on another
-/// origin) and when it is drawn.
-pub(crate) struct CoreItem {
-    pub(crate) id: &'static str,
-    pub(crate) name: &'static str,
-    pub(crate) order: u64,
-    pub(crate) at: &'static str,
-    pub(crate) shown: CoreShown,
-}
-
-/// The core's own menu items and their numbers (spec 7.2.1, N2): the
-/// hundreds, so a part slots between them. Spec 7.2.1 lists the same
-/// numbers, a test holds the two equal, and they change only in the
-/// `view-list` API's major.
-pub(crate) const CORE_MENU: [CoreItem; 7] = [
-    CoreItem {
-        id: "industry",
-        name: "Industry",
-        order: 100,
-        at: P_LANDING,
-        shown: CoreShown::Always,
-    },
-    CoreItem {
-        id: "signin",
-        name: "Sign in",
-        order: 200,
-        at: P_SIGNIN,
-        shown: CoreShown::SignedOut,
-    },
-    CoreItem {
-        id: "chat",
-        name: "Chat",
-        order: 300,
-        at: P_CHAT,
-        shown: CoreShown::Always,
-    },
-    CoreItem {
-        id: "factories",
-        name: "The factories",
-        order: 400,
-        at: P_FACTORY_PAGE,
-        shown: CoreShown::EachFactory,
-    },
-    CoreItem {
-        id: "room",
-        name: "Room",
-        order: 500,
-        at: P_ROOM,
-        shown: CoreShown::Always,
-    },
-    CoreItem {
-        id: "releases",
-        name: RELEASES_LABEL,
-        order: 600,
-        at: P_RELEASES,
-        shown: CoreShown::EachFactoryOffering(Offer::Releases),
-    },
-    CoreItem {
-        id: "new-ticket",
-        name: "New ticket",
-        order: 700,
-        at: "",
-        shown: CoreShown::Held,
-    },
-];
-
-/// A part's view that gives a factory its own Releases view (#2491): the
-/// part, its id, the label and address it draws, and the factory whose
-/// Releases page its link is. The claim is made by the link alone, the
-/// address of that page on the landing site, so a part's plain title
-/// cannot hide a repeated item from the bar.
-struct ReleasesClaim<'k> {
-    order: u64,
-    part: &'k str,
-    id: &'k str,
-    factory: &'k str,
-    title: &'k str,
-    at: String,
-}
-
-/// The shell bar's menu for the page at `path` (#2098, spec 7.2), in the
-/// order it is drawn: the core's items of [`CORE_MENU`] (Industry, Sign in
-/// while no one is signed in, Chat, each factory once someone is signed
-/// in, the room's entry, plain and not available until #2103, and, once
-/// someone is signed in, Releases for each factory that offers it, #2104)
-/// and the kept lists' menu views, as one run by number. `path` is the page's own path on its site, and
-/// an entry is marked current where its path is that one (Chat for every
-/// tab under it). `prefix` is empty on the landing site and the landing's
-/// origin on the chat's and a factory's host, where the menu's pages live
-/// on the landing site; every entry carries it.
-///
-/// `offers` says where factory `f` offers a page ([`Offer`]), or None
-/// where it has none: an item shown [`CoreShown::EachFactoryOffering`] is
-/// drawn for each factory that has its page, labelled by the item's name
-/// where one factory has it and by the factory and the name where more
-/// do. A page on another origin carries that origin and not `prefix`, and
-/// is never the page drawn.
-///
-/// `kept` is every part's kept views, each with the part whose list names
-/// it. The core's items and the views of all the parts are sorted once,
-/// by `order`, a tie by part ([`CORE_PART`] for the core's) and then id,
-/// compared as plain text in byte order (spec 7.2.1, N3), so the run is
-/// the same on every reload and every host; the title is not part of the
-/// order. A part never moves a core item (spec 7.2.1 rule 1): a view whose
-/// label and link equal a core entry's is left out wherever it would sort,
-/// and of two equal views the first in the run is drawn. The core's
-/// Releases is drawn once for each factory: a part's view whose link is a
-/// factory's Releases address is that factory's Releases view, whatever it
-/// is titled, and it replaces the core's item for that factory alone,
-/// drawn at the core's number, one per factory and of several the first in
-/// the run. The bar decides a repeated Releases by that role, never by
-/// label and link, so no factory's Releases is drawn twice or dropped
-/// (#2491).
-///
-/// A kept view is drawn only where a person is signed in and the page is
-/// not the sign-in's: every audience a list names (`for`) is a signed-in
-/// one, and the source checks again (spec 7.2 rule 5). It is a link only
-/// when it is a surface of the landing site: a same-site path
-/// ([`same_site_path`]). A plugin's view a list names, or a path that
-/// would lead off the site, is left out: a plant's list keeps its
-/// surfaces only (#2528).
-///
-/// `plugins` are the views of the annexes' embedded plugins, read from
-/// the manifests in the copies industry vouched for
-/// ([`view_lists::vouched`]), never from a plant's list. Each is drawn
-/// where a kept view would be, by its own number, as the element
-/// `<tehas-plugin-view>` that frames it on its annex's view site, read
-/// only: the page gives it no driver, so every press is refused. A
-/// plugin's label names it; where a plugin has several views, the view's
-/// id follows.
-fn shell_entries<'a>(
-    path: &str,
-    login: Option<&str>,
-    prefix: &str,
-    factories: impl IntoIterator<Item = &'a str>,
-    offers: &dyn Fn(&str, Offer) -> Option<OfferedAt>,
-    kept: &[(String, wire::view_list::View)],
-    plugins: &[view_lists::PluginView],
-) -> Vec<pages::MenuEntry> {
-    let factories: Vec<&str> = factories.into_iter().collect();
-    // A kept view's address on the page it is drawn: `{factory}` reads as
-    // the first factory, as every kept list has done.
-    let kept_at = |v: &wire::view_list::View| -> Option<String> {
-        match (v.source.path.contains("{factory}"), factories.first()) {
-            (false, _) => Some(v.source.path.clone()),
-            (true, Some(f)) => Some(v.source.path.replace("{factory}", f)),
-            (true, None) => None,
-        }
-    };
-    // The parts that give a factory its own Releases view: a kept menu
-    // surface whose address is the Releases page of a factory the core
-    // draws one for. The first by number, part and id claims the factory,
-    // as the run sorts them, and its view stands in the core's place for
-    // that factory alone (#2491).
-    let mut claims: Vec<ReleasesClaim> = Vec::new();
-    if login.is_some() {
-        for (part, v) in kept {
-            if v.place.kind != wire::view_list::PlaceKind::Menu
-                || v.source.kind != wire::view_list::SourceKind::Surface
-            {
-                continue;
-            }
-            let Some(at) = kept_at(v) else {
-                continue;
-            };
-            if !same_site_path(&at) {
-                continue;
-            }
-            if let Some(f) = factories.iter().copied().find(|f| {
-                offers(f, Offer::Releases).is_some() && at == P_RELEASES.replace("{name}", f)
-            }) {
-                claims.push(ReleasesClaim {
-                    order: v.place.order,
-                    part,
-                    id: &v.id,
-                    factory: f,
-                    title: &v.title,
-                    at,
-                });
-            }
-        }
-        claims.sort_by(|a, b| {
-            (a.order, a.part.as_bytes(), a.id.as_bytes()).cmp(&(
-                b.order,
-                b.part.as_bytes(),
-                b.id.as_bytes(),
-            ))
-        });
-        claims.dedup_by(|a, b| a.factory == b.factory);
-    }
-    // Every entry the bar may draw, keyed for the one sort: order, part,
-    // id, then the label, the path on the landing site or the full address
-    // on another origin, whether it is on the landing site, and the
-    // plugin's view it frames, if it is one.
-    let mut run: Vec<Run> = Vec::new();
-    for item in &CORE_MENU {
-        let key = (item.order, CORE_PART, item.id);
-        match item.shown {
-            CoreShown::Always => {}
-            CoreShown::SignedOut if login.is_none() => {}
-            CoreShown::SignedOut | CoreShown::Held => continue,
-            // The factories are signed-in content: a signed-out page, the
-            // gate's sign-in among them, names none of them.
-            CoreShown::EachFactory => {
-                if login.is_some() {
-                    for f in &factories {
-                        run.push((
-                            key.0,
-                            key.1,
-                            key.2.into(),
-                            (*f).to_owned(),
-                            item.at.replace("{name}", f),
-                            true,
-                            None,
-                        ));
-                    }
-                }
-                continue;
-            }
-            CoreShown::EachFactoryOffering(offer) => {
-                if login.is_none() {
-                    continue;
-                }
-                let having: Vec<(&str, OfferedAt)> = factories
-                    .iter()
-                    .filter_map(|f| offers(f, offer).map(|at| (*f, at)))
-                    .collect();
-                let several = having.len() > 1;
-                for (f, at) in having {
-                    // A part's own Releases view stands in the core's
-                    // place for its factory alone: label and link its
-                    // own, at the core's number (#2491).
-                    let claim = match offer {
-                        Offer::Releases => claims.iter().find(|c| c.factory == f),
-                    };
-                    let (label, path) = match claim {
-                        Some(c) => (c.title.to_owned(), c.at.clone()),
-                        None => {
-                            let label = if several {
-                                format!("{f} · {}", item.name)
-                            } else {
-                                item.name.to_owned()
-                            };
-                            (label, item.at.replace("{name}", f))
-                        }
-                    };
-                    let (at, here) = match at {
-                        OfferedAt::Landing => (path, true),
-                    };
-                    run.push((key.0, key.1, key.2.into(), label, at, here, None));
-                }
-                continue;
-            }
-        }
-        run.push((
-            key.0,
-            key.1,
-            key.2.into(),
-            item.name.to_owned(),
-            item.at.to_owned(),
-            true,
-            None,
-        ));
-    }
-    let core = run.len();
-    if login.is_some() && path != P_SIGNIN {
-        for (part, v) in kept {
-            if v.place.kind != wire::view_list::PlaceKind::Menu
-                || v.source.kind != wire::view_list::SourceKind::Surface
-            {
-                continue;
-            }
-            let Some(at) = kept_at(v) else {
-                continue;
-            };
-            if !same_site_path(&at) {
-                continue;
-            }
-            // A view that is some factory's Releases view is drawn in the
-            // core's place for it, once: the rest of its kind are left
-            // out, whether they claimed it or not (#2491). A factory the
-            // core draws no Releases for has no place to stand in, and
-            // its view is an ordinary one.
-            if claims.iter().any(|c| c.at == at) {
-                continue;
-            }
-            if run[..core].iter().any(|c| c.3 == v.title && c.4 == at) {
-                continue;
-            }
-            run.push((
-                v.place.order,
-                part,
-                v.id.as_str().into(),
-                v.title.clone(),
-                at,
-                true,
-                None,
-            ));
-        }
-        for p in plugins {
-            let several = plugins
-                .iter()
-                .filter(|q| q.annex == p.annex && q.plugin == p.plugin)
-                .count()
-                > 1;
-            let label = if several {
-                format!("{} · {}", p.label, p.id)
-            } else {
-                p.label.clone()
-            };
-            let src = p.src();
-            let frame = pages::PluginFrame {
-                name: p.plugin.clone(),
-                origin: p.origin.clone(),
-                version: p.version.clone(),
-                src: src.clone(),
-                annex: p.annex.clone(),
-                view: p.id.clone(),
-            };
-            // The plugin's name is in the key before the view's id, so two
-            // plugins of one annex that name a view alike keep one order
-            // and are both drawn.
-            let key = format!("{}/{}", p.plugin, p.id);
-            run.push((
-                p.order,
-                &p.annex,
-                key.into(),
-                label,
-                src,
-                false,
-                Some(frame),
-            ));
-        }
-    }
-    // Stable, so the factories keep the order given within their run.
-    run.sort_by(|a, b| {
-        (a.0, a.1.as_bytes(), a.2.as_bytes()).cmp(&(b.0, b.1.as_bytes(), b.2.as_bytes()))
-    });
-    let mut entries: Vec<pages::MenuEntry> = Vec::new();
-    for (_, part, _, label, at, here, view) in run {
-        let href = if here {
-            format!("{prefix}{at}")
-        } else {
-            at.clone()
-        };
-        if entries.iter().any(|e| e.label == label && e.href == href) {
-            continue;
-        }
-        // A part's own Releases view stands in the core's place.
-        let annex = match part {
-            CORE_PART => claims
-                .iter()
-                .find(|c| c.title == label && c.at == at)
-                .map(|c| c.part),
-            _ => Some(part),
-        };
-        let current = here && (path == at || (at == P_CHAT && path.starts_with("/chat/")));
-        entries.push(pages::MenuEntry {
-            label,
-            href,
-            current,
-            annex: annex.map(str::to_owned),
-            view,
-        });
-    }
-    entries
-}
-
-/// One entry of the bar's run before its sort: order, part, id (a plugin
-/// view's is its plugin's name and its id), label, address, whether it is
-/// on the landing site, and the plugin's view it frames (#2528).
-type Run<'k> = (
-    u64,
-    &'k str,
-    std::borrow::Cow<'k, str>,
-    String,
-    String,
-    bool,
-    Option<pages::PluginFrame>,
-);
-
-/// Whether `p` is an absolute path of the site it is drawn on and nothing
-/// more: it starts with one `/`, so it names no scheme and no other host
-/// (`//host`), and holds no backslash, which a browser reads as a slash,
-/// and no control character, which a browser strips from a link (so
-/// `/\t/host` would become `//host`).
-fn same_site_path(p: &str) -> bool {
-    p.starts_with('/')
-        && !p.starts_with("//")
-        && !p.contains('\\')
-        && !p.chars().any(char::is_control)
-}
-
-/// Whether the landing table answers `method` and `path`: the page, the
-/// usage file, the stream, and the factory's page and its four tails. It
-/// is asked only in these shapes and with the method each one takes, as
-/// the raw path came: a doubled or trailing slash, an empty name, or a
-/// method the old match did not answer with, keeps the old path, and the
-/// table never decodes one (#2090, as `factory_asked_of_table`). It lives
-/// outside `handle` for the same reader as `asked_of_table`.
-fn landing_asked_of_table(method: &Method, path: &str) -> bool {
-    *method == Method::GET
-        && [
-            P_LANDING,
-            P_USAGE_JSON,
-            P_LIVE,
-            P_FACTORY_PAGE,
-            P_MILESTONES,
-            P_MILESTONES_JSON,
-            P_RELEASES,
-            P_RELEASES_JSON,
-            P_SIGNIN,
-            P_ROOM,
-            P_CHAT,
-            P_CHAT_TAIL,
-            P_SHELL_TICKET,
-            P_VIEW_PAGE,
-        ]
-        .iter()
-        .any(|shape| landing_shape(path, shape).is_some())
-}
-
-/// Whether the chat table answers `method` and `path`: every shape of the
-/// chat family, as the raw path came. Where the old match took a method,
-/// the consult takes it too; where it took any, every method is admitted,
-/// because both roads ask `chat_data` and it holds the answers either way
-/// (#2090, as the two readers above). An empty segment keeps the old
-/// answer, and percent and dot spellings are refused before the ask. It
-/// decides only which road asks `App::chat_data`: the table's one arm
-/// handler, or the old path directly.
-fn chat_asked_of_table(method: &Method, path: &str) -> bool {
-    let parts = site::segments(path);
-    let get = *method == Method::GET;
-    match parts.as_slice() {
-        [""] => get,
-        ["api", "factories"] => get,
-        [f, "ticket", n] => get && !f.is_empty() && !n.is_empty(),
-        ["api", f, "ticket", n] => get && !f.is_empty() && !n.is_empty(),
-        ["api", f, "ticket", n, rest] => !f.is_empty() && !n.is_empty() && !rest.is_empty(),
-        ["api", f, "messages"] => *method == Method::POST && !f.is_empty(),
-        ["api", f, "messages", id] => get && !f.is_empty() && !id.is_empty(),
-        ["api", f, rest] => !f.is_empty() && !rest.is_empty(),
-        _ => false,
-    }
-}
-
-/// The chat and landing sites' table: health and the files the pages load
-/// (#2090, steps 1-2). Everything else stays on the dispatcher until its
-/// own step. The door asks it only for these paths and only with `GET`,
-/// as the health route says; its arms check the method again, as every
-/// arm does.
-fn site_router() -> Router<Arc<App>> {
-    Router::new()
-        .route("/health", get(h_health))
-        .fallback(h_asset)
-}
-
-/// The files a host site serves: the ticket page's, and those that its bar
-/// names: the script that looks again while something may be missing, and the
-/// two of a framed view, with what they import. It goes once
-/// [`pages::ticket_asset`] knows the bar's files too.
-fn host_site_file(path: &str) -> Option<(&'static str, &'static [u8])> {
-    use ui::assets::{
-        PAGE_SEEN_JS_IMPORTS, PLUGIN_VIEW_JS, SHELL_RELAY_WIRE_JS, SHELL_RELAY_WIRE_JS_IMPORTS,
-    };
-    let of_the_bar = ["/page-seen.js", PLUGIN_VIEW_JS, SHELL_RELAY_WIRE_JS].contains(&path)
-        || PAGE_SEEN_JS_IMPORTS.contains(&path)
-        || SHELL_RELAY_WIRE_JS_IMPORTS.contains(&path);
-    pages::ticket_asset(path).or_else(|| of_the_bar.then(|| pages::asset(path))?)
-}
-
-/// A host site's table: the ticket page's files, which need no session
-/// (#2090). The door asks it only for a file `host_site_file` knows,
-/// and the fallback reads it there again.
-fn host_router() -> Router<Arc<App>> {
-    Router::new().fallback(h_ticket_asset)
-}
-
-/// A factory site's table: its three answers, none of which reads or sets
-/// a session (#816, #2090). Which factory the site is rides the request's
-/// extensions, set at the door.
-fn factory_router() -> Router<Arc<App>> {
-    Router::new()
-        .route("/host/bridge.json", any(h_bridge))
-        .route("/host/obeya/ticket/{n}", any(h_obeya_link))
-        .route("/host/ticket/{n}", any(h_host_link))
-        .fallback(|| async { not_found() })
-}
-
-/// The landing site's table: the page, the usage file, the stream, and
-/// the factory's page with its four static tails (#2090, step 3). The
-/// patterns are the consts above, the one owner of the shapes (#2163).
-/// No shape overlaps another, which is why this site can use exact
-/// patterns where the chat cannot. The door asks it only in the shapes
-/// and with the method `landing_asked_of_table` admits, and the fallback
-/// answers nothing the old path would not have.
-fn landing_router() -> Router<Arc<App>> {
-    Router::new()
-        .route(P_LANDING, get(h_landing))
-        .route(P_SIGNIN, get(h_shell_signin))
-        .route(P_ROOM, get(h_room))
-        .route(P_CHAT, get(h_chat_redirect))
-        .route(P_CHAT_TAIL, get(h_chat_redirect))
-        .route(P_USAGE_JSON, get(h_usage_json))
-        .route(P_LIVE, get(h_landing_live))
-        .route(P_FACTORY_PAGE, get(h_factory_page))
-        .route(P_MILESTONES, get(h_milestones_page))
-        .route(P_MILESTONES_JSON, get(h_milestones_json))
-        .route(P_RELEASES, get(h_releases_page))
-        .route(P_RELEASES_JSON, get(h_releases_json))
-        .route(P_SHELL_TICKET, get(h_shell_ticket))
-        .route(P_VIEW_PAGE, get(h_view_page))
-        .fallback(|| async { not_found() })
-}
-
-/// The chat's table: one fallback, no patterns. The chat family cannot be
-/// written as matchit patterns, because the old match answers first and
-/// matchit cannot keep that order: three segments `/{f}/ticket/{n}`
-/// overlap `/api/{f}/{rest}` when a factory is named `api`, and `POST
-/// /api/{f}/messages` is one `/api/{f}/{rest}` too. So the table
-/// resolves nothing and its one arm handler asks `App::chat_data`, the
-/// method that owns the family, its order and its answers, as
-/// `host_router` is fallback-only for its files (#2090).
-fn chat_router() -> Router<Arc<App>> {
-    Router::new().fallback(h_chat_data)
-}
-
-/// The sign-in's table, the gate's other half (#2090): each of the six
-/// routes once, with the method it ever answered, and every other
-/// `/auth` spelling and method to the tail: a registered path asked with
-/// another method reaches `h_auth_other` and the tail, not a 405, as the
-/// old `gate`'s match and its fall-through answered them (read 1 of
-/// #2146, the signed-out pins). Only `/auth/frame` is public, as the old
-/// gate's source said.
-fn auth_router() -> Router<Arc<App>> {
-    Router::new()
-        .route(
-            "/auth/take",
-            get(h_take).head(h_auth_other).fallback(h_auth_other),
-        )
-        .route("/auth/signout", post(h_signout).fallback(h_auth_other))
-        .route(
-            "/auth/frame",
-            get(h_frame).head(h_auth_other).fallback(h_auth_other),
-        )
-        .route(
-            "/auth/pass",
-            get(h_pass).head(h_auth_other).fallback(h_auth_other),
-        )
-        .route(
-            "/auth/signin",
-            get(h_signin).head(h_auth_other).fallback(h_auth_other),
-        )
-        .route(
-            "/auth/callback",
-            get(h_callback).head(h_auth_other).fallback(h_auth_other),
-        )
-        .route("/auth", any(h_auth_other))
-        .route("/auth/{*rest}", any(h_auth_other))
-}
-
-/// The door's layer: the gate's own table (`gate_check`), asked before
-/// the sign-in's arms and the dispatcher. The table answers headers alone;
-/// the sign-in's arms, the ones that wait on GitHub, live in `auth_router`
-/// and the dispatcher below it (#2090). The table passed the request, the
-/// read gate of #2943 is next: the one that asks GitHub whether a factory's
-/// page may answer for the person asking it, the way the Obeya gate does.
-async fn gate_layer(State(app): State<Arc<App>>, req: AxumRequest, next: Next) -> Response<Out> {
-    match app.gate_check(&req).or_else(|| app.check_named(&req)) {
-        Some(r) => r,
-        // The millwright's own queue read keeps its door: a program with
-        // no session, which the gate's table already exempted (#2943).
-        None if app.millwright_queue(&req) => next.run(req).await,
-        None => {
-            // The read gate is asked before the tables: the gate's future
-            // waits on GitHub, so the parts it reads are handed over
-            // owned, the body's handle staying with the door (#2943).
-            let headers = req.headers().clone();
-            let path = req.uri().path().to_owned();
-            let query = req.uri().query().unwrap_or("").to_owned();
-            let method = req.method().clone();
-            let from = caller::came(req.extensions());
-            let gate = app.page_gate(headers.clone(), path.clone(), query, method, from);
-            match gate.await {
-                Some(r) => r,
-                None => match app.whole(req).await {
-                    Ok(req) => app.held(next.run(req).await, &headers, &path, from),
-                    Err(refused) => *refused,
-                },
-            }
-        }
-    }
-}
-
-/// The door's fallback: the dispatcher, asked only after the gate's
-/// layer, the sign-in's arms and their fallbacks have had their turn.
-async fn h_dispatch(State(app): State<Arc<App>>, req: AxumRequest) -> Response<Out> {
-    app.fallback(req).await
-}
-
-/// What the sign-in's arms and the tail read of a request, once each
-/// handler asks: the site the `Host` names, the raw path and query as
-/// they came, and the sign-in. `gate_ctx` answers None where there is
-/// nothing to gate, which the dispatcher alone answers.
-struct GateCtx {
-    auth: Arc<Auth>,
-    site: Site,
-    path: String,
-    query: String,
-    from: Option<auth::Caller>,
-}
-
-/// `/auth/take`: GitHub's code traded for the site's session, on the
-/// chat site and on a host site, each with its own cookie, as the old
-/// gate's two arms answered it. Another site falls to the tail.
-async fn h_take(State(app): State<Arc<App>>, req: AxumRequest) -> Response<Out> {
-    let Some(ctx) = app.gate_ctx(&req) else {
-        return app.fallback(req).await;
-    };
-    if !matches!(ctx.site, Site::Chat | Site::Host(_)) {
-        return app.gate_after_arms(&ctx, req).await;
-    }
-    let here = match app.tail_here(&ctx.auth, &ctx.site) {
-        Some(h) => h,
-        None => return app.gate_after_arms(&ctx, req).await,
-    };
-    let cookie = cookies(req.headers());
-    let cookie = cookie.as_deref();
-    let code = param(&ctx.query, "code").unwrap_or("");
-    match ctx.auth.take(&here, code, cookie, now()) {
-        Ok((id, back)) => redirect(
-            &format!("{here}{back}"),
-            &[auth::set_cookie(&here, &id), auth::clear_nonce(&here)],
-        ),
-        Err(e) => error(StatusCode::BAD_REQUEST, &e),
-    }
-}
-
-/// `/auth/signout`: the site's session ends and its cookie is cleared,
-/// from the site itself alone; a host site ends at the factory's own
-/// front page, as the old gate's two arms answered it. A factory site
-/// falls to the tail, which has none of this.
-async fn h_signout(State(app): State<Arc<App>>, req: AxumRequest) -> Response<Out> {
-    let Some(ctx) = app.gate_ctx(&req) else {
-        return app.fallback(req).await;
-    };
-    if matches!(ctx.site, Site::Factory(_)) {
-        return app.gate_after_arms(&ctx, req).await;
-    }
-    let here = match app.tail_here(&ctx.auth, &ctx.site) {
-        Some(h) => h,
-        None => return app.gate_after_arms(&ctx, req).await,
-    };
-    let from = req
-        .headers()
-        .get(header::ORIGIN)
-        .and_then(|o| o.to_str().ok());
-    if !auth::same_origin(from, &here) {
-        return error(StatusCode::FORBIDDEN, "sign out from the site itself");
-    }
-    let cookie = cookies(req.headers());
-    let cookie = cookie.as_deref();
-    if let Site::Host(f) = &ctx.site {
-        ctx.auth.sign_out_at(&here, cookie, now());
-        // The factory's own front page, which is not ours: the host
-        // site has no front page.
-        let to = ctx.auth.factory_site(f).unwrap_or_else(|| here.clone());
-        return redirect(&format!("{to}/"), &[auth::clear_cookie(&here)]);
-    }
-    ctx.auth.sign_out(cookie, now());
-    redirect(&format!("{here}/"), &[auth::clear_cookie(&here)])
-}
-
-/// `/auth/frame`: the landing site's one-use code for an annex's page, on the
-/// landing site alone; the tail answers another
-/// site, as the old gate did.
-async fn h_frame(State(app): State<Arc<App>>, req: AxumRequest) -> Response<Out> {
-    let Some(ctx) = app.gate_ctx(&req) else {
-        return app.fallback(req).await;
-    };
-    if ctx.site != Site::Industry {
-        return app.gate_after_arms(&ctx, req).await;
-    }
-    let cookie = cookies(req.headers());
-    let cookie = cookie.as_deref();
-    app.frame(&ctx.auth, &ctx.query, cookie)
-}
-
-/// `/auth/pass`: the frame's code traded on the landing site alone, as
-/// the old gate's arm answered it.
-async fn h_pass(State(app): State<Arc<App>>, req: AxumRequest) -> Response<Out> {
-    let Some(ctx) = app.gate_ctx(&req) else {
-        return app.fallback(req).await;
-    };
-    if ctx.site != Site::Industry {
-        return app.gate_after_arms(&ctx, req).await;
-    }
-    let cookie = cookies(req.headers());
-    let cookie = cookie.as_deref();
-    let state = param(&ctx.query, "state").unwrap_or("");
-    match ctx.auth.pass(state, cookie, now()) {
-        Ok(Some(to)) => redirect(&to, &[]),
-        Ok(None) => {
-            let back = format!("/auth/pass?state={}", auth::form(state));
-            page(pages::signin(
-                &format!("/auth/signin?back={}", auth::form(&back)),
-                None,
-            ))
-        }
-        Err(e) => error(StatusCode::BAD_REQUEST, &e),
-    }
-}
-
-/// `/auth/signin`: the GitHub sign-in starts, on the landing site and the
-/// chat site, each signing in through its own site; a host site signs in
-/// by the hand-off alone, so the tail answers it, as the old gate did.
-/// This arm waits on GitHub.
-async fn h_signin(State(app): State<Arc<App>>, req: AxumRequest) -> Response<Out> {
-    let Some(ctx) = app.gate_ctx(&req) else {
-        return app.fallback(req).await;
-    };
-    if !matches!(ctx.site, Site::Industry | Site::Chat) {
-        return app.gate_after_arms(&ctx, req).await;
-    }
-    let here = match app.tail_here(&ctx.auth, &ctx.site) {
-        Some(h) => h,
-        None => return app.gate_after_arms(&ctx, req).await,
-    };
-    let back_path = param(&ctx.query, "back").and_then(auth::unform);
-    let back = auth::back_of(back_path.as_deref());
-    match app.start_sign_in(&ctx, &here, &back).await {
-        Ok(s) => redirect(&s.url, &[auth::nonce_cookie(&here, &s.nonce)]),
-        Err(e) => error(StatusCode::SERVICE_UNAVAILABLE, &e),
-    }
-}
-
-/// `/auth/callback`: GitHub's answer, the person's session opened, on the
-/// two sites that sign in through GitHub, as the old gate's arm answered
-/// it. This arm waits on GitHub.
-async fn h_callback(State(app): State<Arc<App>>, req: AxumRequest) -> Response<Out> {
-    let Some(ctx) = app.gate_ctx(&req) else {
-        return app.fallback(req).await;
-    };
-    if !matches!(ctx.site, Site::Industry | Site::Chat) {
-        return app.gate_after_arms(&ctx, req).await;
-    }
-    let here = match app.tail_here(&ctx.auth, &ctx.site) {
-        Some(h) => h,
-        None => return app.gate_after_arms(&ctx, req).await,
-    };
-    let cookie = cookies(req.headers());
-    let cookie = cookie.as_deref();
-    let code = param(&ctx.query, "code").unwrap_or("");
-    let state = param(&ctx.query, "state").unwrap_or("");
-    match app.finish_sign_in(&ctx, &here, code, state, cookie).await {
-        Ok((id, back)) => redirect(
-            &format!("{here}{back}"),
-            &[auth::set_cookie(&here, &id), auth::clear_nonce(&here)],
-        ),
-        Err(e) => {
-            eprintln!("industry-workshop: sign-in: {e}");
-            error(StatusCode::BAD_REQUEST, &e)
-        }
-    }
-}
-
-/// The tail's own handler: every `/auth` spelling a registered path is
-/// not, and every method another path's arm refuses. The gate's tail
-/// answers, as the old `gate` fell through to it; a signed-in person
-/// goes on to the dispatcher, whose answer for a raw `/auth` spelling is
-/// the not-found it always was.
-async fn h_auth_other(State(app): State<Arc<App>>, req: AxumRequest) -> Response<Out> {
-    match app.gate_ctx(&req) {
-        Some(ctx) => app.gate_after_arms(&ctx, req).await,
-        None => app.fallback(req).await,
-    }
-}
-
-async fn h_health(req: AxumRequest) -> Response<Out> {
-    if req.method() != Method::GET {
-        return not_found();
-    }
-    full(StatusCode::OK, "text/plain; charset=utf-8", "ok")
-}
-
-/// A site's asset lookup: the table that turns a path into a kind and
-/// bytes.
-type AssetLookup = fn(&str) -> Option<(&'static str, &'static [u8])>;
-
-/// The two asset arms' three steps: check GET, look the path up with the
-/// site's lookup, answer with [`asset_reply`] or not-found (#2151).
-fn asset_arm(req: &AxumRequest, lookup: AssetLookup) -> Response<Out> {
-    if req.method() != Method::GET {
-        return not_found();
-    }
-    let path = req.uri().path();
-    match lookup(path) {
-        Some((kind, bytes)) => asset_reply(path, kind, Bytes::from_static(bytes), req.headers()),
-        None => not_found(),
-    }
-}
-
-async fn h_asset(req: AxumRequest) -> Response<Out> {
-    asset_arm(&req, pages::asset)
-}
-
-async fn h_ticket_asset(req: AxumRequest) -> Response<Out> {
-    asset_arm(&req, host_site_file)
-}
-
-async fn h_bridge(State(app): State<Arc<App>>, req: AxumRequest) -> Response<Out> {
-    if req.method() != Method::GET {
-        return not_found();
-    }
-    match req.extensions().get::<FactorySite>() {
-        Some(FactorySite(f)) => app.bridge_json(f),
-        None => not_found(),
-    }
-}
-
-/// The two link arms' three steps: check GET, read the factory from the
-/// door's extension, answer with the pair's method (#2151).
-fn link_arm(
-    app: &App,
-    n: &str,
-    parts: &Parts,
-    answer: fn(&App, &str, &str) -> Response<Out>,
-) -> Response<Out> {
-    if parts.method != Method::GET {
-        return not_found();
-    }
-    match parts.extensions.get::<FactorySite>() {
-        Some(FactorySite(f)) => answer(app, f, n),
-        None => not_found(),
-    }
-}
-
-async fn h_obeya_link(
-    State(app): State<Arc<App>>,
-    AxumPath(n): AxumPath<String>,
-    parts: Parts,
-) -> Response<Out> {
-    link_arm(&app, &n, &parts, App::obeya_ticket_link)
-}
-
-async fn h_host_link(
-    State(app): State<Arc<App>>,
-    AxumPath(n): AxumPath<String>,
-    parts: Parts,
-) -> Response<Out> {
-    link_arm(&app, &n, &parts, App::host_ticket_link)
-}
-
-/// The landing page, from the table (#2090). The domain rides the `Host`
-/// header the same way `handle` read it.
-async fn h_landing(State(app): State<Arc<App>>, req: AxumRequest) -> Response<Out> {
-    let host = req
-        .headers()
-        .get(header::HOST)
-        .and_then(|h| h.to_str().ok())
-        .unwrap_or("");
-    let domain = domain_of(host);
-    match app.seen_here(app.person(&req).as_ref()).await {
-        Ok(seen) => landing(&seen, domain.as_deref()),
-        // Their sign-in is over, and the gate answers the next one.
-        Err(SignedOut) => redirect(P_LANDING, &[]),
-    }
-}
-
-/// A factory's ticket page inside the shell (#2098, spec 5's table), as
-/// the factory's host site serves it at `/ticket/<n>`: the gate's layer
-/// asked for a live session first, and the page answers 404 for a name
-/// that is no factory with ticket pages and 400 for a number that is no
-/// issue's (`App::ticket_of`). The handler reads the raw path again, as
-/// the factory's page does.
-async fn h_shell_ticket(State(app): State<Arc<App>>, req: AxumRequest) -> Response<Out> {
-    match landing_binds(req.uri().path(), P_SHELL_TICKET).as_deref() {
-        Some([f, n]) => app.shell_ticket_page(f, n, &app.reader(app.person(&req)).await),
-        _ => not_found(),
-    }
-}
-
-/// The usage file of every factory, from the table (#2090).
-async fn h_usage_json(State(app): State<Arc<App>>, req: AxumRequest) -> Response<Out> {
-    match app.seen_here(app.person(&req).as_ref()).await {
-        Ok(seen) => json_answer(StatusCode::OK, &json!(seen.usage_json())),
-        Err(SignedOut) => error(StatusCode::UNAUTHORIZED, "sign in first"),
-    }
-}
-
-/// The landing site's stream, from the table: it rides axum as a plain
-/// response, as every arm answers one (#2090).
-async fn h_landing_live(State(app): State<Arc<App>>, req: AxumRequest) -> Response<Out> {
-    let person = app.person(&req);
-    // Asked here, so that the first block has what they may read.
-    if app.seen_here(person.as_ref()).await.is_err() {
-        return error(StatusCode::UNAUTHORIZED, "sign in first");
-    }
-    // The door ends it with the sign-in (`streams.rs`).
-    let whose = person.clone();
-    let open = || {
-        Arc::clone(&app).each_second(move |app, came| {
-            if !came {
-                return Tick::Quiet;
-            }
-            let seen = app.seen_here_now(person.as_ref());
-            Tick::of(
-                seen.live_view(|view, _| usage::live_parts(view))
-                    .map(second),
-            )
-        })
-    };
-    app.in_place(whose.as_ref(), open)
-}
-
-/// A factory's page. The handler reads the raw path again, not the
-/// table's decoded parameter: the consult admitted only a plain
-/// spelling, and the answers go on the raw segments, as `handle` had
-/// them (#2090, read 1 of #2146).
-async fn h_factory_page(State(app): State<Arc<App>>, req: AxumRequest) -> Response<Out> {
-    match landing_shape(req.uri().path(), P_FACTORY_PAGE) {
-        Some(name) => app.factory_page(name, &app.reader(app.person(&req)).await),
-        None => not_found(),
-    }
-}
-
-/// The shell's sign-in page, at an address of its own (#2098): the card,
-/// whether or not a person is signed in; the shell's menu leads to it.
-async fn h_shell_signin(State(app): State<Arc<App>>, req: AxumRequest) -> Response<Out> {
-    let shell = app.shell_bar(P_SIGNIN, &app.reader(app.person(&req)).await, "");
-    page_under(
-        &shell_policy(&shell),
-        pages::signin("/auth/signin", Some(&shell)),
-    )
-}
-
-/// A view an annex's embedded plugin opens as a page (#2587). The handler
-/// reads the raw path again, as the factory's page does.
-async fn h_view_page(State(app): State<Arc<App>>, req: AxumRequest) -> Response<Out> {
-    let Some(b) = landing_binds(req.uri().path(), P_VIEW_PAGE) else {
-        return not_found();
-    };
-    let query = req.uri().query().unwrap_or("");
-    app.view_page(b[0], b[1], query, &app.reader(app.person(&req)).await)
-}
-
-/// The room's stub (#2098): the answer spec 7.2's list names plain and not
-/// available until #2103's view replaces it.
-async fn h_room(State(app): State<Arc<App>>, req: AxumRequest) -> Response<Out> {
-    let shell = app.shell_bar(P_ROOM, &app.reader(app.person(&req)).await, "");
-    page_under(&shell_policy(&shell), pages::room(Some(&shell)))
-}
-
-/// `/chat` on the landing site leads to the chat's own site (#2285's
-/// trail: the shell's menu names the chat, the site answers at its host).
-/// The chat's origin has one owner, the sign-in's sites
-/// (`Sites::site(true)`, by `settings::dashboard_origin`), so the port and
-/// scheme are the settings' and never guessed from the request. With no
-/// sign-in set up, or a landing origin that names no chat site of its
-/// own, there is nowhere to lead: not found.
-async fn h_chat_redirect(State(app): State<Arc<App>>, req: AxumRequest) -> Response<Out> {
-    let Some(chat) = app.chat_site() else {
-        return not_found();
-    };
-    let at = req
-        .uri()
-        .path_and_query()
-        .map(|q| q.as_str())
-        .unwrap_or(P_CHAT);
-    redirect(&format!("{chat}{at}"), &[])
-}
-
-/// A factory's milestones page, asked only while its setup is there, as
-/// the old arm answered it (#2090).
-async fn h_milestones_page(State(app): State<Arc<App>>, req: AxumRequest) -> Response<Out> {
-    let Some(name) = landing_shape(req.uri().path(), P_MILESTONES) else {
-        return not_found();
-    };
-    match app.milestone_setup(name) {
-        Some(_) => {
-            let who = app.reader(app.person(&req)).await;
-            let shell = app.shell_bar(&format!("/factory/{name}/milestones"), &who, "");
-            page_under(
-                &shell_policy(&shell),
-                pages::milestones(name, app.shell_ticket_base(name).as_deref(), Some(&shell)),
-            )
-        }
-        None => not_found(),
-    }
-}
-
-/// A factory's milestone rows as JSON (#2090).
-async fn h_milestones_json(State(app): State<Arc<App>>, req: AxumRequest) -> Response<Out> {
-    let Some(name) = landing_shape(req.uri().path(), P_MILESTONES_JSON) else {
-        return not_found();
-    };
-    app.milestones_json(name, app.to(app.person(&req).as_ref(), name).await)
-}
-
-/// A factory's releases page, which follows its repository: public for a
-/// public one, its readers only for a private one, the owner's ruling on
-/// tehas-app/tehas-industry#2943; the read gate of #2943 answers it before
-/// this arm (#2090).
-async fn h_releases_page(State(app): State<Arc<App>>, req: AxumRequest) -> Response<Out> {
-    let Some(name) = landing_shape(req.uri().path(), P_RELEASES) else {
-        return not_found();
-    };
-    app.releases_page(name)
-}
-
-/// A factory's releases as JSON, which follows its repository as its page
-/// does (#2090, the owner's ruling on tehas-app/tehas-industry#2943).
-async fn h_releases_json(State(app): State<Arc<App>>, req: AxumRequest) -> Response<Out> {
-    let Some(name) = landing_shape(req.uri().path(), P_RELEASES_JSON) else {
-        return not_found();
-    };
-    app.releases_json(name)
-}
-
-/// The chat's one arm handler: the whole family, from the one method that
-/// owns its shapes, order and answers (#2090). The queue arm reads the
-/// door's accept address off the request's extensions itself.
-async fn h_chat_data(State(app): State<Arc<App>>, req: AxumRequest) -> Response<Out> {
-    let method = req.method().clone();
-    let path = req.uri().path().to_owned();
-    let query = req.uri().query().unwrap_or("").to_owned();
-    app.chat_data(&method, &path, &query, req).await
 }
 
 impl App {
@@ -2803,13 +1252,10 @@ impl App {
         Arc::new(App {
             store,
             board: Board::new(notify, tabs, book),
-            site_router: OnceLock::new(),
-            host_router: OnceLock::new(),
-            factory_router: OnceLock::new(),
-            landing_router: OnceLock::new(),
-            chat_router: OnceLock::new(),
-            door: OnceLock::new(),
-            auth: OnceLock::new(),
+            #[cfg(test)]
+            heard: Mutex::default(),
+            sites: OnceLock::new(),
+            trades: auth::Trades::default(),
             people: Arc::default(),
             sign_in: OnceLock::new(),
             credential: OnceLock::new(),
@@ -2835,10 +1281,7 @@ impl App {
             view_dir: OnceLock::new(),
             view_annexes: OnceLock::new(),
             annex_names: OnceLock::new(),
-            view_places: Arc::new(Semaphore::new(annex_view::UNDER_WAY)),
-            stream_places: Arc::default(),
             relay: relay::Kept::default(),
-            millwright_apart: OnceLock::new(),
             tickets: OnceLock::new(),
             issue_fresh: AtomicI64::new(ISSUE_FRESH),
             turn_wait: AtomicU64::new(TURN_WAIT.as_millis() as u64),
@@ -2859,13 +1302,6 @@ impl App {
     #[doc(hidden)]
     pub fn draw_at(&self, at: i64) {
         let _ = self.drawn_at.set(at);
-    }
-
-    /// Every press on a factory at the people's address, by its site and its
-    /// path, for the test that walks them.
-    #[doc(hidden)]
-    pub fn presses() -> impl Iterator<Item = (&'static str, &'static str)> {
-        reader::presses()
     }
 
     /// Makes what is kept of who may read older by [`ticket_acts::KEEP`], for
@@ -2906,6 +1342,15 @@ impl App {
     /// milliseconds. Tests shorten it.
     pub fn presses_wait_for(&self, millis: u64) {
         self.turn_wait.store(millis, Ordering::Relaxed);
+    }
+
+    /// How many presses on ticket `n` of `f` are on their way: the one that has its
+    /// turn and those behind it. A test waits until the next one stands there.
+    #[doc(hidden)]
+    pub fn presses_on(&self, f: &str, n: u64) -> usize {
+        self.tickets
+            .get()
+            .map_or(0, |t| lock(&t.turn(f, n).there).len())
     }
 
     /// How long a press from the Interface's program is waited for. Tests
@@ -3159,6 +1604,7 @@ impl App {
             run,
             turn,
             turns_unread,
+            runs_unread: fresh.is_some_and(|s| !s.lists_every_cycle()),
             not_asked,
             history: history.map(Vec::as_slice),
             pr,
@@ -3259,7 +1705,7 @@ impl App {
         self.milestones.get()?.sites.get(factory)
     }
 
-    /// The key of `person`'s session, which their presses name: the
+    /// The key of `person`'s sign-in, which their presses name: the
     /// workshop's lender knows them by it and lends its token for the
     /// pass alone.
     fn hold_person(&self, person: &auth::Person) -> tehas_ports::PersonKey {
@@ -3282,12 +1728,8 @@ impl App {
     /// The code host takes `person`'s token no more, as they were looked up
     /// before it was asked. The sign-ins of that person up to the question
     /// end, and a refusal of one that has ended already leaves nothing to do.
-    fn refused_by_provider(&self, auth: &Auth, person: &auth::Person) {
-        if person.by_handle() {
-            self.people.end_refused(person, Moment::now());
-        } else {
-            auth.end_sign_in(person, now());
-        }
+    fn refused_by_provider(&self, person: &auth::Person) {
+        self.people.end_refused(person, Moment::now());
     }
 
     /// Where the factory's dashboard frames the Releases view, and that
@@ -3295,36 +1737,13 @@ impl App {
     /// sign-in that names both sites.
     fn releases_frame(&self, factory: &str) -> Option<(String, String)> {
         self.milestone_setup(factory)?;
-        let site = self.auth.get()?.sites.site(false);
+        let site = self.landing_site()?;
         let dashboard = settings::dashboard_origin(&site, factory)?;
         Some((format!("{site}/factory/{factory}/releases"), dashboard))
     }
 
     fn releases_url(&self, factory: &str) -> Option<String> {
         self.releases_frame(factory).map(|(url, _)| url)
-    }
-
-    /// The read-only Releases view, framed by the factory's dashboard alone.
-    fn releases_page(&self, name: &str) -> Response<Out> {
-        let Some((_, dashboard)) = self.releases_frame(name) else {
-            return not_found();
-        };
-        let policy = POLICY.replace(
-            "frame-ancestors 'none'",
-            &format!("frame-ancestors {dashboard}"),
-        );
-        if HeaderValue::from_str(&policy).is_err() {
-            return error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "the page's policy is not a header",
-            );
-        }
-        // The view is always framed by the dashboard, which has no sign-in
-        // and its own dock: a frame passes no shell and draws no bar.
-        page_under(
-            &policy,
-            pages::releases(name, self.shell_ticket_base(name).as_deref(), None),
-        )
     }
 
     /// What the Releases view draws: [`milestones::public`] of the last read.
@@ -3347,15 +1766,9 @@ impl App {
         let _ = self.report_site.set(site);
     }
 
-    /// The door's router is `seen`: what a test's request is behind it.
-    #[cfg(test)]
-    pub(crate) fn behind_the_door(&self, seen: Router<Arc<App>>) {
-        let _ = self.door.set(seen);
-    }
-
-    /// From now on nothing is served without a GitHub sign-in.
-    pub fn sign_in_with(&self, auth: Arc<Auth>) {
-        let _ = self.auth.set(SignedIn { auth });
+    /// From now on people sign in on `sites`.
+    pub fn sign_in_with(&self, sites: Sites) {
+        let _ = self.sites.set(sites);
     }
 
     /// From now on Obeya may sign people in through the landing site, and
@@ -3393,55 +1806,6 @@ impl App {
         let _ = self.view_dir.set(dir);
     }
 
-    /// The shell's bar for the page at `path` (#2098, spec 7.2): the menu
-    /// [`shell_entries`] makes of the shell's own views, the factories `who`
-    /// may read and every part's kept list, each view with the part that names
-    /// it. The views of an annex that is on only for factories they may not
-    /// read are left out. While it is not known yet which factories they may
-    /// read, the bar says so, and the page looks again by itself.
-    fn shell_bar(&self, path: &str, who: &Reader, prefix: &str) -> pages::Shell {
-        let login = who.login.as_deref();
-        let theirs = |annex: &str| {
-            let on = self.annex_factories(annex);
-            on.is_empty() || on.iter().any(|f| who.may.has(f))
-        };
-        let mut kept: Vec<(String, wire::view_list::View)> = self
-            .view_lists
-            .fresh(now())
-            .into_iter()
-            .flat_map(|(part, read)| read.list.views.into_iter().map(move |v| (part.clone(), v)))
-            .collect();
-        // The vouched plugin views are read only where the bar draws them:
-        // for a person signed in, off the sign-in (#2528).
-        let plugins = if login.is_some() && path != P_SIGNIN {
-            let mut plugins = self.plugin_views();
-            self.view_lists.say_unvouched(&kept, &plugins);
-            plugins.retain(|p| theirs(&p.annex));
-            plugins
-        } else {
-            Vec::new()
-        };
-        kept.retain(|(part, v)| theirs(part) && !self.leads_off(who, &v.source.path));
-        let factories = self.board.tabs.keys().map(String::as_str);
-        let factories = factories.filter(|f| who.may.has(f));
-        let offers = |f: &str, offer: Offer| self.offered_at(f, offer);
-        let entries = shell_entries(path, login, prefix, factories, &offers, &kept, &plugins);
-        let entries = self.page_links(entries, &plugins, path, prefix, who);
-        pages::Shell {
-            waiting: who.may.asking,
-            ..pages::Shell::bar(login, entries).of_account(who.account.as_deref())
-        }
-    }
-
-    /// Where factory `f` offers `offer`'s page, as the host bridge offers
-    /// it (#2104): the Releases view on the landing site for a factory with
-    /// milestones.
-    fn offered_at(&self, f: &str, offer: Offer) -> Option<OfferedAt> {
-        match offer {
-            Offer::Releases => self.releases_url(f).map(|_| OfferedAt::Landing),
-        }
-    }
-
     /// The annexes the list poll asks, as the registry named them at
     /// boot (#2262): each at its own `[annex.<name>] url`.
     pub fn view_list_annexes(&self, annexes: ViewListAnnexes) {
@@ -3453,39 +1817,6 @@ impl App {
             let _ = self.view_annexes.set((annexes.1, pins));
         }
         self.view_lists.set_annexes(annexes.0);
-    }
-
-    /// The answer of annex `annex`'s view site (#2528): read from its copy
-    /// in [`annex_view::FOLDER`] when this workshop serves it, at the tag
-    /// the settings clone pins now, framed only by the landing site. No
-    /// session is read and no cookie set. With [`annex_view::UNDER_WAY`]
-    /// answers under way it is a 503 at once.
-    fn annex_view(&self, annex: &str, req: &AxumRequest) -> Response<Out> {
-        let Ok(place) = Arc::clone(&self.view_places).try_acquire_owned() else {
-            return try_again("Too many view files are under way. Try again in a moment.");
-        };
-        let pinned = self
-            .view_annexes
-            .get()
-            .filter(|(on, _)| on.contains(annex))
-            .and_then(|(_, pins)| pins.now(annex));
-        let views = pinned.as_deref().map(|pinned| {
-            let dir = self
-                .view_dir
-                .get()
-                .map_or(std::path::Path::new(annex_view::FOLDER), |d| d.as_path());
-            (dir, pinned)
-        });
-        annex_view::answer(
-            views,
-            annex,
-            &annex_view::Ask::of(req),
-            annex_view::Named {
-                own: self.view_site(annex).as_deref(),
-                landing: self.landing_site().as_deref(),
-            },
-            Some(place),
-        )
     }
 
     /// From now on a person signs in with GitHub through the home row's
@@ -3503,10 +1834,9 @@ impl App {
         let _ = self.credential.set(opener);
     }
 
-    /// From now on a request that comes from `ip` and holds `word`, as the
-    /// host's Caddy sends it, counts under the address its header names, and
-    /// any other under the address of its own connection. Its `Host` is taken
-    /// for a name of Caddy's list ([`App::site_of`]).
+    /// From now on the host's Caddy is known, by the address `ip` its
+    /// connections come from and its `word`: the Interface's program is told
+    /// both ([`App::behind_whom`]).
     pub fn behind(&self, ip: Ipv4Addr, word: redact::Secret) {
         let _ = self.behind.set(caller::Proxy { ip, word });
     }
@@ -3514,22 +1844,6 @@ impl App {
     /// The proxy of [`App::behind`], for `hello` alone.
     pub(crate) fn behind_whom(&self) -> Option<(Ipv4Addr, &redact::Secret)> {
         self.behind.get().map(|proxy| (proxy.ip, &proxy.word))
-    }
-
-    /// GitHub's sign-in for someone on `here`, back to `back`: the state
-    /// and the nonce ride the browser that began the flow and are used
-    /// once, as in 2.1, and the link is the vetted entry's, made with
-    /// the client id. The workshop sends nothing of its own and asks no
-    /// secret (I-P15b).
-    async fn start_sign_in(
-        &self,
-        ctx: &GateCtx,
-        here: &str,
-        back: &str,
-    ) -> Result<auth::Started, String> {
-        ctx.auth.start(here, back, now(), ctx.from, |state| {
-            self.sign_in_link(here, state)
-        })
     }
 
     /// The address of GitHub's sign-in for someone on `here`, who comes back
@@ -3545,7 +1859,7 @@ impl App {
         );
         entry
             .and_then(|entry| {
-                let back = auth::callback(here);
+                let back = site::callback(here);
                 tehas_ports::reach::pages::sign_in(&entry.reach, &s.client_id, &back, state)
                     .map_err(|why| why.to_string())
             })
@@ -3560,6 +1874,11 @@ impl App {
         }
     }
 
+    /// A place to trade a code in, or None while each is taken.
+    pub fn place_to_trade(&self) -> Option<auth::Trade> {
+        self.trades.place()
+    }
+
     /// The person of `code`, which came back to `here`, traded once in
     /// `place` on the home row's credential port. Nothing is kept of it.
     pub(crate) async fn trade(
@@ -3571,53 +1890,18 @@ impl App {
         let Some(opener) = self.credential.get().cloned() else {
             return Err(NoTrade::Silent);
         };
-        let back = https_back(&auth::callback(here));
+        let back = https_back(&site::callback(here));
         trade::person(place, opener, code, back).await
     }
 
-    /// GitHub's answer on `here`: the state checked by the sign-in, then
-    /// the code traded once on the home row's credential port for the
-    /// person, their session opened in place of the one the browser held,
-    /// and their token kept in the memory of this process alone. Returns the session id and the path back.
-    /// A refusal of the port, and an answer without the account or its
-    /// id, all answer the one plain sentence; the opener's own refusals,
-    /// the row's and the entry's, keep plain words and name no unit
-    /// (I-P15b, #2926). With every place to trade in taken, or the share of
-    /// the caller's address, it is that sentence too, at once, and the state
-    /// is kept: the same page asked again finishes the sign-in.
-    async fn finish_sign_in(
-        &self,
-        ctx: &GateCtx,
-        here: &str,
-        code: &str,
-        state: &str,
-        cookie: Option<&str>,
-    ) -> Result<(String, String), String> {
-        let auth = &ctx.auth;
-        let place = auth
-            .trade(ctx.from)
-            .ok_or_else(|| SIGN_IN_REFUSED.to_owned())?;
-        let finished = auth.finish(here, code, state, cookie, now())?;
-        let traded = self.trade(place, here, finished.code).await;
-        let person = traded.map_err(|_| SIGN_IN_REFUSED.to_owned())?;
-        let id = auth.sign_in(here, person, cookie, now())?;
-        Ok((id, finished.path))
-    }
-
-    /// The program whose origin `origin` is, of those this run serves.
-    fn seat_of(&self, origin: &str) -> Option<(Seat<'_>, &str)> {
-        self.obeya
-            .get()
-            .filter(|o| o.origin == origin)
-            .map(|o| (Seat::Obeya, o.origin.as_str()))
-            .or_else(|| {
-                let (name, a) = self
-                    .annexes
-                    .get()?
-                    .iter()
-                    .find(|(_, a)| a.origin == origin)?;
-                Some((Seat::Annex(name), a.origin.as_str()))
-            })
+    /// The annex whose origin `origin` is, of those this run serves.
+    fn annex_at(&self, origin: &str) -> Option<&str> {
+        if self.obeya.get().is_some_and(|o| o.origin == origin) {
+            return Some(settings::view::annex::NAME);
+        }
+        let mut annexes = self.annexes.get()?.iter();
+        let (name, _) = annexes.find(|(_, a)| a.origin == origin)?;
+        Some(name)
     }
 
     /// Whether any annex's door is open.
@@ -3625,12 +1909,12 @@ impl App {
         self.obeya.get().is_some() || self.annexes.get().is_some_and(|a| !a.is_empty())
     }
 
-    /// The door of the annex `name`: its seat and what it is on for. None
+    /// The door of the annex `name`: what it is on for. None
     /// for a name this run opens no door for.
     fn door(&self, name: &str) -> Option<Door<'_>> {
         if name == settings::view::annex::NAME {
             return self.obeya.get().map(|o| Door {
-                seat: Seat::Obeya,
+                name: settings::view::annex::NAME,
                 access: o,
                 served: o.served().collect(),
                 key: o.key(),
@@ -3640,46 +1924,13 @@ impl App {
         }
         let (name, a) = self.annexes.get()?.get_key_value(name)?;
         Some(Door {
-            seat: Seat::Annex(name),
+            name,
             access: a,
             served: a.served(),
             key: a.key(),
             at: a.door(),
             authority: a.authority(),
         })
-    }
-
-    /// The landing site's `/auth/frame`: a one-use code for the page of the
-    /// annex whose origin asks, posted to that origin alone.
-    /// Anything but one of those origins and a challenge is refused before a
-    /// session is looked at.
-    fn frame(&self, auth: &Auth, query: &str, cookie: Option<&str>) -> Response<Out> {
-        if !self.opens_a_door() {
-            return not_found();
-        }
-        let origin = param(query, "origin").and_then(auth::unform);
-        let Some((seat, origin)) = origin.as_deref().and_then(|o| self.seat_of(o)) else {
-            return error(StatusCode::BAD_REQUEST, "the origin is not Obeya's");
-        };
-        let challenge = param(query, "challenge").unwrap_or("");
-        if !auth::is_challenge(challenge) {
-            return error(StatusCode::BAD_REQUEST, "the challenge is not one");
-        }
-        let at = now();
-        let Some(person) = auth.person(cookie, at) else {
-            let back = format!(
-                "/auth/frame?origin={}&challenge={challenge}",
-                auth::form(origin)
-            );
-            return page(pages::signin(
-                &format!("/auth/signin?back={}", auth::form(&back)),
-                None,
-            ));
-        };
-        match auth.frame_code(seat, &person, challenge, at) {
-            Ok(code) => frame_page(origin, &code),
-            Err(e) => error(StatusCode::SERVICE_UNAVAILABLE, &e),
-        }
     }
 
     /// The keys, when the name and the key in `headers` are those of the annex
@@ -3716,7 +1967,7 @@ impl App {
             annex_door::KEY_REFUSED
         };
         let unknown = || error(StatusCode::UNAUTHORIZED, refused);
-        let (Some(auth), Some(door)) = (self.auth.get(), self.door(at)) else {
+        let (Some(_), Some(door)) = (self.sites.get(), self.door(at)) else {
             return unknown();
         };
         // The annex names itself at the door and its key opens only its
@@ -3747,7 +1998,7 @@ impl App {
             Some(Admit::AsBefore | Admit::AsItself) | None => {}
         }
         if method == Method::POST && rest == "take" {
-            return take(&self, auth, door.seat, req).await;
+            return take(&self, door.name, req).await;
         }
         if method == Method::GET && rest == "serves" {
             return json_answer(StatusCode::OK, &json!({ "factories": door.served }));
@@ -3755,7 +2006,9 @@ impl App {
         let Some(session) = session else {
             return error(StatusCode::UNAUTHORIZED, "sign in first");
         };
-        let Some(person) = self.frame_person(auth, door.seat, &session) else {
+        let people = &self.people;
+        let signed_in = || people.frame_person(door.name, &session, Moment::now());
+        let Some(person) = signed_in() else {
             return error(StatusCode::UNAUTHORIZED, "sign in first");
         };
         // The factory routes are Obeya's alone today. Another annex's `f/`
@@ -3774,7 +2027,7 @@ impl App {
                 Err(refused) => return as_problem(*refused),
             };
             // Whoever signed out while the body came presses nothing.
-            let Some(person) = self.frame_person(auth, door.seat, &session) else {
+            let Some(person) = signed_in() else {
                 return error(StatusCode::UNAUTHORIZED, "sign in first");
             };
             return Arc::clone(&self)
@@ -3783,7 +2036,7 @@ impl App {
         }
         match (method, rest) {
             (&Method::POST, "signout") => {
-                self.frame_end(auth, door.seat, &session);
+                self.people.frame_end(door.name, &session);
                 json_answer(StatusCode::OK, &json!({ "signed_out": true }))
             }
             (&Method::GET, "who") => {
@@ -3810,7 +2063,7 @@ impl App {
                 let person = person.looked_up();
                 let mut r = ticket_acts::who(&env, &query, &person).await;
                 if r.signed_out {
-                    self.refused_by_provider(auth, &person);
+                    self.refused_by_provider(&person);
                 }
                 if r.status == 200
                     && let Some(f) = param(&query, "factory").filter(|f| !f.is_empty())
@@ -3835,270 +2088,6 @@ impl App {
     /// The programs that may post to `POST /api/<factory>/messages`.
     pub fn senders_with(&self, senders: Vec<Sender>) {
         let _ = self.senders.set(senders);
-    }
-
-    /// Whether this request is the millwright's own queue read from the
-    /// loopback: the door exempts it from the sign-in, a program with a
-    /// mover's word and no GitHub sign-in, and the door's layer exempts
-    /// it from the read gate too, as the mover holds no session (#2943).
-    fn millwright_queue(&self, req: &AxumRequest) -> bool {
-        let host = req
-            .headers()
-            .get(header::HOST)
-            .and_then(|h| h.to_str().ok())
-            .unwrap_or("");
-        if self.site_of(host, caller::came(req.extensions())) != Some(Site::Chat)
-            || !matches!(
-                site::segments(req.uri().path()).as_slice(),
-                ["api", _, "queue"]
-            )
-        {
-            return false;
-        }
-        req.extensions()
-            .get::<Peer>()
-            .copied()
-            .is_some_and(|Peer(peer)| matches!(self.mover(req, peer), Ok(Who::Millwright)))
-    }
-
-    /// Whether the connection of `req` is kept for a next request: that of
-    /// somebody signed in, and millwright's own. A made-up session is none,
-    /// and a view site and a workshop with no sign-in know nobody. The
-    /// health closes like any other answer. A stream with no session is the
-    /// last answer on its connection in any case, and lasts as before.
-    fn keeps(&self, req: &AxumRequest) -> bool {
-        self.person(req).is_some() || self.millwright_queue(req)
-    }
-
-    /// The gate as the door's layer: the response when the request has no
-    /// live session and nothing exempts it, None when it may reach the
-    /// tables. The sign-in's own arms ride `auth_router`, whose fallback
-    /// asks the tail below; the GitHub waits live there, so the layer
-    /// itself reads only headers. The unknown host's 404 and the raw
-    /// path's 400 are the dispatcher's, and both pass through here to it
-    /// as they did before the old gate ran (#2090).
-    fn gate_check(&self, req: &AxumRequest) -> Option<Response<Out>> {
-        let auth = self.auth.get()?;
-        let host = req
-            .headers()
-            .get(header::HOST)
-            .and_then(|h| h.to_str().ok())
-            .unwrap_or("");
-        let site = self.site_of(host, caller::came(req.extensions()))?;
-        let path = req.uri().path();
-        let method = req.method();
-        // Caddy's door matches the cleaned path, and this routes on the
-        // raw one: answer nothing until it is plain, so the 400 keeps its
-        // place before every exemption.
-        if !plain_path(path) {
-            return None;
-        }
-        // A factory site holds no session: none of it ever passed the
-        // gate (#816).
-        if matches!(site, Site::Factory(_)) {
-            return None;
-        }
-        let parts = site::segments(path);
-        // An annex's door holds its own gate, and so does the relay of the
-        // annexes' framed views, which answers a call with no session in
-        // its own words.
-        if site == Site::Industry && (annex_path(path).is_some() || relay_route(path)) {
-            return None;
-        }
-        // Health and the files both sites load, and a host site's ticket
-        // page files, need no session: the tables answer them before the
-        // gate, as they did in the old dispatcher.
-        if method == Method::GET {
-            if matches!(site, Site::Chat | Site::Industry) && asked_of_table(path) {
-                return None;
-            }
-            if matches!(site, Site::Host(_)) && host_site_file(path).is_some() {
-                return None;
-            }
-        }
-        // millwright on this machine moves the queue through
-        // `industry-workshop queue`, with no window and no sign-in, as
-        // `mover` takes it; windows never come from the loopback. The
-        // accept loop puts the door's own address on the request. The
-        // door's layer keeps the same word for the read gate (#2943).
-        if self.millwright_queue(req) {
-            return None;
-        }
-        // A sender is a program with a key and no GitHub sign-in. The route
-        // checks that key itself (`post_message`), so it stands outside the
-        // sign-in on purpose, and it reaches nothing else.
-        if site == Site::Chat
-            && match parts.as_slice() {
-                ["api", _, "messages"] => *method == Method::POST,
-                ["api", _, "messages", _] => *method == Method::GET,
-                _ => false,
-            }
-        {
-            return None;
-        }
-        // A page or a file of a factory whose repository this workshop
-        // knows follows that repository (#2943): the door's layer asks the
-        // read gate for it, signed-in or not, in place of the tail. The
-        // releases view and its JSON follow their repository too, by the
-        // owner's ruling on the ticket's open question: they no longer
-        // stand outside the sign-in. A factory the workshop does not know
-        // keeps the tail below, as it always did: the rule never opens a
-        // door the sign-in kept shut.
-        if reader::answers_get(self, &site, &parts, method) {
-            return None;
-        }
-        // The sign-in's routes: `auth_router` answers the registered arms,
-        // and every other `/auth` spelling and method reaches its fallback
-        // and the tail below. The bare `/auth/` matches no arm (matchit's
-        // `{*rest}` does not take an empty rest), so it goes through the
-        // gate, as it did before the move (read 2 of #2179).
-        if path == "/auth" || (path.starts_with("/auth/") && path.len() > "/auth/".len()) {
-            return None;
-        }
-        let from = caller::on(req.extensions());
-        let refused = self.gate_tail(auth, &site, path, req.headers(), from)?;
-        // A press is made by a page's script, which reads a status.
-        let press = *method == Method::POST && reader::press_at(&site, path).is_some();
-        Some(match press {
-            true => error(StatusCode::UNAUTHORIZED, "sign in first"),
-            false => refused,
-        })
-    }
-
-    /// The gate's tail: whether the person reaching `path` on `site` has a
-    /// live session, and the sign-in's answer when they have none. `None`
-    /// continues to the dispatcher. The sign-in's arms in `auth_router`
-    /// answered theirs before the tail, as the old gate's match did.
-    fn gate_tail(
-        &self,
-        auth: &Auth,
-        site: &Site,
-        path: &str,
-        headers: &HeaderMap,
-        from: Option<auth::Caller>,
-    ) -> Option<Response<Out>> {
-        let cookie = cookies(headers);
-        let cookie = cookie.as_deref();
-        let here = match self.tail_here(auth, site) {
-            Some(h) => h,
-            None => return Some(not_found()),
-        };
-        let host = matches!(site, Site::Host(_));
-        if auth.person_at(&here, cookie, now()).is_some() {
-            return None;
-        }
-        if auth::wants_data(path) {
-            return Some(error(StatusCode::UNAUTHORIZED, "sign in first"));
-        }
-        if *site == Site::Chat || host {
-            // Signed in on the landing site is signed in here.
-            let back = auth::back_of(Some(path));
-            return Some(match auth.ask(&here, &back, now(), from) {
-                Ok(s) => redirect(&s.url, &[auth::nonce_cookie(&here, &s.nonce)]),
-                Err(e) => error(StatusCode::SERVICE_UNAVAILABLE, &e),
-            });
-        }
-        let href = format!("/auth/signin?back={}", auth::form(path));
-        let shell = self.shell_bar(path, &Reader::default(), "");
-        Some(page_under(
-            &shell_policy(&shell),
-            pages::signin(&href, Some(&shell)),
-        ))
-    }
-
-    /// The site's own origin, `here`, that holds its cookie: the tail's
-    /// read and the sign-in's arms' together, one owner. `None` where the
-    /// site has none to answer with, which both answer as not found.
-    fn tail_here(&self, auth: &Auth, site: &Site) -> Option<String> {
-        // Each site holds a cookie of its own; the chat's and each host
-        // site's come from the landing site's session (auth.rs).
-        match site {
-            // A factory site holds no session: what of it needs none was
-            // answered before the gate. Nor does a view site, which never
-            // reaches the gate.
-            Site::Factory(_) | Site::AnnexView(_) => None,
-            Site::Host(f) => auth.host_site(f),
-            _ => Some(auth.sites.site(*site == Site::Chat)),
-        }
-    }
-
-    /// What the sign-in's arms and the tail need of `req`, read once: the
-    /// site, the raw path and query, and the sign-in. `None` where there
-    /// is nothing to gate, which the dispatcher alone answers, as the old
-    /// gate's first line and the dispatcher's first two did.
-    fn gate_ctx(&self, req: &AxumRequest) -> Option<GateCtx> {
-        let auth = self.auth.get()?;
-        let host = req
-            .headers()
-            .get(header::HOST)
-            .and_then(|h| h.to_str().ok())
-            .unwrap_or("");
-        let site = self.site_of(host, caller::came(req.extensions()))?;
-        Some(GateCtx {
-            auth: Arc::clone(&auth.auth),
-            site,
-            path: req.uri().path().to_owned(),
-            query: req.uri().query().unwrap_or("").to_owned(),
-            from: caller::on(req.extensions()),
-        })
-    }
-
-    /// A refused sign-in arm: the tail's answer, or the dispatcher's when
-    /// the person is signed in, as the old gate's fall-through into its
-    /// tail and the dispatcher's answer were one road.
-    async fn gate_after_arms(self: Arc<Self>, ctx: &GateCtx, req: AxumRequest) -> Response<Out> {
-        match self.gate_tail(&ctx.auth, &ctx.site, &ctx.path, req.headers(), ctx.from) {
-            Some(r) => r,
-            None => self.fallback(req).await,
-        }
-    }
-
-    /// Answers connections on `listener` for ever, within the limits of
-    /// [`net::serve`]. A connection ends with its answer, and the system
-    /// delivers what it still holds of it, unless [`App::keeps`] it: so a
-    /// place is held between two requests by somebody signed in alone.
-    pub async fn serve(self: Arc<Self>, listener: TcpListener) {
-        let limits = net::Limits::of(
-            "industry-workshop",
-            net::WORKSHOP_MOST,
-            None,
-            net::WORKSHOP_KEPT,
-            net::refusal(
-                site::PROBLEM_JSON,
-                &site::problem_text(StatusCode::SERVICE_UNAVAILABLE, net::TOO_MANY),
-            ),
-        );
-        self.fit(limits.all);
-        net::serve(listener, limits, |peer| {
-            let app = Arc::clone(&self);
-            hyper::service::service_fn(move |req: Request<Incoming>| {
-                let app = Arc::clone(&app);
-                let asked = req.headers().get(header::IF_NONE_MATCH).cloned();
-                async move {
-                    // The door's own accept address rides the request
-                    // from here, before the gate's layer and every
-                    // table, and is never read from the wire (#2090).
-                    let (mut parts, body) = req.into_parts();
-                    parts.extensions.insert(Peer(peer));
-                    let from = caller::of(peer.ip(), &mut parts.headers, app.behind.get());
-                    parts.extensions.insert(from);
-                    let areq = AxumRequest::from_parts(parts, axum::body::Body::new(body));
-                    let keeps = app.keeps(&areq);
-                    let signed_in = app.person(&areq).is_some();
-                    let r = app.ask_door(areq).await;
-                    let mut r = match signed_in && !is_file(&r) {
-                        true => of_one(r),
-                        false => unless_held(asked.as_ref(), r),
-                    };
-                    if !keeps {
-                        let close = HeaderValue::from_static("close");
-                        r.headers_mut().insert(header::CONNECTION, close);
-                    }
-                    Ok::<_, Infallible>(r)
-                }
-            })
-        })
-        .await;
     }
 
     /// A sync of `factory` went through ([`Board::synced`]), its read made
@@ -4154,6 +2143,7 @@ impl App {
                 lanes,
                 allowed,
                 busy: s.running,
+                busy_unsure: s.runs_unsure,
             };
             Some((view, s.read_at?, slots))
         });
@@ -4237,15 +2227,6 @@ impl App {
         }
     }
 
-    /// Whether an answer of the workshop's own pages to `person`, about the factory
-    /// `f`, is for somebody.
-    async fn to(self: &Arc<Self>, person: Option<&auth::Person>, f: &str) -> To {
-        match self.open_to_all() {
-            true => To::Somebody,
-            false => self.to_caller(person, f).await,
-        }
-    }
-
     /// The same for the person of a call, who may read `f`: by their own right they
     /// are somebody, and else they have what anybody has.
     pub(crate) async fn to_caller(self: &Arc<Self>, person: Option<&auth::Person>, f: &str) -> To {
@@ -4277,45 +2258,6 @@ impl App {
             None if failed.is_some() => then(&Panel::Unavailable, failed),
             None => then(&Panel::Unread, failed),
         }
-    }
-
-    /// `then`, on the panel of `factory` alone, as `to` may see it: the kept answer narrowed,
-    /// with a copy of the colours, so a model looks as it does on the landing
-    /// page, a factory with few models never gets `other`, and nothing is
-    /// stored. If the narrowed answer does not read it is not available: the
-    /// whole answer is never the way out.
-    fn factory_view<T>(&self, factory: &str, to: To, then: impl FnOnce(&Panel<'_>) -> T) -> T {
-        let kept = self.usage_kept();
-        let failed = kept.failed.is_some();
-        let Some((read, age)) = kept.read else {
-            return then(match failed {
-                true => &Panel::Unavailable,
-                false => &Panel::Unread,
-            });
-        };
-        let read = read.whole.narrow(factory);
-        // Its times were read before.
-        let Ok(read) = ui::spent::Usage::read(to.usage(read.answer())) else {
-            return then(&Panel::Unavailable);
-        };
-        let mut book = kept.book;
-        usage::keep_colours(&mut book, &read);
-        let live = kept.live.map(|l| to.live(usage::live_of(&l, factory)));
-        then(&Panel::Read {
-            usage: &read,
-            book: &book,
-            age,
-            failed,
-            live: live.as_ref(),
-        })
-    }
-
-    /// What `/usage.json` answers to nobody signed in, whole where there is no
-    /// sign-in.
-    pub async fn usage_json(self: &Arc<Self>) -> Value {
-        // There is no sign-in of theirs to end.
-        let seen = self.seen_here(None).await.ok();
-        seen.map_or(Value::Null, |seen| json!(seen.usage_json()))
     }
 
     /// A quiet note in `factory`'s chat.
@@ -4379,333 +2321,6 @@ impl App {
         }
         let _ = self.board.changes.send(Change::Waits(f.to_owned()));
         Some(true)
-    }
-
-    /// The factory site's GETs, answered from the route table (#2090).
-    /// `f` rides the request's extensions, set here and never from the
-    /// wire.
-    async fn ask_factory(self: Arc<Self>, req: AxumRequest, f: &str) -> Response<Out> {
-        let (mut parts, body) = req.into_parts();
-        parts.extensions.insert(FactorySite(f.to_owned()));
-        self.ask(
-            &self.factory_router,
-            factory_router,
-            AxumRequest::from_parts(parts, body),
-        )
-        .await
-    }
-
-    /// A host site's ticket page files, from the route table (#2090).
-    async fn ask_host(self: Arc<Self>, req: AxumRequest) -> Response<Out> {
-        self.ask(&self.host_router, host_router, req).await
-    }
-
-    /// The landing site's GETs the arms moved to the table, asked only in
-    /// their shapes and with their method (#2090).
-    async fn ask_landing(self: Arc<Self>, req: AxumRequest) -> Response<Out> {
-        self.ask(&self.landing_router, landing_router, req).await
-    }
-
-    /// Health and the page files of the chat and landing sites, from the
-    /// route table (#2090).
-    async fn ask_site(self: Arc<Self>, req: AxumRequest) -> Response<Out> {
-        self.ask(&self.site_router, site_router, req).await
-    }
-
-    /// One ask of one table, built once on the first ask: the table's
-    /// answer is the whole reply, and no table can fail to answer
-    /// (#2090, as the gateway does it).
-    async fn ask(
-        self: &Arc<Self>,
-        cell: &OnceLock<Router<Arc<App>>>,
-        build: fn() -> Router<Arc<App>>,
-        req: AxumRequest,
-    ) -> Response<Out> {
-        let mut svc = cell.get_or_init(build).clone().with_state(Arc::clone(self));
-        match svc.call(req).await {
-            Ok(r) => r,
-            Err(e) => match e {},
-        }
-    }
-
-    /// One ask of the door: the sign-in's table in front of the
-    /// dispatcher's fallback, the gate's layer over both, built once on
-    /// the first connection (#2090, as `ask`). The layer runs before
-    /// either table is matched, so the gate keeps answering ahead of the
-    /// sign-in's arms and the dispatcher, as the old gate did inside the
-    /// dispatcher.
-    async fn ask_door(self: Arc<Self>, req: AxumRequest) -> Response<Out> {
-        // An annex's view site holds no session: it is answered here,
-        // before the gate, the sign-in's arms and every table, so nothing
-        // of theirs reads a cookie or sets one there (#2528).
-        let host = req
-            .headers()
-            .get(header::HOST)
-            .and_then(|h| h.to_str().ok())
-            .unwrap_or("");
-        if let Some(Site::AnnexView(annex)) = self.site_of(host, caller::came(req.extensions())) {
-            return self.annex_view(&annex, &req);
-        }
-        let app = Arc::clone(&self);
-        let mut svc = self
-            .door
-            .get_or_init(|| {
-                Router::new()
-                    .merge(auth_router())
-                    .fallback(h_dispatch)
-                    .layer(middleware::from_fn_with_state(app, gate_layer))
-            })
-            .clone()
-            .with_state(self);
-        match svc.call(req).await {
-            Ok(r) => r,
-            Err(e) => match e {},
-        }
-    }
-
-    /// What the gate's layer, the sign-in's arms and the tables do not
-    /// answer: the door (`ask_door`) asks it as its fallback (#2090). It is
-    /// [`App::dispatch`]'s answer, a call path's plain 404 said as a
-    /// problem (#2093); a host that names no site keeps the plain one.
-    async fn fallback(self: Arc<Self>, req: AxumRequest) -> Response<Out> {
-        let host = req
-            .headers()
-            .get(header::HOST)
-            .and_then(|h| h.to_str().ok())
-            .unwrap_or("");
-        let call = self.site_of(host, caller::came(req.extensions())).is_some()
-            && call_path(req.uri().path());
-        let r = self.dispatch(req).await;
-        if call { as_problem(r) } else { r }
-    }
-
-    /// The dispatcher: what the gate's layer, the sign-in's arms and the
-    /// tables do not answer, asked through [`App::fallback`]. The sign-in's
-    /// table merged in front of the door holds the `/auth/` routes, and the
-    /// gate's layer ran over both. The site's and the path's two first
-    /// checks keep their place here, answering before every table and
-    /// every exemption, as they answered before the old gate.
-    async fn dispatch(self: Arc<Self>, req: AxumRequest) -> Response<Out> {
-        let host = req
-            .headers()
-            .get(header::HOST)
-            .and_then(|h| h.to_str().ok())
-            .unwrap_or("");
-        let Some(site) = self.site_of(host, caller::came(req.extensions())) else {
-            return not_found();
-        };
-        let path = req.uri().path().to_owned();
-        // Caddy's door matches the cleaned path, and this routes on the raw
-        // one: a path that climbs, or hides a slash, a dot or a percent, could
-        // pass the door as one route and reach another here.
-        if !plain_path(&path) {
-            let refused = error(StatusCode::BAD_REQUEST, "the path is not a plain one");
-            // Under the annex door it is the door's answer too (#2457).
-            if site == Site::Industry && obeya_door(&path) {
-                return says_served_apis(refused);
-            }
-            // Under the relay it ends the view's call as refused.
-            if site == Site::Industry && relay_route(&path) {
-                return relay::refused_path();
-            }
-            return refused;
-        }
-        let query = req.uri().query().unwrap_or("").to_owned();
-        let method = req.method().clone();
-        if let Site::Factory(f) = &site {
-            // The route table answers the site's three answers, asked only
-            // in the shapes they have: every other method and every other
-            // spelling keeps the old path (#2090, read 1 of #2146).
-            if method == Method::GET && factory_asked_of_table(&path) {
-                return self.ask_factory(req, f).await;
-            }
-            return self.factory_site(f, &method, &path);
-        }
-        if let Site::Host(f) = &site {
-            // The ticket page's files need no session: the route table
-            // answers them; the rest goes to the old path (#2090).
-            if method == Method::GET && host_site_file(&path).is_some() {
-                return self.ask_host(req).await;
-            }
-            return self.host_site(f, &method, &path, req).await;
-        }
-        // Health and the files both sites load ride the route table
-        // (#2090, steps 1-2); the old GET arms that mirrored it are gone.
-        if method == Method::GET && asked_of_table(&path) {
-            return self.ask_site(req).await;
-        }
-        // An annex's routes hold their own gate, at its door alone.
-        if site == Site::Industry && annex_path(&path).is_some() {
-            let answer = self.obeya_route(&method, &path, req).await;
-            return says_served_apis(answer);
-        }
-        if site == Site::Industry {
-            // The landing table's arms answer the page and the factory's
-            // pages, asked only in the shapes they have and with the
-            // method each one takes; every other spelling and method
-            // keeps the old path (#2090). The arms below answer the
-            // press and the two roads that never rode the table: a
-            // factory's usage file and its stream (#2163).
-            if landing_asked_of_table(&method, &path) {
-                return self.ask_landing(req).await;
-            }
-            let get = method == Method::GET;
-            let post = method == Method::POST;
-            return match site::segments(path.as_str()).as_slice() {
-                ["factory", name, "milestones"] if post => {
-                    let name = (*name).to_owned();
-                    self.press_milestone(&name, req).await
-                }
-                ["factory", name, "usage.json"] if get => {
-                    self.factory_usage(name, self.to(self.person(&req).as_ref(), name).await)
-                }
-                // The relay of the annexes' framed views: a read, a
-                // stream, or a write that names its method (spec 7.4).
-                ["relay", annex, p @ ..] if get => {
-                    let (annex, rest) = ((*annex).to_owned(), p.join("/"));
-                    self.relay(&annex, &rest, req).await
-                }
-                ["relay", annex, p @ ..] if post => {
-                    let (annex, rest) = ((*annex).to_owned(), p.join("/"));
-                    self.relay(&annex, &rest, req).await
-                }
-                // The shell's ticket page reads and presses through the
-                // same answers as the chat site's, under the same path
-                // (#2098).
-                ["api", f, "ticket", n] if get => self.ticket_json(f, n, req).await,
-                ["api", f, "ticket", n, rest] => {
-                    let (f, n, rest) = ((*f).to_owned(), (*n).to_owned(), (*rest).to_owned());
-                    self.ticket_route(&f, &n, &rest, &method, req).await
-                }
-                ["factory", name, "live"] if get => {
-                    if !lock(&self.board.known).factories.contains(*name) {
-                        return not_found();
-                    }
-                    Arc::clone(&self).live_stream((*name).to_owned(), &req)
-                }
-                _ => not_found(),
-            };
-        }
-        // The chat's shapes have one owner: `chat_data` below, which
-        // holds the whole family, its first-match order and its answers.
-        // The table's one arm handler asks it for what the consult
-        // admits, and the old path asks it directly for the rest, so
-        // both roads answer as the old match did (#2090).
-        if chat_asked_of_table(&method, &path) {
-            return self.ask(&self.chat_router, chat_router, req).await;
-        }
-        self.chat_data(&method, &path, &query, req).await
-    }
-
-    /// The chat site's whole family: every shape, its first-match order
-    /// and its answers, moved out of `handle` so they have one owner
-    /// (#2090). The shapes cannot be the table's patterns, because the
-    /// order is first-match and matchit cannot keep it: three segments
-    /// `/{f}/ticket/{n}` overlap `/api/{f}/{rest}` when a factory is
-    /// named `api`, and `POST /api/{f}/messages` is one `/api/{f}/{rest}`
-    /// too. So the table resolves nothing: its one fallback handler asks
-    /// this, as the old path does for what the consult refuses. The queue
-    /// arm reads the door's own accept address, `Peer`, off the request's
-    /// extensions, where the accept loop put it and never from the wire,
-    /// for the millwright rule. The arms take both request types, the
-    /// door's and the table's.
-    async fn chat_data<B>(
-        self: Arc<Self>,
-        method: &Method,
-        path: &str,
-        query: &str,
-        req: Request<B>,
-    ) -> Response<Out>
-    where
-        B: Body<Data = Bytes> + Send + 'static,
-        B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
-    {
-        let parts = site::segments(path);
-        match (method, parts.as_slice()) {
-            (&Method::GET, [""]) => {
-                let person = self.person(&req);
-                self.chat_page(&self.reader(person).await, "/")
-            }
-            // The shell's address for a chat tab (#2098, spec 5's table):
-            // the bar's open() writes the path back as a person moves tabs,
-            // and a reload of it opens that tab again.
-            (&Method::GET, ["chat"]) => {
-                let person = self.person(&req);
-                self.chat_page(&self.reader(person).await, "/chat")
-            }
-            (&Method::GET, ["chat", f]) if self.board.tabs.contains_key(*f) => {
-                let person = self.person(&req);
-                self.chat_page(&self.reader(person).await, path)
-            }
-            (&Method::GET, ["api", "factories"]) => {
-                let person = self.person(&req);
-                match self.seen_here(person.as_ref()).await {
-                    // The chat looks again while something is missing.
-                    Ok(seen) => {
-                        let mut r = factories(&seen);
-                        if seen.may().asking && r.status() == StatusCode::OK {
-                            *r.status_mut() = StatusCode::ACCEPTED;
-                        }
-                        r
-                    }
-                    Err(SignedOut) => error(StatusCode::UNAUTHORIZED, "sign in first"),
-                }
-            }
-            (&Method::GET, [f, "ticket", n]) => {
-                let person = self.person(&req);
-                self.ticket_page(f, n, &self.reader(person).await)
-            }
-            (&Method::GET, ["api", f, "ticket", n]) => {
-                let (f, n) = ((*f).to_owned(), (*n).to_owned());
-                self.ticket_json(&f, &n, req).await
-            }
-            (_, ["api", f, "ticket", n, rest]) => {
-                let (f, n, rest) = ((*f).to_owned(), (*n).to_owned(), *rest);
-                Arc::clone(&self)
-                    .ticket_route(&f, &n, rest, method, req)
-                    .await
-            }
-            (&Method::POST, ["api", f, "messages"]) => {
-                let f = (*f).to_owned();
-                self.post_message(&f, req).await
-            }
-            (&Method::GET, ["api", f, "messages", id]) => self.message_answer(f, id, &req),
-            (_, ["api", f, rest]) => {
-                let Some(tab) = self.board.tabs.get(*f) else {
-                    return not_found();
-                };
-                let f = (*f).to_owned();
-                match (method, *rest) {
-                    (&Method::GET, "lines") => self.lines(&f, query, "after"),
-                    (&Method::GET, "events") => {
-                        let viewer = param(query, "viewer");
-                        let person = self.person(&req);
-                        let person = person.as_ref();
-                        self.in_place(person, || {
-                            Arc::clone(&self).events(&f, (viewer, person), query, req.headers())
-                        })
-                    }
-                    (&Method::GET, "queue") => self.queue_answer(&f),
-                    (&Method::GET, "waits") => self.waits_answer(&f),
-                    (&Method::POST, "say") => self.say(&f, tab, req).await,
-                    (&Method::POST, "waits") => self.press_wait(&f, tab, req).await,
-                    (&Method::POST, "queue") => {
-                        // The millwright rule's address rides the request
-                        // from the accept loop, never from the wire.
-                        let Some(&Peer(peer)) = req.extensions().get::<Peer>() else {
-                            return not_found();
-                        };
-                        match self.mover(&req, peer) {
-                            Ok(who) => self.move_queue(&f, tab, req, who).await,
-                            Err(r) => *r,
-                        }
-                    }
-                    (&Method::POST, "control") => self.control(&f, tab, &req),
-                    _ => not_found(),
-                }
-            }
-            _ => not_found(),
-        }
     }
 
     /// A factory site of the factory `f`: only `/host/` is the workshop's
@@ -4780,48 +2395,15 @@ impl App {
             .then(|| format!("{landing}{}", shell_ticket_path(f, "")))
     }
 
-    /// `f`'s host site: the ticket page, its files and its API at the
-    /// root. The page's files need no session; the rest passed the gate's
-    /// layer at the door, whose tail holds the hand-off of its session
-    /// (#2090).
-    async fn host_site(
-        self: Arc<Self>,
-        f: &str,
-        method: &Method,
-        path: &str,
-        req: AxumRequest,
-    ) -> Response<Out> {
-        if *method == Method::GET
-            && let Some((kind, bytes)) = host_site_file(path)
-        {
-            return asset_reply(path, kind, Bytes::from_static(bytes), req.headers());
-        }
-        match (method, site::segments(path).as_slice()) {
-            (&Method::GET, ["ticket", n]) => {
-                let person = self.person(&req);
-                self.host_ticket_page(f, n, &self.reader(person).await)
-            }
-            (&Method::GET, ["api", "ticket", n]) => self.ticket_json(f, n, req).await,
-            (_, ["api", "ticket", n, rest]) => {
-                let (n, rest) = ((*n).to_owned(), *rest);
-                self.ticket_route(f, &n, rest, method, req).await
-            }
-            _ => not_found(),
-        }
-    }
-
     /// The site a `Host` header names: the chat's, the landing's, a factory
     /// site, or a factory's host site. A site that holds a session goes by
-    /// its whole name, which is under the suffix of `[workshop] url`; or it
-    /// is one the host's proxy serves, under the suffix of the answer
-    /// `names`, when the request came through that proxy. The workshop does
-    /// not know that suffix: the proxy's list holds whole names alone.
-    fn site_of(&self, host: &str, from: caller::CameFrom) -> Option<Site> {
+    /// its whole name, which is under the suffix of `[workshop] url`.
+    fn site_of(&self, host: &str) -> Option<Site> {
         let named = site(
             host,
             |f| self.board.tabs.contains_key(f),
             |first| {
-                self.auth
+                self.sites
                     .get()?
                     .host_factory(first)
                     .filter(|f| self.board.tabs.contains_key(*f))
@@ -4829,15 +2411,10 @@ impl App {
             },
             |name| self.annex_names.get().is_some_and(|n| n.contains(name)),
         )?;
-        let auth = self.auth.get();
-        let Some(url) = auth.map(|a| a.sites.site(false)) else {
-            return Some(named);
-        };
+        let url = self.landing_site()?;
         // A factory's own site and an annex's view site hold no session, and
-        // the first leads to the workshop's own address from any name. The
-        // proxy has checked the whole name of what it sends.
-        let any = from.1 || matches!(named, Site::Factory(_) | Site::AnnexView(_));
-        if any || under(&url, host) || (named == Site::Chat && on_loopback(host)) {
+        // the first leads to the workshop's own address from any name.
+        if matches!(named, Site::Factory(_) | Site::AnnexView(_)) || under(&url, host) {
             return Some(named);
         }
         self.say_other_name(host, &url);
@@ -4857,162 +2434,17 @@ impl App {
         }
     }
 
-    /// A ticket's events and presses, `/api/<f>/ticket/<n>/<rest>` on the
-    /// chat site and `/api/ticket/<n>/<rest>` on `f`'s host site.
-    async fn ticket_route<B>(
-        self: Arc<Self>,
-        f: &str,
-        n: &str,
-        rest: &str,
-        method: &Method,
-        req: Request<B>,
-    ) -> Response<Out>
-    where
-        B: Body<Data = Bytes> + Send + 'static,
-        B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
-    {
-        match (method, rest) {
-            (&Method::GET, "events") => {
-                let asker = self.asker(f, &req);
-                let person = asker.as_ref().ok().map(|a| a.person.clone());
-                let open = || Arc::clone(&self).ticket_events(f, n, asker);
-                match person {
-                    Some(person) => self.in_place(Some(&person), open),
-                    // A refusal, and no stream.
-                    None => open(),
-                }
-            }
-            (&Method::POST, "act") => self.ticket_act(f, n, req).await,
-            _ => not_found(),
-        }
-    }
-
-    /// Who signed in with `req`'s cookie, when the site has a sign-in. A
-    /// host site reads its own cookie; a factory site has none.
-    fn person<B>(&self, req: &Request<B>) -> Option<auth::Person> {
-        let cookie = cookies(req.headers());
-        let cookie = cookie.as_deref();
-        let auth = self.auth.get()?;
-        let host = req
-            .headers()
-            .get(header::HOST)
-            .and_then(|h| h.to_str().ok())
-            .unwrap_or("");
-        match self.site_of(host, caller::came(req.extensions())) {
-            Some(Site::Host(f)) => auth.person_at(&auth.host_site(&f)?, cookie, now()),
-            Some(Site::Factory(_) | Site::AnnexView(_)) | None => None,
-            Some(Site::Chat | Site::Industry) => auth.person(cookie, now()),
-        }
-    }
-
-    /// Refuses a write to a ticket that does not come from the site it was
-    /// sent to, the chat site, the landing site (the shell's ticket page)
-    /// or a host site, itself. The session cookie
-    /// is SameSite=Lax, so a form on a sibling site would carry it: only the
-    /// Origin header tells the two apart.
-    fn check_origin(
-        &self,
-        headers: &HeaderMap,
-        came: caller::CameFrom,
-    ) -> Result<(), Box<Response<Out>>> {
-        let from = headers.get(header::ORIGIN).and_then(|o| o.to_str().ok());
-        let host = headers
-            .get(header::HOST)
-            .and_then(|h| h.to_str().ok())
-            .unwrap_or("");
-        let named = self.site_of(host, came);
-        let site = self.auth.get().and_then(|a| match named? {
-            Site::Chat => Some(a.sites.site(true)),
-            Site::Industry => Some(a.sites.site(false)),
-            Site::Host(f) => a.host_site(&f),
-            Site::Factory(_) | Site::AnnexView(_) => None,
-        });
-        if site.is_some_and(|s| auth::same_origin(from, &s)) {
-            Ok(())
-        } else {
-            Err(refuse(StatusCode::FORBIDDEN, "press from the site itself"))
-        }
-    }
-
-    /// Refuses a request that a page makes as another person than the one
-    /// signed in now. A page names whom it was drawn for in
-    /// [`LOGIN_HEADER`](settings::view::annex::LOGIN_HEADER) and, where it
-    /// knows it, the number of their account in
-    /// [`ACCOUNT_HEADER`]. Where the
-    /// page names no number, or an empty one, the login alone decides; a number
-    /// that the sign-in does not have is another account's. The cookie is
-    /// the browser's of the moment, so after a change of person in another
-    /// tab a press would write as somebody else. A page names them for all it
-    /// reads too, its live stream among it: a 409 there makes it load anew.
-    /// Asked once, at the door,
-    /// for every request, so no press can be without it. The
-    /// headers are no proof of anything and give nobody a right: a request
-    /// without them, a program's among them, goes on as before. The sign-in's
-    /// own routes are left alone, and a call under `/annex/` comes from an
-    /// annex, whose person is in its session and not in a cookie. Nothing
-    /// else reads the headers or sends them on: who somebody is, the session
-    /// says alone. Under the relay the answer is said as the relay's
-    /// `refused`, or the view would take it for the annex's own. The page knows
-    /// the answer by [`OTHER_PERSON_HEADER`].
-    fn check_named(&self, req: &AxumRequest) -> Option<Response<Out>> {
-        let path = req.uri().path();
-        if path.starts_with("/auth/") || path.starts_with("/annex/") {
-            return None;
-        }
-        let named = req.headers().get(settings::view::annex::LOGIN_HEADER);
-        let account = req.headers().get(ACCOUNT_HEADER);
-        // An empty one is a number that the page does not know.
-        let account = account.filter(|number| !number.is_empty());
-        named.or(account)?;
-        let person = self.person(req)?;
-        let login = &person.login;
-        let other_login = named.is_some_and(|named| {
-            let same = |n: &str| queue::login::same_login(n.trim(), login);
-            !named.to_str().is_ok_and(same)
-        });
-        // One that the sign-in does not know is not known to be theirs.
-        let other_account =
-            account.is_some_and(|named| named.as_bytes() != person.account().as_bytes());
-        if !other_login && !other_account {
-            return None;
-        }
-        let reads = matches!(*req.method(), Method::GET | Method::HEAD);
-        let why = match (other_login, reads) {
-            (true, true) => format!(
-                "You are signed in as {login} now, and this page was drawn for \
-                 somebody else. Load the page again to go on as {login}."
-            ),
-            (true, false) => format!(
-                "You are signed in as {login} now, so nothing was posted. \
-                 Load the page again to go on as {login}."
-            ),
-            (false, true) => "You are signed in to another account now, and this page was \
-                              drawn for a different one. Load the page again to go on."
-                .to_owned(),
-            (false, false) => "You are signed in to another account now, so nothing was \
-                               posted. Load the page again to go on."
-                .to_owned(),
-        };
-        let mut r = match relay_route(path) {
-            true => relay::said(relay::Said::Refused, StatusCode::CONFLICT, &why),
-            false => error(StatusCode::CONFLICT, &why),
-        };
-        let yes = HeaderValue::from_static("true");
-        r.headers_mut().insert(OTHER_PERSON_HEADER, yes);
-        Some(r)
-    }
-
     /// The landing site's origin, which names each factory's own site,
     /// where its ticket pages are, once the sign-in is set up.
     pub(crate) fn landing_site(&self) -> Option<String> {
-        self.auth.get().map(|a| a.sites.site(false))
+        self.sites.get().map(|sites| sites.site(false))
     }
 
     /// The chat's own site, once the sign-in is set up and while the
     /// landing origin names one apart from itself (`Sites::site(true)`
     /// answers the landing origin when it does not).
     pub(crate) fn chat_site(&self) -> Option<String> {
-        let sites = &self.auth.get()?.sites;
+        let sites = self.sites.get()?;
         let chat = sites.site(true);
         (chat != sites.site(false)).then_some(chat)
     }
@@ -5020,7 +2452,7 @@ impl App {
     /// `f`'s own site, where its ticket pages are, once the sign-in is set
     /// up and while `f` is a factory of `[workshop]`.
     fn factory_origin(&self, f: &str) -> Option<String> {
-        self.auth.get()?.factory_site(f)
+        self.sites.get()?.factory_site(f)
     }
 
     /// The ticket pages' setup of `f` and the issue `n` names, or the
@@ -5383,79 +2815,6 @@ impl App {
         Ok((v, now_is, epic))
     }
 
-    fn ticket_page(&self, f: &str, n: &str, who: &Reader) -> Response<Out> {
-        match self.ticket_of(f, n) {
-            Ok((_, setup, n)) => {
-                let prefix = self.landing_site().unwrap_or_default();
-                let path = format!("/{}/ticket/{n}", setup.factory);
-                let shell = self.shell_bar(&path, who, &prefix);
-                page_under(
-                    &shell_policy(&shell),
-                    pages::ticket(&setup.factory, n, who.login.as_deref(), Some(&shell)),
-                )
-            }
-            Err(r) => *r,
-        }
-    }
-
-    /// The ticket page of `f` inside the shell, on the landing site
-    /// (#2098). The gate asked for a live session; a workshop with no
-    /// sign-in has no shell ticket page, as it has no host site. The page
-    /// reads and presses through `/api/<f>/ticket/<n>` on the same site.
-    fn shell_ticket_page(&self, f: &str, n: &str, who: &Reader) -> Response<Out> {
-        if self.auth.get().is_none() {
-            return not_found();
-        }
-        match self.ticket_of(f, n) {
-            Ok((_, setup, n)) => {
-                let path = shell_ticket_path(&setup.factory, &n.to_string());
-                let shell = self.shell_bar(&path, who, "");
-                page_under(
-                    &shell_policy(&shell),
-                    pages::ticket_at(
-                        pages::TicketHome::Chat,
-                        &setup.factory,
-                        n,
-                        who.login.as_deref(),
-                        Some(&shell),
-                    ),
-                )
-            }
-            Err(r) => *r,
-        }
-    }
-
-    /// The ticket page of `f` on its host site.
-    fn host_ticket_page(&self, f: &str, n: &str, who: &Reader) -> Response<Out> {
-        match self.ticket_of(f, n) {
-            Ok((_, setup, n)) => {
-                let prefix = self.landing_site().unwrap_or_default();
-                let path = format!("/ticket/{n}");
-                let shell = self.shell_bar(&path, who, &prefix);
-                page_under(
-                    &shell_policy(&shell),
-                    pages::ticket_at(
-                        pages::TicketHome::Host,
-                        &setup.factory,
-                        n,
-                        who.login.as_deref(),
-                        Some(&shell),
-                    ),
-                )
-            }
-            Err(r) => *r,
-        }
-    }
-
-    async fn ticket_json<B>(&self, f: &str, n: &str, req: Request<B>) -> Response<Out>
-    where
-        B: Body<Data = Bytes> + Send + 'static,
-        B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
-    {
-        let asker = self.asker(f, &req);
-        self.ticket_for(f, n, asker).await
-    }
-
     /// Ticket `n` of `f` as JSON for `asker`, or the refusal of who asks,
     /// which comes after that of a ticket that is none.
     pub(crate) async fn ticket_for(
@@ -5476,14 +2835,6 @@ impl App {
             Ok(v) => json_answer(StatusCode::OK, &v),
             Err(r) => *r,
         }
-    }
-
-    /// Who asks about a ticket of `f`: the person its cookie signs in.
-    fn asker<B>(&self, _f: &str, req: &Request<B>) -> Result<Asker, Box<Response<Out>>> {
-        let person = self
-            .person(req)
-            .ok_or_else(|| refuse(StatusCode::UNAUTHORIZED, "sign in first"))?;
-        Ok(Asker { person })
     }
 
     /// [`App::view_for`] after a press of `a` was written: a view that
@@ -5565,7 +2916,7 @@ impl App {
         let r = ticket_acts::walk(&env, which, asked.as_bytes(), person).await;
         if r.status != 200 {
             if r.signed_out {
-                self.refused_by_provider(walk.auth, person);
+                self.refused_by_provider(person);
             }
             return Err(Box::new(replied(
                 r.status,
@@ -5580,34 +2931,6 @@ impl App {
             .changes
             .send(Change::Ticket(setup.factory.clone(), n));
         Ok(r.body)
-    }
-
-    /// A press on the ticket page: written to GitHub as the person who
-    /// pressed, once the server has read the ticket afresh and found the
-    /// press may be made. A ticket that is worked on, waits, or changed since
-    /// the page was drawn is refused with the page's own words. While it waits
-    /// for its turn it goes with its connection, and is not made.
-    async fn ticket_act<B>(self: Arc<Self>, f: &str, n: &str, req: Request<B>) -> Response<Out>
-    where
-        B: Body<Data = Bytes> + Send + 'static,
-        B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
-    {
-        let number = match self.ticket_of(f, n) {
-            Ok((_, _, number)) => number,
-            Err(r) => return *r,
-        };
-        let a = match self.asker(f, &req) {
-            Ok(a) => a,
-            Err(r) => return *r,
-        };
-        if let Err(r) = self.check_origin(req.headers(), caller::came(req.extensions())) {
-            return *r;
-        }
-        let body = match read_body_up_to(req, logbook::ACT_BODY_MAX).await {
-            Ok(b) => b,
-            Err(r) => return *r,
-        };
-        self.ticket_act_as(f, n, number, a, &body, None).await
     }
 
     /// The press `body` on ticket `n`, `number`, of `f`, by `a`: whoever
@@ -5739,14 +3062,7 @@ impl App {
 
     /// Whether the sign-in `person` came with has not ended.
     fn is_signed_in(&self, person: &auth::Person) -> bool {
-        let now = Moment::now();
-        match person.by_handle() {
-            true => self.people.is_there(person.key(), now),
-            false => {
-                let auth = self.auth.get();
-                auth.is_some_and(|auth| auth.is_there(person.key(), now.wall))
-            }
-        }
+        self.people.is_there(person.key(), Moment::now())
     }
 
     /// [`App::ticket_act_as`] once the asker and the press are known.
@@ -5757,6 +3073,9 @@ impl App {
         a: &Asker,
         mut asked: Value,
     ) -> Result<Value, Box<Response<Out>>> {
+        if asked["kind"] == "refine" {
+            return Err(refuse(StatusCode::BAD_REQUEST, ticket_chat::REFINE_REMOVED));
+        }
         let (t, setup, n) = self.ticket_of(f, n)?;
         let person = &a.person;
         // The question the page showed the person, beside every form of a
@@ -6200,10 +3519,8 @@ impl App {
         };
         self.tell_ticket(t, f, n);
         let cut = keep(&done);
-        if why == Some(tehas_ports::Outcome::SignedOut)
-            && let Some(auth) = self.auth.get()
-        {
-            self.refused_by_provider(auth, person);
+        if why == Some(tehas_ports::Outcome::SignedOut) {
+            self.refused_by_provider(person);
         }
         let on: Vec<String> = cut
             .finish()
@@ -6402,10 +3719,8 @@ impl App {
         let started = base.map_or_else(now, |c| c.at);
         let failed = |o: &tehas_ports::Outcome, says: String| {
             eprintln!("industry-workshop: {f}: #{n}: a press: {says}");
-            if *o == tehas_ports::Outcome::SignedOut
-                && let Some(auth) = self.auth.get()
-            {
-                self.refused_by_provider(auth, person);
+            if *o == tehas_ports::Outcome::SignedOut {
+                self.refused_by_provider(person);
                 return refuse(StatusCode::UNAUTHORIZED, "sign in first");
             }
             // Of one that may have begun, `begun` takes this mark away.
@@ -6727,24 +4042,6 @@ impl App {
         r
     }
 
-    /// `name`'s page, when the settings have such a factory. A name that is
-    /// only in the usage rows gets no page.
-    fn factory_page(&self, name: &str, who: &Reader) -> Response<Out> {
-        if !lock(&self.board.known).factories.contains(name) {
-            return not_found();
-        }
-        let shell = self.shell_bar(&format!("/factory/{name}"), who, "");
-        page_under(
-            &shell_policy(&shell),
-            pages::factory(
-                name,
-                &self.factory_view(name, To::by_right(who, name), usage::section),
-                self.milestone_setup(name).is_some(),
-                Some(&shell),
-            ),
-        )
-    }
-
     /// `name`'s Milestones view as its pass read it last.
     pub(crate) fn milestones_json(&self, name: &str, to: To) -> Response<Out> {
         let Some(m) = self
@@ -6760,65 +4057,26 @@ impl App {
         )
     }
 
-    /// A press on `name`'s Milestones view, written to GitHub as the person
-    /// who signed in. The server decides what may be pressed, not the page.
-    async fn press_milestone<B>(&self, name: &str, req: Request<B>) -> Response<Out>
-    where
-        B: Body<Data = Bytes> + Send + 'static,
-        B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
-    {
-        let Some(m) = self.milestones.get() else {
-            return not_found();
-        };
-        let Some(setup) = m.setups.get(name) else {
-            return not_found();
-        };
-        let cookie = req
-            .headers()
-            .get(header::COOKIE)
-            .and_then(|c| c.to_str().ok());
-        let Some((auth, person)) = self
-            .auth
-            .get()
-            .and_then(|a| Some((a, a.person(cookie, now())?)))
-        else {
-            return error(StatusCode::UNAUTHORIZED, "sign in first");
-        };
-        let from = req
-            .headers()
-            .get(header::ORIGIN)
-            .and_then(|o| o.to_str().ok());
-        if !auth::same_origin(from, &auth.sites.site(false)) {
-            return error(StatusCode::FORBIDDEN, "press from the site itself");
-        }
-        let body = match read_body(req).await {
-            Ok(b) => b,
-            Err(r) => return *r,
-        };
-        self.press_milestone_as(name, (m, setup), (auth, &person), &body)
-            .await
-    }
-
     /// The press `body` on `name`'s milestones as `person`: whoever calls has
     /// found out who asks and from where.
     async fn press_milestone_as(
         &self,
         name: &str,
         (m, setup): (&Milestones, &Setup),
-        (auth, person): (&Auth, &auth::Person),
+        person: &auth::Person,
         body: &[u8],
     ) -> Response<Out> {
         let Ok(what) = serde_json::from_slice::<Press>(body) else {
             return error(StatusCode::BAD_REQUEST, "not a press of this view");
         };
         // The program names the version of every release it asks for.
-        if person.by_handle() && what.names_no_version() {
+        if what.names_no_version() {
             return error(StatusCode::BAD_REQUEST, NO_VERSION);
         }
         if matches!(what, Press::Pull { .. })
             && let Err(r) = self.may_move(name, person)
         {
-            return *r;
+            return *logbook::wrote_nothing(r);
         }
         let Some(sites) = m.sites.get(name) else {
             return error(
@@ -6850,7 +4108,7 @@ impl App {
             // Obeya's with them, as the ticket page's presses do.
             Err(Refused::SignedOut(why)) => {
                 eprintln!("industry-workshop: {name}: milestones: {why}");
-                self.refused_by_provider(auth, person);
+                self.refused_by_provider(person);
                 error(StatusCode::UNAUTHORIZED, "sign in first")
             }
             Err(Refused::Failed(why)) => {
@@ -6860,7 +4118,7 @@ impl App {
             Err(Refused::Begun { why, signed_out }) => {
                 eprintln!("industry-workshop: {name}: milestones: {why}");
                 if signed_out {
-                    self.refused_by_provider(auth, person);
+                    self.refused_by_provider(person);
                 }
                 let said = format!(
                     "It is not known how much of this was done: {why}. Look at the milestones \
@@ -6871,42 +4129,8 @@ impl App {
         }
     }
 
-    /// What `name`'s page polls: the panel, and no rows.
-    fn factory_usage(&self, name: &str, to: To) -> Response<Out> {
-        if !lock(&self.board.known).factories.contains(name) {
-            return not_found();
-        }
-        let panel = self.factory_view(name, to, usage::body);
-        json_answer(StatusCode::OK, &json!({ "panel": panel }))
-    }
-
-    /// `name`'s live stream: the blocks of requests in flight and tokens per
-    /// second each time a live line comes, and a comment when none has for a
-    /// while, so a proxy does not close a quiet stream.
-    fn live_stream<B>(self: Arc<Self>, name: String, req: &Request<B>) -> Response<Out> {
-        let person = self.person(req);
-        self.in_place(person.as_ref(), || {
-            let person = person.clone();
-            Arc::clone(&self).each_second(move |app, came| {
-                if !came {
-                    return Tick::Quiet;
-                }
-                let to = match app.open_to_all() {
-                    true => To::Somebody,
-                    false => {
-                        let may = app.readable_now(person.as_ref());
-                        To::now(person.as_ref(), &may, &name)
-                    }
-                };
-                Tick::of(app.factory_view(&name, to, usage::live_parts).map(second))
-            })
-        })
-    }
-
     /// The gate's live lines as they come, each as the pages read it, with the
-    /// rows of `factory` alone as `to` may see them, for as long as `goes_on`. It is for the
-    /// Interface's program, which counts its own callers, so it has none of the
-    /// [`places`].
+    /// rows of `factory` alone as `to` may see them, for as long as `goes_on`.
     pub(crate) fn live_lines(
         self: Arc<Self>,
         factory: String,
@@ -7005,19 +4229,6 @@ impl App {
         r
     }
 
-    fn chat_page(&self, who: &Reader, path: &str) -> Response<Out> {
-        // The menu leads to pages of the landing site from here, so its
-        // entries carry that site's origin.
-        let prefix = self.landing_site().unwrap_or_default();
-        // The chat site's root is the chat, so the bar marks Chat there.
-        let at = if path == "/" { P_CHAT } else { path };
-        let shell = self.shell_bar(at, who, &prefix);
-        page_under(
-            &shell_policy(&shell),
-            pages::chat(who.login.as_deref(), Some(&shell)),
-        )
-    }
-
     /// `f`'s lines after the one the field `from` of `query` numbers, or
     /// from the first.
     pub(crate) fn lines(&self, f: &str, query: &str, from: &str) -> Response<Out> {
@@ -7078,7 +4289,8 @@ impl App {
 
     /// The queue as the page draws it: the stored order in step with the
     /// last view, the view, what the rule marks, what the overlap hold kept
-    /// out of the start order and why (`held`), and why it is paused. With
+    /// out of the start order and why (`held`), why it is paused, and why it
+    /// has no `next` though it is not (`unsure`, there only then). With
     /// them `generatedAt`, when the view was read from GitHub, and `age`, its
     /// seconds at this answer, so a reader can tell a fresh queue from one
     /// read minutes ago; both are null before the first read.
@@ -7094,21 +4306,21 @@ impl App {
             chrono::DateTime::from_timestamp(t, 0)
                 .map(|d| d.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
         });
-        Ok(json!({
+        // The doubt can be there before the pass that brings it has told its queue.
+        let next: &[u64] = if s.runs_unsure { &[] } else { &s.next };
+        let mut answer = json!({
             "order": order,
             "view": s.view,
-            "next": s.next,
+            "next": next,
             "held": s.held,
             "paused": s.paused,
             "generatedAt": generated,
             "age": s.read_at.map(|t| now().saturating_sub(t).max(0)),
-        }))
-    }
-
-    /// Millwright asks on a socket of its own from now on, so a request at
-    /// the people's address that names no window is nobody's.
-    pub(crate) fn millwright_asks_apart(&self) {
-        let _ = self.millwright_apart.set(());
+        });
+        if s.runs_unsure {
+            answer["unsure"] = json!(RUNS_UNSURE);
+        }
+        Ok(answer)
     }
 
     /// The queue of `f` for millwright, whom the caller knows by its socket:
@@ -7118,7 +4330,7 @@ impl App {
             return nothing_here();
         };
         if req.method() == Method::POST {
-            return self.move_queue(f, tab, req, Who::Millwright).await;
+            return self.move_queue(f, tab, req).await;
         }
         self.queue_answer(f)
     }
@@ -7175,21 +4387,6 @@ impl App {
         json!({"here": p.here(t), "holder": p.holder(t), "you": you})
     }
 
-    /// The window asking, from its `X-Viewer` header.
-    fn viewer(headers: &HeaderMap) -> Result<String, Box<Response<Out>>> {
-        viewer_of(headers.get("x-viewer")).map_err(|why| refuse(StatusCode::BAD_REQUEST, why))
-    }
-
-    /// Who moves the queue at the people's address: by [`mover_of`], or a
-    /// window alone once millwright has a socket of its own.
-    fn mover<B>(&self, req: &Request<B>, peer: SocketAddr) -> Result<Who, Box<Response<Out>>> {
-        if self.millwright_apart.get().is_some() {
-            return Self::viewer(req.headers()).map(Who::Viewer);
-        }
-        mover_of(req.headers().get("x-viewer"), peer.ip())
-            .map_err(|why| refuse(StatusCode::BAD_REQUEST, why))
-    }
-
     /// The presence rule for an act from `window`: refused when someone else
     /// has control, noted when it takes free control.
     fn act(&self, f: &str, tab: &Tab, window: &Window) -> Result<(), Box<Response<Out>>> {
@@ -7214,27 +4411,6 @@ impl App {
         }
     }
 
-    /// Who may act on `f`'s chat: a person signed in whose GitHub login is
-    /// one of the factory's allowed labellers (`TEHAS_ALLOWED_LABELERS`).
-    /// What goes in is the administrator's word to an agent that holds the
-    /// factory's credentials, so any GitHub account is not enough, and the
-    /// window's `X-Viewer` names a window, never a person. Gives the person,
-    /// or none when this server has no sign-in at all: then the gate lets
-    /// everything through, as it does every route, and only a test runs so.
-    fn operator<B>(
-        &self,
-        f: &str,
-        req: &Request<B>,
-    ) -> Result<Option<auth::Person>, Box<Response<Out>>> {
-        if self.auth.get().is_none() {
-            return Ok(None);
-        }
-        let Some(person) = self.person(req) else {
-            return Err(refuse(StatusCode::UNAUTHORIZED, "sign in first"));
-        };
-        self.operator_as(f, person).map(Some)
-    }
-
     /// `person`, who may act on `f`'s chat, or the refusal.
     fn operator_as(
         &self,
@@ -7245,27 +4421,6 @@ impl App {
             return Err(refuse(StatusCode::FORBIDDEN, NOT_AN_OPERATOR));
         }
         Ok(person)
-    }
-
-    async fn say<B>(&self, f: &str, tab: &Tab, req: Request<B>) -> Response<Out>
-    where
-        B: Body<Data = Bytes> + Send + 'static,
-        B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
-    {
-        let person = match self.operator(f, &req) {
-            Ok(p) => p,
-            Err(r) => return *r,
-        };
-        let viewer = match Self::viewer(req.headers()) {
-            Ok(v) => v,
-            Err(r) => return *r,
-        };
-        let body = match read_body(req).await {
-            Ok(b) => b,
-            Err(r) => return *r,
-        };
-        let window = Window::of(&viewer, person.as_ref());
-        self.say_as(f, tab, person.as_ref(), &window, &body)
     }
 
     /// The message `body` of the operator `person`, from their `window`; None
@@ -7520,31 +4675,6 @@ impl App {
         true
     }
 
-    /// The administrator pressed a row's choice. The row is taken away, and
-    /// that is all this says: the choice itself goes by `say`, and the
-    /// millwright's own `ask answer` is what settles the ask. The row returns
-    /// with the next report that names the wait, so a press that was never
-    /// acted on is not lost, only shown again.
-    async fn press_wait<B>(&self, f: &str, tab: &Tab, req: Request<B>) -> Response<Out>
-    where
-        B: Body<Data = Bytes> + Send + 'static,
-        B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
-    {
-        let person = match self.operator(f, &req) {
-            Ok(p) => p,
-            Err(r) => return *r,
-        };
-        let viewer = match Self::viewer(req.headers()) {
-            Ok(v) => v,
-            Err(r) => return *r,
-        };
-        let body = match read_body(req).await {
-            Ok(b) => b,
-            Err(r) => return *r,
-        };
-        self.press_wait_as(f, tab, &Window::of(&viewer, person.as_ref()), &body)
-    }
-
     /// The row that `body` names, pressed by an operator from their `window`.
     /// Its `question` is the sentence the page showed: a row that
     /// asks another now stays, and the page sends no choice for it.
@@ -7581,26 +4711,16 @@ impl App {
         }
     }
 
-    async fn move_queue<B>(&self, f: &str, tab: &Tab, req: Request<B>, who: Who) -> Response<Out>
+    async fn move_queue<B>(&self, f: &str, tab: &Tab, req: Request<B>) -> Response<Out>
     where
         B: Body<Data = Bytes> + Send + 'static,
         B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
     {
-        let by = match who {
-            Who::Millwright => None,
-            Who::Viewer(viewer) => match self.operator(f, &req) {
-                Ok(person) => Some((
-                    Window::of(&viewer, person.as_ref()),
-                    person.map(|p| p.login),
-                )),
-                Err(r) => return *r,
-            },
-        };
         let body = match read_body(req).await {
             Ok(b) => b,
             Err(r) => return *r,
         };
-        self.move_queue_as(f, tab, by, &body).await
+        self.move_queue_as(f, tab, None, &body).await
     }
 
     /// The move `body`, `by` an operator from their window, with their login
@@ -7665,18 +4785,6 @@ impl App {
                 error(StatusCode::INTERNAL_SERVER_ERROR, MOVED_UNSEEN)
             }
         }
-    }
-
-    fn control<B>(&self, f: &str, tab: &Tab, req: &Request<B>) -> Response<Out> {
-        let person = match self.operator(f, req) {
-            Ok(p) => p,
-            Err(r) => return *r,
-        };
-        let viewer = match Self::viewer(req.headers()) {
-            Ok(v) => v,
-            Err(r) => return *r,
-        };
-        self.control_as(f, tab, &Window::of(&viewer, person.as_ref()))
     }
 
     /// Control of `f`'s chat, taken by an operator for their `window`.
@@ -7840,6 +4948,19 @@ where
     B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
 {
     let too_big = || refuse(StatusCode::PAYLOAD_TOO_LARGE, TOO_BIG);
+    let late = || {
+        // Not 408: a browser sends such a press again by itself, and
+        // the person waits for each. The connection closes with it,
+        // so what still comes of the body is never read as a request.
+        let mut late = refuse(
+            StatusCode::BAD_REQUEST,
+            "This did not arrive whole in time, and nothing was done with it. \
+             Send it again.",
+        );
+        let close = HeaderValue::from_static("close");
+        late.headers_mut().insert(header::CONNECTION, close);
+        late
+    };
     let declared = req
         .headers()
         .get(header::CONTENT_LENGTH)
@@ -7863,27 +4984,25 @@ where
             Ok(Some(Err(e))) if e.is::<http_body_util::LengthLimitError>() => {
                 return Err(too_big());
             }
+            // The annexes' port has a limit of its own for a body that rests.
+            Ok(Some(Err(e))) if timed_out(&*e) => return Err(late()),
             Ok(Some(Err(_))) => {
                 return Err(refuse(
                     StatusCode::BAD_REQUEST,
                     "the request could not be read",
                 ));
             }
-            Err(_) => {
-                // Not 408: a browser sends such a press again by itself, and
-                // the person waits for each. The connection closes with it,
-                // so what still comes of the body is never read as a request.
-                let mut late = refuse(
-                    StatusCode::BAD_REQUEST,
-                    "This did not arrive whole in time, and nothing was done with it. \
-                     Send it again.",
-                );
-                let close = HeaderValue::from_static("close");
-                late.headers_mut().insert(header::CONNECTION, close);
-                return Err(late);
-            }
+            Err(_) => return Err(late()),
         }
     }
+}
+
+/// Whether a body ended with `e` because its next piece did not come in time.
+fn timed_out(e: &(dyn std::error::Error + 'static)) -> bool {
+    std::iter::successors(Some(e), |e| e.source()).any(|e| {
+        e.downcast_ref::<std::io::Error>()
+            .is_some_and(|e| e.kind() == std::io::ErrorKind::TimedOut)
+    })
 }
 
 /// How long a request's body may rest between two pieces.
@@ -7894,17 +5013,6 @@ const BODY_TIME: Duration = Duration::from_secs(600);
 /// How long the body of a press may take in all: a page, an annex and the
 /// Interface's program have it whole before they send it.
 const PRESS_TIME: Duration = Duration::from_secs(10);
-
-/// The `Cookie` header's readable pairs. One that is not, of another script
-/// or program under the same name, leaves the others as they are.
-fn cookies(headers: &HeaderMap) -> Option<String> {
-    let pairs = headers
-        .get(header::COOKIE)?
-        .as_bytes()
-        .split(|b| *b == b';');
-    let read: Vec<&str> = pairs.filter_map(|p| std::str::from_utf8(p).ok()).collect();
-    Some(read.join(";"))
-}
 
 /// One window's stream of a factory: its lines as they come, the queue
 /// when it changes, and who is here and at the controls.
@@ -8090,23 +5198,6 @@ async fn to_its_end<T: Send + 'static>(work: impl Future<Output = T> + Send + 's
         // caller with it.
         Err(_) => std::future::pending().await,
     }
-}
-
-/// Whether `path` is under the door of the annex the module names,
-/// `/annex/<name>/` (#2263): Obeya's routes are served there and nowhere
-/// else, with no alias for 2.0's `/obeya/`.
-fn obeya_door(path: &str) -> bool {
-    path.strip_prefix("/annex/")
-        .and_then(|rest| rest.strip_prefix(settings::view::annex::NAME))
-        .is_some_and(|rest| rest.starts_with('/'))
-}
-
-/// Whether `path` is under the relay of the annexes' framed views,
-/// `/relay/` (docs/specs/2026-12-01-ui-layer.md, section 7.4).
-fn relay_route(path: &str) -> bool {
-    path.strip_prefix('/')
-        .and_then(|p| p.strip_prefix(relay::SEGMENT))
-        .is_some_and(|rest| rest.starts_with('/'))
 }
 
 /// Whether `path`, as it came, has no `.` or `..` segment and no encoded
@@ -8375,738 +5466,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_page_carries_a_tag_of_its_bytes() {
-        let a = page("<p>a</p>".into());
-        let tag = a.headers().get(header::ETAG).unwrap().clone();
-        let same = page("<p>a</p>".into());
-        assert_eq!(same.headers().get(header::ETAG), Some(&tag));
-        let other = page("<p>b</p>".into());
-        assert_ne!(other.headers().get(header::ETAG), Some(&tag));
-        let t = tag.to_str().unwrap();
-        assert!(t.starts_with('"') && t.ends_with('"') && t.len() > 2, "{t}");
-    }
-
-    #[test]
-    fn a_held_page_is_a_304_with_no_body() {
-        let tag = page("<p>a</p>".into())
-            .headers()
-            .get(header::ETAG)
-            .unwrap()
-            .clone();
-        let h = |v: &str| HeaderValue::from_str(v).unwrap();
-        let weak = h(&format!("W/{}", tag.to_str().unwrap()));
-        let listed = h(&format!("\"x\", {}", tag.to_str().unwrap()));
-        for asked in [tag.clone(), weak, listed, h("*")] {
-            let r = unless_held(Some(&asked), page("<p>a</p>".into()));
-            assert_eq!(r.status(), StatusCode::NOT_MODIFIED, "{asked:?}");
-            assert_eq!(r.headers().get(header::ETAG), Some(&tag));
-            assert!(r.headers().get(header::CONTENT_TYPE).is_none());
-            assert_eq!(r.body().size_hint().exact(), Some(0));
-        }
-    }
-
-    #[test]
-    fn a_changed_page_or_one_not_held_goes_out_whole() {
-        let old = page("<p>a</p>".into())
-            .headers()
-            .get(header::ETAG)
-            .unwrap()
-            .clone();
-        let r = unless_held(Some(&old), page("<p>b</p>".into()));
-        assert_eq!(r.status(), StatusCode::OK);
-        let r = unless_held(None, page("<p>a</p>".into()));
-        assert_eq!(r.status(), StatusCode::OK);
-        // Only a page has a tag: anything else goes out as it is.
-        let r = unless_held(
-            Some(&HeaderValue::from_static("*")),
-            full(StatusCode::OK, "text/plain; charset=utf-8", "ok"),
-        );
-        assert_eq!(r.status(), StatusCode::OK);
-        let mut missing = page("<p>a</p>".into());
-        *missing.status_mut() = StatusCode::NOT_FOUND;
-        assert_eq!(
-            unless_held(Some(&old), missing).status(),
-            StatusCode::NOT_FOUND
-        );
-    }
-
-    /// A kept list's menu view, as a part's list names it.
-    fn menu_view(
-        id: &str,
-        title: &str,
-        order: u64,
-        kind: &str,
-        path: &str,
-    ) -> wire::view_list::View {
-        serde_json::from_value(serde_json::json!({
-            "id": id,
-            "title": title,
-            "place": {"kind": "menu", "order": order},
-            "source": {"kind": kind, "path": path},
-            "for": "signed-in",
-        }))
-        .unwrap()
-    }
-
-    /// `views` as one part's kept views, the part `plant-a`.
-    fn one_part(views: &[wire::view_list::View]) -> Vec<(String, wire::view_list::View)> {
-        views
-            .iter()
-            .map(|v| ("plant-a".to_owned(), v.clone()))
-            .collect()
-    }
-
-    /// No factory offers a page: the bar draws no Releases.
-    fn none(_: &str, _: Offer) -> Option<OfferedAt> {
-        None
-    }
-
-    /// `acme-web` has milestones; `acme-api` none.
-    fn offers(f: &str, offer: Offer) -> Option<OfferedAt> {
-        match (f, offer) {
-            ("acme-web", Offer::Releases) => Some(OfferedAt::Landing),
-            _ => None,
-        }
-    }
-
-    /// The bar's entries as `(label, href, current)`, for one comparison.
-    fn drawn(entries: &[pages::MenuEntry]) -> Vec<(&str, &str, bool)> {
-        entries
-            .iter()
-            .map(|e| (e.label.as_str(), e.href.as_str(), e.current))
-            .collect()
-    }
-
-    /// The shell's own entries in their order, signed in on the landing
-    /// site (#2098, spec 7.2): no Sign in once someone is, the factories
-    /// in the order given, the room last, and the page's own marked.
-    #[test]
-    fn the_shell_bar_draws_its_own_views_in_order_and_marks_the_page() {
-        let got = shell_entries(
-            "/factory/acme-web",
-            Some("jules"),
-            "",
-            ["acme-api", "acme-web"],
-            &none,
-            &[],
-            &[],
-        );
-        assert_eq!(
-            drawn(&got),
-            [
-                ("Industry", "/", false),
-                ("Chat", "/chat", false),
-                ("acme-api", "/factory/acme-api", false),
-                ("acme-web", "/factory/acme-web", true),
-                ("Room", "/room", false),
-            ]
-        );
-        // Signed out, Sign in stands after Industry, on its page it is
-        // the one marked, and no factory is named.
-        let got = shell_entries("/signin", None, "", ["acme-web"], &none, &[], &[]);
-        assert_eq!(
-            drawn(&got),
-            [
-                ("Industry", "/", false),
-                ("Sign in", "/signin", true),
-                ("Chat", "/chat", false),
-                ("Room", "/room", false),
-            ]
-        );
-    }
-
-    /// On the chat's and a host's site every entry carries the landing's
-    /// origin, Chat too, and Chat is marked on every tab's address.
-    #[test]
-    fn the_shell_bar_off_the_landing_site_leads_back_to_it() {
-        const AT: &str = "http://industry.example.org";
-        for path in ["/chat", "/chat/acme-web"] {
-            let got = shell_entries(path, Some("jules"), AT, ["acme-web"], &none, &[], &[]);
-            assert_eq!(
-                drawn(&got),
-                [
-                    ("Industry", "http://industry.example.org/", false),
-                    ("Chat", "http://industry.example.org/chat", true),
-                    (
-                        "acme-web",
-                        "http://industry.example.org/factory/acme-web",
-                        false
-                    ),
-                    ("Room", "http://industry.example.org/room", false),
-                ],
-                "{path}"
-            );
-        }
-        let got = shell_entries(
-            "/acme-web/ticket/1",
-            Some("jules"),
-            AT,
-            ["acme-web"],
-            &none,
-            &[],
-            &[],
-        );
-        assert!(got.iter().all(|e| !e.current), "{got:?}");
-    }
-
-    /// The kept list's menu views join the shell's before the room, by
-    /// their order and then id, `{factory}` as the first factory; a
-    /// view of another place, or one the shell already draws, is left
-    /// out, and the page a view names is marked.
-    #[test]
-    fn the_shell_bar_merges_the_kept_list() {
-        let kept = [
-            menu_view(
-                "rel",
-                "Releases",
-                420,
-                "surface",
-                "/factory/{factory}/releases",
-            ),
-            menu_view(
-                "ms",
-                "Milestones",
-                410,
-                "surface",
-                "/factory/acme-web/milestones",
-            ),
-            menu_view("b", "Board", 410, "surface", "/factory/acme-web/board"),
-            menu_view("again", "acme-web", 5, "surface", "/factory/acme-web"),
-            serde_json::from_value(serde_json::json!({
-                "id": "tab",
-                "title": "A tab",
-                "place": {"kind": "factory-tab", "order": 1},
-                "source": {"kind": "surface", "path": "/tab"},
-                "for": "signed-in",
-            }))
-            .unwrap(),
-        ];
-        let got = shell_entries(
-            "/factory/acme-web/milestones",
-            Some("jules"),
-            "",
-            ["acme-web"],
-            &none,
-            &one_part(&kept),
-            &[],
-        );
-        assert_eq!(
-            drawn(&got),
-            [
-                ("Industry", "/", false),
-                ("Chat", "/chat", false),
-                ("acme-web", "/factory/acme-web", false),
-                ("Board", "/factory/acme-web/board", false),
-                ("Milestones", "/factory/acme-web/milestones", true),
-                ("Releases", "/factory/acme-web/releases", false),
-                ("Room", "/room", false),
-            ]
-        );
-        // With no factory, a view that names one has nothing to name.
-        let got = shell_entries(
-            "/",
-            Some("jules"),
-            "",
-            [],
-            &none,
-            &one_part(&kept[..1]),
-            &[],
-        );
-        assert!(!got.iter().any(|e| e.label == "Releases"), "{got:?}");
-    }
-
-    /// Every part's kept list joins the bar, not one named part's: the
-    /// views of two annexes are drawn as one run by order, a tie by part
-    /// and then id in byte order and never by title (spec 7.2.1, N3), and
-    /// a part with no menu view adds nothing.
-    #[test]
-    fn the_shell_bar_draws_every_parts_kept_list_in_one_order() {
-        let mut kept = one_part(&[
-            menu_view("zz", "A first by title", 420, "surface", "/plant-a/zz"),
-            menu_view("aa", "Plant aa", 420, "surface", "/plant-a/aa"),
-            menu_view("lone", "Plant lone", 405, "surface", "/plant-a/lone"),
-        ]);
-        for v in [
-            menu_view("aa", "Other aa", 420, "surface", "/plant-b/aa"),
-            menu_view("mid", "Other mid", 410, "surface", "/plant-b/mid"),
-        ] {
-            kept.push(("plant-b".to_owned(), v));
-        }
-        kept.push((
-            "Zed".to_owned(),
-            menu_view("x", "Upper part", 420, "surface", "/zed/x"),
-        ));
-        let got = shell_entries(
-            "/plant-b/mid",
-            Some("jules"),
-            "",
-            ["acme-web"],
-            &none,
-            &kept,
-            &[],
-        );
-        assert_eq!(
-            drawn(&got),
-            [
-                ("Industry", "/", false),
-                ("Chat", "/chat", false),
-                ("acme-web", "/factory/acme-web", false),
-                ("Plant lone", "/plant-a/lone", false),
-                ("Other mid", "/plant-b/mid", true),
-                // "Zed" sorts before "plant-a" and "plant-b" in byte order.
-                ("Upper part", "/zed/x", false),
-                ("Plant aa", "/plant-a/aa", false),
-                ("A first by title", "/plant-a/zz", false),
-                ("Other aa", "/plant-b/aa", false),
-                ("Room", "/room", false),
-            ]
-        );
-        // The same views given in another order draw the same run.
-        kept.reverse();
-        let again = shell_entries(
-            "/plant-b/mid",
-            Some("jules"),
-            "",
-            ["acme-web"],
-            &none,
-            &kept,
-            &[],
-        );
-        assert_eq!(drawn(&again), drawn(&got));
-    }
-
-    /// The core's items and the parts' views are one run by number (spec
-    /// 7.2.1, N2): a part's view at 350 stands between Chat (300) and the
-    /// factories (400), one at 50 before Industry (100), one at 1000
-    /// after Room (500).
-    #[test]
-    fn the_shell_bar_slots_a_parts_view_between_the_cores_numbers() {
-        let kept = one_part(&[
-            menu_view("mid", "Plant mid", 350, "surface", "/plant-a/mid"),
-            menu_view("first", "Plant first", 50, "surface", "/plant-a/first"),
-            menu_view("last", "Plant last", 1000, "surface", "/plant-a/last"),
-        ]);
-        let got = shell_entries(
-            "/",
-            Some("jules"),
-            "",
-            ["acme-api", "acme-web"],
-            &none,
-            &kept,
-            &[],
-        );
-        assert_eq!(
-            drawn(&got),
-            [
-                ("Plant first", "/plant-a/first", false),
-                ("Industry", "/", true),
-                ("Chat", "/chat", false),
-                ("Plant mid", "/plant-a/mid", false),
-                ("acme-api", "/factory/acme-api", false),
-                ("acme-web", "/factory/acme-web", false),
-                ("Room", "/room", false),
-                ("Plant last", "/plant-a/last", false),
-            ]
-        );
-    }
-
-    /// A part's view at 400 ties the factories' run: the tie is drawn by
-    /// part and then id in byte order (spec 7.2.1, N3), the core sorting
-    /// as the part `industry`, so `acme` stands before the whole run and
-    /// `plant-a` after it, and within one part the id decides.
-    #[test]
-    fn the_shell_bar_draws_a_tie_with_the_factories_by_part_then_id() {
-        let mut kept = one_part(&[
-            menu_view("b", "Plant b", 400, "surface", "/plant-a/b"),
-            menu_view("a", "Plant a", 400, "surface", "/plant-a/a"),
-        ]);
-        kept.push((
-            "acme".to_owned(),
-            menu_view("z", "Acme z", 400, "surface", "/acme/z"),
-        ));
-        let got = shell_entries(
-            "/",
-            Some("jules"),
-            "",
-            ["acme-api", "acme-web"],
-            &none,
-            &kept,
-            &[],
-        );
-        assert_eq!(
-            drawn(&got),
-            [
-                ("Industry", "/", true),
-                ("Chat", "/chat", false),
-                ("Acme z", "/acme/z", false),
-                ("acme-api", "/factory/acme-api", false),
-                ("acme-web", "/factory/acme-web", false),
-                ("Plant a", "/plant-a/a", false),
-                ("Plant b", "/plant-a/b", false),
-                ("Room", "/room", false),
-            ]
-        );
-    }
-
-    /// A part's view that copies a core item, label and link, never takes
-    /// its place: Chat stays at 300 and is drawn once, though the copy's
-    /// number would put it first; a copy of a factory's entry likewise.
-    #[test]
-    fn the_shell_bar_keeps_a_core_item_where_a_part_copies_it() {
-        let kept = one_part(&[
-            menu_view("chat", "Chat", 50, "surface", "/chat"),
-            menu_view("web", "acme-web", 10, "surface", "/factory/acme-web"),
-        ]);
-        let got = shell_entries("/chat", Some("jules"), "", ["acme-web"], &none, &kept, &[]);
-        assert_eq!(
-            drawn(&got),
-            [
-                ("Industry", "/", false),
-                ("Chat", "/chat", true),
-                ("acme-web", "/factory/acme-web", false),
-                ("Room", "/room", false),
-            ]
-        );
-    }
-
-    /// Spec 7.2.1 lists the core's menu numbers as the shell is built
-    /// (N2): its table is the one `CORE_MENU` makes, row for row, so the
-    /// two cannot drift apart unseen.
-    #[test]
-    fn the_specs_core_menu_numbers_are_the_shells() {
-        const SPEC: &str = include_str!("../../../docs/specs/2026-12-01-ui-layer.md");
-        let mut table = String::from("| Order | Item | Id |\n| --- | --- | --- |\n");
-        for item in &CORE_MENU {
-            table.push_str(&format!(
-                "| `{}` | {} | `{}` |\n",
-                item.order, item.name, item.id
-            ));
-        }
-        // The table stands in a list item, so its lines are indented.
-        let spec: String = SPEC.lines().map(|l| format!("{}\n", l.trim())).collect();
-        assert!(
-            spec.contains(&table),
-            "spec 7.2.1 should list the core's menu as\n{table}"
-        );
-        // The hundreds, in the order drawn, so a part has a gap at each.
-        let orders: Vec<u64> = CORE_MENU.iter().map(|i| i.order).collect();
-        assert_eq!(orders, [100, 200, 300, 400, 500, 600, 700]);
-    }
-
-    /// Releases (600) is a core item after Room (#2104): signed in, one
-    /// entry per factory that offers the page, on the landing site to
-    /// today's Releases view.
-    #[test]
-    fn the_shell_bar_draws_releases_for_the_factories_that_offer_it() {
-        let got = shell_entries("/", Some("jules"), "", ["acme-web"], &offers, &[], &[]);
-        assert_eq!(
-            drawn(&got),
-            [
-                ("Industry", "/", true),
-                ("Chat", "/chat", false),
-                ("acme-web", "/factory/acme-web", false),
-                ("Room", "/room", false),
-                ("Releases", "/factory/acme-web/releases", false),
-            ]
-        );
-        // Two factories: Releases for the one with milestones; off the
-        // landing site it carries the landing's origin.
-        const AT: &str = "http://industry.example.org";
-        let got = shell_entries(
-            "/chat",
-            Some("jules"),
-            AT,
-            ["acme-api", "acme-web"],
-            &offers,
-            &[],
-            &[],
-        );
-        assert_eq!(
-            drawn(&got)[5..],
-            [(
-                "Releases",
-                "http://industry.example.org/factory/acme-web/releases",
-                false
-            )]
-        );
-        // Signed out, it is not drawn.
-        let got = shell_entries("/signin", None, "", ["acme-web"], &offers, &[], &[]);
-        assert!(!got.iter().any(|e| e.label == "Releases"), "{got:?}");
-        // A part's copy of the core's Releases, label and link, is drawn
-        // once, where the core's number puts it.
-        let kept = [menu_view(
-            "releases",
-            "Releases",
-            460,
-            "surface",
-            "/factory/{factory}/releases",
-        )];
-        let got = shell_entries(
-            "/",
-            Some("jules"),
-            "",
-            ["acme-web"],
-            &offers,
-            &one_part(&kept),
-            &[],
-        );
-        let labels: Vec<&str> = got.iter().map(|e| e.label.as_str()).collect();
-        assert_eq!(labels, ["Industry", "Chat", "acme-web", "Room", "Releases"]);
-    }
-
-    /// Both factories have milestones: the core draws Releases for each
-    /// (#2491).
-    fn both_offers(_: &str, offer: Offer) -> Option<OfferedAt> {
-        match offer {
-            Offer::Releases => Some(OfferedAt::Landing),
-        }
-    }
-
-    /// With two factories that have milestones, a part's own Releases
-    /// view replaces the core's Releases item for its factory alone, at
-    /// the core's number, and no factory's Releases is drawn twice or
-    /// dropped: the bar decides a repeated Releases by which factory's
-    /// view it is, not by label and link (#2491).
-    #[test]
-    fn the_shell_bar_draws_one_releases_per_factory_where_a_part_gives_its_own_view() {
-        // The part gives the first factory its own Releases view; the
-        // second has the core's alone.
-        let kept = one_part(&[menu_view(
-            "releases",
-            "Releases",
-            460,
-            "surface",
-            "/factory/{factory}/releases",
-        )]);
-        let got = shell_entries(
-            "/",
-            Some("jules"),
-            "",
-            ["acme-api", "acme-web"],
-            &both_offers,
-            &kept,
-            &[],
-        );
-        assert_eq!(
-            drawn(&got),
-            [
-                ("Industry", "/", true),
-                ("Chat", "/chat", false),
-                ("acme-api", "/factory/acme-api", false),
-                ("acme-web", "/factory/acme-web", false),
-                ("Room", "/room", false),
-                ("Releases", "/factory/acme-api/releases", false),
-                ("acme-web · Releases", "/factory/acme-web/releases", false),
-            ]
-        );
-        // Each factory's Releases is drawn exactly once, and it is the
-        // right one: the part's for the first, the core's for the second.
-        let releases: Vec<(&str, &str)> = got
-            .iter()
-            .filter(|e| e.label.ends_with("Releases"))
-            .map(|e| (e.label.as_str(), e.href.as_str()))
-            .collect();
-        assert_eq!(
-            releases,
-            [
-                ("Releases", "/factory/acme-api/releases"),
-                ("acme-web · Releases", "/factory/acme-web/releases"),
-            ]
-        );
-    }
-
-    /// Of several parts that each give the same factory their own
-    /// Releases view, one item stands in the core's place: the first in
-    /// the run by number, part and id, and no other view of that
-    /// factory's Releases is drawn (#2491).
-    #[test]
-    fn the_shell_bar_draws_one_parts_releases_per_factory() {
-        let mut kept = one_part(&[menu_view(
-            "late",
-            "A Releases",
-            470,
-            "surface",
-            "/factory/acme-api/releases",
-        )]);
-        kept.push((
-            "plant-b".to_owned(),
-            menu_view(
-                "own",
-                "B Releases",
-                460,
-                "surface",
-                "/factory/{factory}/releases",
-            ),
-        ));
-        let got = shell_entries(
-            "/",
-            Some("jules"),
-            "",
-            ["acme-api", "acme-web"],
-            &both_offers,
-            &kept,
-            &[],
-        );
-        let releases: Vec<(&str, &str)> = got
-            .iter()
-            .filter(|e| e.label.ends_with("Releases"))
-            .map(|e| (e.label.as_str(), e.href.as_str()))
-            .collect();
-        assert_eq!(
-            releases,
-            [
-                ("B Releases", "/factory/acme-api/releases"),
-                ("acme-web · Releases", "/factory/acme-web/releases"),
-            ]
-        );
-        // The rest of the bar is untouched: the item stands at the core's
-        // number, after the room, and nothing of its kind before it.
-        let labels: Vec<&str> = got.iter().map(|e| e.label.as_str()).collect();
-        assert_eq!(
-            labels,
-            [
-                "Industry",
-                "Chat",
-                "acme-api",
-                "acme-web",
-                "Room",
-                "B Releases",
-                "acme-web · Releases",
-            ]
-        );
-    }
-
-    /// The core's Releases keeps the host bridge's name, and the bridge
-    /// still offers it while the factory's dashboard is legacy (#2104).
-    #[test]
-    fn the_core_item_and_the_host_bridge_offer_releases_alike() {
-        let names: Vec<&str> = CORE_MENU[5..6].iter().map(|i| i.name).collect();
-        assert_eq!(names, [RELEASES_LABEL]);
-        let answer = bridge_answer(
-            false,
-            Some("http://industry.example.org/factory/acme-web/releases"),
-            0,
-        );
-        let ids: Vec<&str> = answer["menu"]
-            .as_array()
-            .map(|m| m.iter().filter_map(|i| i["id"].as_str()).collect())
-            .unwrap_or_default();
-        assert_eq!(ids, [RELEASES_ITEM]);
-    }
-
-    /// The kept list's views are signed-in views: a signed-out page, and
-    /// the sign-in's page, draw none of them.
-    #[test]
-    fn the_shell_bar_draws_no_kept_view_signed_out_or_on_the_sign_in() {
-        let kept = [menu_view(
-            "ms",
-            "Milestones",
-            10,
-            "surface",
-            "/factory/acme-web/milestones",
-        )];
-        for (path, login) in [
-            ("/", None),
-            ("/factory/acme-web", None),
-            ("/signin", Some("jules")),
-        ] {
-            let got = shell_entries(path, login, "", ["acme-web"], &none, &one_part(&kept), &[]);
-            assert!(
-                !got.iter().any(|e| e.label == "Milestones"),
-                "{path} {got:?}"
-            );
-        }
-        let got = shell_entries(
-            "/",
-            Some("jules"),
-            "",
-            ["acme-web"],
-            &none,
-            &one_part(&kept),
-            &[],
-        );
-        assert!(got.iter().any(|e| e.label == "Milestones"), "{got:?}");
-    }
-
-    /// A kept view's path is a link only when it is a same-site absolute
-    /// path of a surface: a scheme, another host, a backslash, a relative
-    /// path or a plugin's files are left out, on every site's prefix.
-    #[test]
-    fn the_shell_bar_drops_a_kept_view_that_leads_off_the_site() {
-        let bad = [
-            "javascript:alert(1)",
-            "https://elsewhere.example/x",
-            "//elsewhere.example/x",
-            "/\\elsewhere.example/x",
-            "/x\\y",
-            "@elsewhere.example/x",
-            "x/y",
-            "",
-            "/\t/elsewhere.example/x",
-            "/\r/elsewhere.example/x",
-            "/\n/elsewhere.example/x",
-            "/x\ty",
-        ];
-        for path in bad {
-            assert!(!same_site_path(path), "{path}");
-            let kept = [menu_view("v", "Away", 1, "surface", path)];
-            for prefix in ["", "http://industry.example.org"] {
-                let got = shell_entries(
-                    "/",
-                    Some("jules"),
-                    prefix,
-                    ["acme-web"],
-                    &none,
-                    &one_part(&kept),
-                    &[],
-                );
-                assert!(!got.iter().any(|e| e.label == "Away"), "{path:?} {got:?}");
-            }
-        }
-        let plugin = [menu_view("p", "Plugin", 1, "plugin", "/plugin/files")];
-        let got = shell_entries(
-            "/",
-            Some("jules"),
-            "",
-            ["acme-web"],
-            &none,
-            &one_part(&plugin),
-            &[],
-        );
-        assert!(!got.iter().any(|e| e.label == "Plugin"), "{got:?}");
-        assert!(same_site_path("/factory/acme-web/milestones"));
-        let kept = [menu_view("v", "Here", 1, "surface", "/here")];
-        let got = shell_entries(
-            "/",
-            Some("jules"),
-            "http://industry.example.org",
-            [],
-            &none,
-            &one_part(&kept),
-            &[],
-        );
-        assert!(
-            got.iter()
-                .any(|e| e.label == "Here" && e.href == "http://industry.example.org/here"),
-            "{got:?}"
-        );
-    }
-
-    /// The landing table admits the chat's two shapes as its router has
-    /// them: `/chat` and one tab under it, nothing deeper or empty.
-    #[test]
-    fn the_landing_table_admits_the_chat_paths_its_router_serves() {
-        let get = Method::GET;
-        for path in ["/signin", "/room", "/chat", "/chat/acme-web"] {
-            assert!(landing_asked_of_table(&get, path), "{path}");
-        }
-        for path in ["/chat/", "/chat/a/b", "/chat//a", "/room/x"] {
-            assert!(!landing_asked_of_table(&get, path), "{path}");
-        }
-        assert!(!landing_asked_of_table(&Method::POST, "/chat"));
-    }
-
     /// A page's live stream hears of a line that comes while its first block
     /// is made.
     #[tokio::test]
@@ -9128,115 +5487,6 @@ mod tests {
             let frame = tokio::time::timeout(Duration::from_secs(5), body.frame()).await;
             let frame = frame.expect("a block in time").unwrap().unwrap();
             assert_eq!(frame.into_data().unwrap(), want);
-        }
-    }
-
-    const AFAR: IpAddr = IpAddr::V4(std::net::Ipv4Addr::new(192, 0, 2, 7));
-    const HERE: IpAddr = IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);
-
-    #[test]
-    fn domain_is_the_host_after_its_first_label() {
-        assert_eq!(
-            domain_of("industry.example.org").as_deref(),
-            Some("example.org")
-        );
-        assert_eq!(
-            domain_of("chat.Example.org:8490").as_deref(),
-            Some("example.org:8490")
-        );
-        assert_eq!(domain_of("chat"), None);
-        assert_eq!(domain_of("chat."), None);
-        assert_eq!(domain_of("chat.a..b"), None);
-        assert_eq!(domain_of("chat.ex\"ample.org"), None);
-        assert_eq!(domain_of("chat.example.org:80x"), None);
-    }
-
-    #[test]
-    fn no_viewer_from_afar_is_refused() {
-        assert_eq!(mover_of(None, AFAR), Err("X-Viewer is missing"));
-        let v6 = "2001:db8::7".parse().unwrap();
-        assert_eq!(mover_of(None, v6), Err("X-Viewer is missing"));
-    }
-
-    #[test]
-    fn no_viewer_from_this_machine_is_millwright() {
-        assert_eq!(mover_of(None, HERE), Ok(Who::Millwright));
-        assert_eq!(
-            mover_of(None, IpAddr::V6(std::net::Ipv6Addr::LOCALHOST)),
-            Ok(Who::Millwright)
-        );
-    }
-
-    #[test]
-    fn valid_viewer_is_that_window_from_anywhere() {
-        let h = HeaderValue::from_static("w1");
-        assert_eq!(mover_of(Some(&h), AFAR), Ok(Who::Viewer("w1".into())));
-        assert_eq!(mover_of(Some(&h), HERE), Ok(Who::Viewer("w1".into())));
-    }
-
-    #[test]
-    fn bad_viewer_is_refused_even_from_this_machine() {
-        let h = HeaderValue::from_static("not a viewer id");
-        assert_eq!(mover_of(Some(&h), HERE), Err("X-Viewer is not a viewer id"));
-        assert_eq!(mover_of(Some(&h), AFAR), Err("X-Viewer is not a viewer id"));
-        let empty = HeaderValue::from_static("");
-        assert_eq!(
-            mover_of(Some(&empty), HERE),
-            Err("X-Viewer is not a viewer id")
-        );
-    }
-
-    /// The vendored element that frames a plugin's view, as the pinned
-    /// tehas release ships it (#2528).
-    const PLUGIN_VIEW: &[u8] = include_bytes!("../../../vendor/tehas/host/fun/kit/plugin-view.js");
-
-    /// The element that frames a plugin's view is served as the pinned
-    /// tehas release vendors it, byte for byte and under the name of its
-    /// hash, so the shell frames an annex's view with the very channel,
-    /// limits and confirms a factory plugin's view has (#2528).
-    #[test]
-    fn the_plugin_view_element_is_served_as_vendored() {
-        use sha2::Digest;
-        let served = ui::assets::FILES
-            .iter()
-            .find(|a| a.bytes == PLUGIN_VIEW)
-            .expect("plugin-view.js is served");
-        assert_eq!(served.kind, "text/javascript; charset=utf-8");
-        let hash: String = sha2::Sha256::digest(PLUGIN_VIEW)
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
-        assert_eq!(served.path, format!("/plugin-view.{}.js", &hash[..8]));
-        assert!(pages::hashed(served.path), "{}", served.path);
-        let manifest = include_str!("../../../vendor/tehas/host/fun/kit/MANIFEST");
-        let line = format!("file {hash} {} plugin-view.js", PLUGIN_VIEW.len());
-        assert!(manifest.lines().any(|l| l == line), "{line}");
-        // The PIN names where the files came from, in the form the pull
-        // wrote: a commit of the factory, or the tag of a release, bare or
-        // behind a `tag ` word. A release is the one the adapter's own pin
-        // names, for the two move together.
-        let pin = include_str!("../../../vendor/tehas/PIN").trim();
-        if let Some(sha) = pin.strip_prefix("commit ") {
-            assert!(
-                sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_hexdigit()),
-                "a commit PIN names a factory commit: {pin}"
-            );
-        } else {
-            let adapter = include_str!("../../../vendor/tehas-adapter.pin");
-            assert_eq!(
-                adapter.lines().find_map(|l| l.strip_prefix("tag ")),
-                Some(pin.strip_prefix("tag ").unwrap_or(pin)),
-                "the files and the adapter come from one release"
-            );
-        }
-        let text = std::str::from_utf8(PLUGIN_VIEW).unwrap();
-        for limit in [
-            "export const SANDBOX = \"allow-scripts\";",
-            "export const MESSAGE_MAX = 65536;",
-            "export const RATE = 20;",
-            "export const LOAD_MAX = 2000;",
-        ] {
-            assert!(text.contains(limit), "{limit}");
         }
     }
 
@@ -9278,486 +5528,6 @@ mod tests {
             "{}{}",
             String::from_utf8_lossy(&out.stdout),
             String::from_utf8_lossy(&out.stderr)
-        );
-    }
-
-    /// The version the frames of these tests name (#2582).
-    const V: &str = "0123456789abcdef";
-
-    /// A bar for `jules` that frames one plugin view from each of
-    /// `origins`, in that order (#2528), under the version [`V`].
-    fn framing(origins: &[&str]) -> pages::Shell {
-        let entries = origins
-            .iter()
-            .map(|o| {
-                let src = format!("{o}/_v/{V}/plugin/room/dist/view/index.html");
-                pages::MenuEntry {
-                    label: "Room".to_owned(),
-                    href: src.clone(),
-                    current: false,
-                    annex: None,
-                    view: Some(pages::PluginFrame {
-                        name: "room".to_owned(),
-                        origin: (*o).to_owned(),
-                        version: V.to_owned(),
-                        src,
-                        annex: "plant-a".to_owned(),
-                        view: "room".to_owned(),
-                    }),
-                }
-            })
-            .collect();
-        pages::Shell::bar(Some("jules"), entries)
-    }
-
-    /// A bar for `jules` that frames, for each `(origin, name)` of
-    /// `views`, the plugin `name`'s view from its view site `origin`.
-    fn framing_plugins(views: &[(&str, &str)]) -> pages::Shell {
-        let entries = views
-            .iter()
-            .map(|(o, n)| {
-                let src = format!("{o}/_v/{V}/plugin/{n}/dist/view/index.html");
-                pages::MenuEntry {
-                    label: (*n).to_owned(),
-                    href: src.clone(),
-                    current: false,
-                    annex: None,
-                    view: Some(pages::PluginFrame {
-                        name: (*n).to_owned(),
-                        origin: (*o).to_owned(),
-                        version: V.to_owned(),
-                        src,
-                        annex: "plant-a".to_owned(),
-                        view: "main".to_owned(),
-                    }),
-                }
-            })
-            .collect();
-        pages::Shell::bar(Some("jules"), entries)
-    }
-
-    /// The page's policy names in `frame-src` exactly the path of each
-    /// plugin its bar frames, `<origin>/_v/<version>/plugin/<name>/`, each once and in
-    /// one order, and never a bare origin; a bar that frames none leaves
-    /// the policy as it was, with no `frame-src` at all (#2528).
-    #[test]
-    fn the_shell_policy_frames_only_the_plugin_paths_its_bar_frames() {
-        const BASE: &str = "default-src 'self'; script-src 'self'; style-src 'self'; \
-             img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; \
-             base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
-        let plain = pages::Shell::bar(Some("jules"), Vec::new());
-        assert!(!plain.framed);
-        assert_eq!(shell_policy(&plain), BASE);
-        assert_eq!(shell_policy(&plain), POLICY);
-        let one = framing(&["http://obeya-view.tehas"]);
-        assert!(one.framed);
-        assert_eq!(
-            shell_policy(&one),
-            format!("{BASE}; frame-src http://obeya-view.tehas/_v/0123456789abcdef/plugin/room/")
-        );
-        let two = framing_plugins(&[
-            ("https://shop-view.example.org", "till"),
-            ("https://obeya-view.example.org", "room"),
-            ("https://shop-view.example.org", "till"),
-        ]);
-        assert_eq!(
-            shell_policy(&two),
-            format!(
-                "{BASE}; frame-src https://obeya-view.example.org/_v/0123456789abcdef/plugin/room/ \
-                 https://shop-view.example.org/_v/0123456789abcdef/plugin/till/"
-            )
-        );
-        // Two plugins of one view site are two paths, never its origin.
-        let site = framing_plugins(&[
-            ("http://plant-a-view.tehas", "wall"),
-            ("http://plant-a-view.tehas", "room"),
-        ]);
-        let policy = shell_policy(&site);
-        assert_eq!(
-            policy,
-            format!(
-                "{BASE}; frame-src http://plant-a-view.tehas/_v/0123456789abcdef/plugin/room/ \
-                 http://plant-a-view.tehas/_v/0123456789abcdef/plugin/wall/"
-            )
-        );
-        for p in [shell_policy(&one), shell_policy(&two), policy] {
-            let frame = p.split("; ").find_map(|d| d.strip_prefix("frame-src "));
-            for source in frame.unwrap_or_default().split(' ') {
-                assert!(
-                    source.ends_with('/') && source.contains(&format!("/_v/{V}/plugin/")),
-                    "{p}"
-                );
-            }
-        }
-        assert!(HeaderValue::from_str(&shell_policy(&two)).is_ok());
-    }
-
-    /// Whether the url `url` matches the CSP source expression `source`
-    /// of a host and a path, as CSP3 matches a request before any
-    /// redirect (section 6.7.2.12): the same scheme and host, and the
-    /// path's parts equal once percent decoded, the expression's last
-    /// part a prefix when it ends in `/` and the whole path otherwise.
-    fn csp_matches(source: &str, url: &str) -> bool {
-        fn split(u: &str) -> Option<(&str, &str)> {
-            let (scheme, rest) = u.split_once("://")?;
-            let at = rest.find('/').unwrap_or(rest.len());
-            let (host, path) = rest.split_at(at);
-            Some((&u[..scheme.len() + 3 + host.len()], path))
-        }
-        fn decode(part: &str) -> Vec<u8> {
-            let b = part.as_bytes();
-            let mut out = Vec::new();
-            let mut i = 0;
-            while i < b.len() {
-                let hex = b
-                    .get(i + 1..i + 3)
-                    .and_then(|h| std::str::from_utf8(h).ok());
-                match hex
-                    .filter(|_| b[i] == b'%')
-                    .map(|h| u8::from_str_radix(h, 16))
-                {
-                    Some(Ok(v)) => {
-                        out.push(v);
-                        i += 3;
-                    }
-                    _ => {
-                        out.push(b[i]);
-                        i += 1;
-                    }
-                }
-            }
-            out
-        }
-        let (Some((s_origin, s_path)), Some((u_origin, u_path))) = (split(source), split(url))
-        else {
-            return false;
-        };
-        if !s_origin.eq_ignore_ascii_case(u_origin) {
-            return false;
-        }
-        if s_path.is_empty() {
-            return true;
-        }
-        let exact = !s_path.ends_with('/');
-        let mut s_parts: Vec<&str> = s_path.split('/').collect();
-        if !exact {
-            s_parts.pop();
-        }
-        let u_parts: Vec<&str> = u_path.split('/').collect();
-        if s_parts.len() > u_parts.len() || (exact && s_parts.len() != u_parts.len()) {
-            return false;
-        }
-        s_parts
-            .iter()
-            .zip(&u_parts)
-            .all(|(s, u)| decode(s) == decode(u))
-    }
-
-    /// The `frame-src` sources of the page whose bar is `shell`.
-    fn frame_sources(shell: &pages::Shell) -> Vec<String> {
-        let p = shell_policy(shell);
-        p.split("; ")
-            .find_map(|d| d.strip_prefix("frame-src "))
-            .map(|f| f.split(' ').map(str::to_owned).collect())
-            .unwrap_or_default()
-    }
-
-    /// Each view the bar frames is at an address its page's `frame-src`
-    /// lets in, byte for byte from the vouched view's `src`, while another
-    /// plugin's path on the same view site, a path climbing out of the
-    /// plugin's, and one that differs only in case or by an encoded slash
-    /// are not (#2528).
-    #[test]
-    fn a_framed_view_is_let_in_at_its_plugins_path_alone() {
-        let plugins = [vouched_view("room", 450)];
-        let got = shell_entries("/", Some("jules"), "", [], &none, &[], &plugins);
-        let shell = pages::Shell::bar(Some("jules"), got);
-        let sources = frame_sources(&shell);
-        assert_eq!(
-            sources,
-            ["http://plant-a-view.tehas/_v/0123456789abcdef/plugin/room/"]
-        );
-        let src = plugins[0].src();
-        assert!(src.starts_with(&sources[0]), "{src} {sources:?}");
-        let lets_in = |url: &str| sources.iter().any(|s| csp_matches(s, url));
-        assert!(lets_in(&src));
-        assert!(lets_in(
-            "http://plant-a-view.tehas/_v/0123456789abcdef/plugin/room/dist/view/wall.html"
-        ));
-        for url in [
-            "http://plant-a-view.tehas/_v/0123456789abcdef/plugin/wall/dist/view/index.html",
-            "http://plant-a-view.tehas/_v/0123456789abcdef/plugin/roomy/dist/view/index.html",
-            "http://plant-a-view.tehas/_v/0123456789abcdef/plugin/Room/dist/view/index.html",
-            "http://plant-a-view.tehas/_v/0123456789abcdef/plugin/ROOM/dist/view/index.html",
-            "http://plant-a-view.tehas/_v/0123456789abcdef/plugin/",
-            "http://plant-a-view.tehas/",
-            "http://plant-b-view.tehas/_v/0123456789abcdef/plugin/room/dist/view/index.html",
-            "https://plant-a-view.tehas/_v/0123456789abcdef/plugin/room/dist/view/index.html",
-            // Another version of the same plugin, and its plain path.
-            "http://plant-a-view.tehas/_v/fedcba9876543210/plugin/room/dist/view/index.html",
-            "http://plant-a-view.tehas/plugin/room/dist/view/index.html",
-            "http://plant-a-view.tehas/_v/0123456789abcdef/",
-        ] {
-            assert!(!lets_in(url), "{url} {sources:?}");
-        }
-        // CSP3 drops the expression's empty last part, so the folder's own
-        // name without its slash is let in too; the view site serves
-        // nothing there.
-        assert!(lets_in(
-            "http://plant-a-view.tehas/_v/0123456789abcdef/plugin/room"
-        ));
-        // Percent decoded parts are compared, so an encoded letter of the
-        // plugin's own name names its own path; the view site serves no
-        // path holding a percent at all.
-        assert!(lets_in(
-            "http://plant-a-view.tehas/_v/0123456789abcdef/plugin/%72oom/dist/view/index.html"
-        ));
-        // CSP3 compares the decoded parts, so an encoded slash that climbs
-        // out is not let in by the spec; Chrome matches the decoded path by
-        // its prefix and lets it in. The view site refuses every path that
-        // holds a percent (`annex_view`'s plain parts), so it serves
-        // nothing there either way.
-        assert!(!lets_in(
-            "http://plant-a-view.tehas/_v/0123456789abcdef/plugin/room%2F..%2Fwall/dist/view/index.html"
-        ));
-        // Two plugins framed on one page let in both paths and no third.
-        let two = [
-            vouched_view("room", 450),
-            view_lists::PluginView {
-                plugin: "wall".to_owned(),
-                ..vouched_view("main", 460)
-            },
-        ];
-        let got = shell_entries("/", Some("jules"), "", [], &none, &[], &two);
-        let sources = frame_sources(&pages::Shell::bar(Some("jules"), got));
-        assert_eq!(
-            sources,
-            [
-                "http://plant-a-view.tehas/_v/0123456789abcdef/plugin/room/",
-                "http://plant-a-view.tehas/_v/0123456789abcdef/plugin/wall/",
-            ]
-        );
-        for v in &two {
-            assert!(sources.iter().any(|s| v.src().starts_with(s.as_str())));
-        }
-        let third =
-            "http://plant-a-view.tehas/_v/0123456789abcdef/plugin/till/dist/view/index.html";
-        assert!(!sources.iter().any(|s| csp_matches(s, third)));
-    }
-
-    /// A vouched view of an annex's embedded plugin, as the bar takes it.
-    fn vouched_view(id: &str, order: u64) -> view_lists::PluginView {
-        view_lists::PluginView {
-            annex: "plant-a".to_owned(),
-            plugin: "room".to_owned(),
-            id: id.to_owned(),
-            entry: format!("dist/view/{id}.html"),
-            label: "Room".to_owned(),
-            order,
-            origin: "http://plant-a-view.tehas".to_owned(),
-            version: V.to_owned(),
-            page: true,
-        }
-    }
-
-    /// The plugin arm (#2528): a vouched view is framed in its place in
-    /// the run, read only, by its plugin's name from its view site; a
-    /// plant's own plugin view is never drawn, whether the set holds it
-    /// or not; signed out or on the sign-in no plugin view is drawn; with
-    /// no plugin view the bar is the surfaces and the core's, as before.
-    #[test]
-    fn the_shell_bar_frames_a_vouched_plugin_view_and_never_a_plants() {
-        let kept = one_part(&[
-            menu_view("ms", "Milestones", 10, "surface", "/m"),
-            menu_view("room", "Plant room", 20, "plugin", "/plugin/room"),
-            menu_view("ghost", "Ghost", 30, "plugin", "/plugin/ghost"),
-        ]);
-        let plugins = [vouched_view("room", 450)];
-        let got = shell_entries("/", Some("jules"), "", [], &none, &kept, &plugins);
-        let labels: Vec<&str> = got.iter().map(|e| e.label.as_str()).collect();
-        assert_eq!(labels, ["Milestones", "Industry", "Chat", "Room", "Room"]);
-        let framed: Vec<&pages::MenuEntry> = got.iter().filter(|e| e.view.is_some()).collect();
-        assert_eq!(framed.len(), 1, "{got:?}");
-        assert_eq!(
-            framed[0].href,
-            "http://plant-a-view.tehas/_v/0123456789abcdef/plugin/room/dist/view/room.html"
-        );
-        assert!(!framed[0].current);
-        assert_eq!(
-            framed[0].view,
-            Some(pages::PluginFrame {
-                name: "room".to_owned(),
-                origin: "http://plant-a-view.tehas".to_owned(),
-                version: V.to_owned(),
-                src:
-                    "http://plant-a-view.tehas/_v/0123456789abcdef/plugin/room/dist/view/room.html"
-                        .to_owned(),
-                annex: "plant-a".to_owned(),
-                view: "room".to_owned(),
-            })
-        );
-        // The vouched view sits between the factories' 400 and the room's 500.
-        let at = got.iter().position(|e| e.view.is_some()).unwrap();
-        assert_eq!(got[at + 1].href, P_ROOM);
-        for (path, login) in [("/", None), (P_SIGNIN, Some("jules"))] {
-            let got = shell_entries(path, login, "", [], &none, &kept, &plugins);
-            assert!(got.iter().all(|e| e.view.is_none()), "{path} {got:?}");
-        }
-        let surfaces = shell_entries("/", Some("jules"), "", [], &none, &kept, &[]);
-        assert!(surfaces.iter().all(|e| e.view.is_none()), "{surfaces:?}");
-        assert_eq!(
-            surfaces
-                .iter()
-                .map(|e| e.label.as_str())
-                .collect::<Vec<_>>(),
-            ["Milestones", "Industry", "Chat", "Room"]
-        );
-        // Two views of one plugin are told apart by their ids.
-        let two = [vouched_view("room", 450), vouched_view("wall", 460)];
-        let got = shell_entries("/", Some("jules"), "", [], &none, &[], &two);
-        let framed: Vec<&str> = got
-            .iter()
-            .filter(|e| e.view.is_some())
-            .map(|e| e.label.as_str())
-            .collect();
-        assert_eq!(framed, ["Room · room", "Room · wall"]);
-    }
-
-    /// Two plugins of one annex that name a view by one id, at one
-    /// number and with one label, give two frames and two entries, ordered
-    /// by the plugin's name whatever order they came in (#2528).
-    #[test]
-    fn the_shell_bar_keeps_two_plugins_views_of_one_id() {
-        let view = |plugin: &str| view_lists::PluginView {
-            plugin: plugin.to_owned(),
-            entry: "dist/view/index.html".to_owned(),
-            ..vouched_view("main", 450)
-        };
-        let plugins = [view("wall"), view("room")];
-        let got = shell_entries("/", Some("jules"), "", [], &none, &[], &plugins);
-        let framed: Vec<&str> = got
-            .iter()
-            .filter(|e| e.view.is_some())
-            .map(|e| e.href.as_str())
-            .collect();
-        assert_eq!(
-            framed,
-            [
-                "http://plant-a-view.tehas/_v/0123456789abcdef/plugin/room/dist/view/index.html",
-                "http://plant-a-view.tehas/_v/0123456789abcdef/plugin/wall/dist/view/index.html",
-            ]
-        );
-    }
-
-    /// The bar draws a framed view as the element, with the element's
-    /// script and no driver, and a bar that frames none loads no script.
-    #[test]
-    fn the_shell_bar_draws_the_element_with_its_script_and_no_driver() {
-        let page = pages::room(Some(&framing(&["http://obeya-view.tehas"])));
-        assert!(
-            page.contains(&format!(
-                "<tehas-plugin-view class=\"shell-nav-view\" name=\"room\" \
-                 src=\"http://obeya-view.tehas/_v/0123456789abcdef/plugin/room/dist/view/index.html\" \
-                 data-annex=\"plant-a\" view=\"room\" theme=\"{}\" locale=\"{}\" \
-                 aria-label=\"Room\"></tehas-plugin-view>",
-                pages::VIEW_THEME,
-                pages::VIEW_LOCALE
-            )),
-            "{page}"
-        );
-        let script = format!(
-            "<script type=\"module\" src=\"{}\"></script>",
-            ui::assets::PLUGIN_VIEW_JS
-        );
-        assert_eq!(page.matches(&script).count(), 1, "{page}");
-        assert!(!page.contains("driver"), "{page}");
-        let plain = pages::room(Some(&pages::Shell::bar(Some("jules"), Vec::new())));
-        assert!(!plain.contains("plugin-view"), "{plain}");
-    }
-
-    /// A ticket page on a host site, whose bar may frame a view and say that
-    /// something may be missing, names no file that the site does not serve, nor
-    /// does a script of it import one.
-    #[test]
-    fn a_host_site_serves_every_file_its_page_names() {
-        let mut shell = framing(&["http://obeya-view.tehas"]);
-        shell.waiting = true;
-        let page = pages::ticket_at(
-            pages::TicketHome::Host,
-            "acme-web",
-            9,
-            Some("jules"),
-            Some(&shell),
-        );
-        let is_file = |p: &str| {
-            [".js", ".css", ".svg", ".woff2"]
-                .iter()
-                .any(|e| p.ends_with(e))
-        };
-        let mut named: Vec<String> = ["src=\"", "href=\""]
-            .iter()
-            .flat_map(|by| page.split(by).skip(1))
-            .filter_map(|rest| rest.split('"').next())
-            .filter(|p| p.starts_with('/') && is_file(p))
-            .map(str::to_owned)
-            .collect();
-        for of_the_bar in ["/page-seen.", "/plugin-view.", "/shell-relay."] {
-            assert!(named.iter().any(|p| p.starts_with(of_the_bar)), "{named:?}");
-        }
-        let mut seen = BTreeSet::new();
-        while let Some(path) = named.pop() {
-            if !seen.insert(path.clone()) {
-                continue;
-            }
-            let (_, bytes) =
-                host_site_file(&path).unwrap_or_else(|| panic!("{path} is not served"));
-            if !path.ends_with(".js") {
-                continue;
-            }
-            let (folder, _) = path.rsplit_once('/').unwrap();
-            let script = std::str::from_utf8(bytes).unwrap();
-            for by in ["from \"./", "import \"./", "import(\"./"] {
-                let imports = script.split(by).skip(1);
-                let imports = imports.filter_map(|rest| rest.split('"').next());
-                named.extend(imports.map(|file| format!("{folder}/{file}")));
-            }
-        }
-        assert!(seen.len() > 12, "{seen:?}");
-    }
-
-    /// The bar tells each framed view the annex its relay names, its view,
-    /// the theme and the locale, and no factory, as the bar is no
-    /// factory's; it loads the relay with the element, and hands the
-    /// element nothing of the person (#2586, #2587).
-    #[test]
-    fn the_shell_bar_tells_each_framed_view_its_context_and_gives_it_the_relay() {
-        let plugins = [vouched_view("room", 450)];
-        let entries = shell_entries("/", Some("jules"), "", [], &none, &[], &plugins);
-        let page = pages::room(Some(&pages::Shell::bar(Some("jules"), entries)));
-        let element = format!(
-            "<tehas-plugin-view class=\"shell-nav-view\" name=\"room\" \
-             src=\"http://plant-a-view.tehas/_v/0123456789abcdef/plugin/room/dist/view/room.html\" \
-             data-annex=\"plant-a\" view=\"room\" theme=\"{}\" locale=\"{}\" \
-             aria-label=\"Room from plant-a\"></tehas-plugin-view>",
-            pages::VIEW_THEME,
-            pages::VIEW_LOCALE
-        );
-        assert!(page.contains(&element), "{page}");
-        let relay = format!(
-            "<script type=\"module\" src=\"{}\"></script>",
-            crate::ui::assets::SHELL_RELAY_WIRE_JS
-        );
-        assert_eq!(page.matches(&relay).count(), 1, "{page}");
-        assert!(!page.contains(" part="), "{page}");
-        let plain = pages::room(Some(&pages::Shell::bar(Some("jules"), Vec::new())));
-        assert!(
-            !plain.contains(crate::ui::assets::SHELL_RELAY_WIRE_JS),
-            "{plain}"
-        );
-        // The theme is the one the pages load, by its file's name.
-        assert_eq!(
-            format!("theme-{}.css", pages::VIEW_THEME),
-            site::theme::THEME_NAME
         );
     }
 }

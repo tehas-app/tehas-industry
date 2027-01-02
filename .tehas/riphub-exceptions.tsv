@@ -24,35 +24,34 @@ package	count	ticket	why
 
 (root files)	244	tehas-app/tehas-industry#2814	retired.names lists the retired GitHub client's old names so the check can refuse them, AGENTS.md links the standard on github.com and names the gh commands agents may and may not run, and deny.toml reads the advisory database and the crates.io index from github.com.
 .tehas	119	tehas-app/tehas-industry#2814	The architecture limits name GitHub's REST paths, hosts and gh words to hold them to the adapter's one place, the allowlist and the ceiling name what they count, and tehas.toml and a schema template give the github.com URLs of the standard and the schemas.
-api	74	tehas-app/tehas-industry#2936	The OpenAPI text says when GitHub could not answer, the 2.2 surface lists the industry github command, and the catalog ids are github.com URLs of the repository.
+api	92	tehas-app/tehas-industry#2936	The OpenAPI text says when GitHub could not answer, the 2.2 surface lists the industry github command, and the catalog ids are github.com URLs of the repository. The 2.4 surface lists it too.
 crates/decision	2	tehas-app/tehas-industry#2937	Two doc comments say what GitHub reports about a pull request while it is still computing.
 crates/factory-api	28	tehas-app/tehas-industry#2937	Doc comments, usage texts and test fixtures say what GitHub answers and use github.com issue URLs and the github adapter name as sample data.
 crates/files	2	tehas-app/tehas-industry#2937	The crate description and its module doc name the GitHub adapter as one user of its lock and atomic write.
-crates/gateway	755	tehas-app/tehas-industry#2937	The gateway's adapter holds github.com's own API paths, hosts, app token mint and GraphQL field names, and its tests and recorded fixtures hold github.com answers.
-crates/industry	80	tehas-app/tehas-industry#2937	The host CLI still has the industry github command and its help, and om and its tests say when GitHub is reached or does not answer.
-crates/industry-host	400	tehas-app/tehas-industry#2934	The industry github setup and check code reads the app's settings and parses github.com remotes, and its tests check the old GITHUB and GH_TOKEN names that the upgrade and the credentials read and refuse.
+crates/gateway	781	tehas-app/tehas-industry#2937	The gateway's adapter holds github.com's own API paths, hosts, app token mint and GraphQL field names, and its tests and recorded fixtures hold github.com answers.
+crates/industry	81	tehas-app/tehas-industry#2937	The host CLI still has the industry github command and its help, and om and its tests say when GitHub is reached or does not answer.
+crates/industry-host	406	tehas-app/tehas-industry#2934	The industry github setup and check code reads the app's settings and parses github.com remotes, and its tests check the old GITHUB and GH_TOKEN names that the upgrade and the credentials read and refuse.
 crates/industry-loop	31	tehas-app/tehas-industry#2937	Doc comments and tests say what GitHub answered and use github.com issue links and the github settings field as sample data.
 crates/mcp	1	tehas-app/tehas-industry#2937	One doc comment says a factory is stopped from GitHub's labels.
-crates/millwright	444	tehas-app/tehas-industry#2934	Millwright still names its forge handle and stop kind gh, its release and audit code and tests record calls through gh, and doc comments say what GitHub answers.
+crates/millwright	445	tehas-app/tehas-industry#2934	Millwright still names its forge handle and stop kind gh, its release and audit code and tests record calls through gh, and doc comments say what GitHub answers.
 crates/port-site	10	tehas-app/tehas-industry#2937	The port reads github.com as an entry's host, its comments state GitHub's own facts such as no milestone 0, and tests use bot logins of the form slug[bot].
-crates/provision	262	tehas-app/tehas-industry#2932	Provisioning gives a factory the adapter's GitHub App and its key and reads releases from GitHub, and its tests feed 2.1's GH_TOKEN env lines, github.com settings URLs and app pages.
+crates/provision	272	tehas-app/tehas-industry#2932	Provisioning gives a factory the adapter's GitHub App and its key and reads releases from GitHub, and its tests feed 2.1's GH_TOKEN env lines, github.com settings URLs and app pages. The tests of the patch line name the plugin github.
 crates/queue	86	tehas-app/tehas-industry#2937	Doc comments say the queue reads labels and changes as GitHub keeps them, and tests use bot logins of the form slug[bot].
 crates/redact	35	tehas-app/tehas-industry#2937	The redactor finds GitHub token shapes such as ghs_ and ghp_ and GITHUB_TOKEN lines, and its corpus and tests hold samples of them.
 crates/sandbox	42	tehas-app/tehas-industry#2937	Who may enter a sandbox is decided by a GitHub login, and the doc comments and tests say so.
-crates/service-containers	111	tehas-app/tehas-industry#2932	The workshop container's setup takes away 2.1's gh logins and the old GitHub client id secret, and its tests check that.
-crates/settings	305	tehas-app/tehas-industry#2937	Settings still read the older INDUSTRY_GITHUB keys and the github table with a notice, and its tests hold github.com URLs and those old names.
-crates/testing	71	tehas-app/tehas-industry#2937	The test helpers write to GitHub Actions' step summary, tests read the .github workflows and hold what they set and run, and a test checks that no test serves a fake GitHub of its own.
+crates/service-containers	116	tehas-app/tehas-industry#2932	The workshop container's setup takes away 2.1's gh logins and the old GitHub client id secret, and its tests check that. The list of pi-rukas that the tests hold has its github.com addresses.
+crates/settings	307	tehas-app/tehas-industry#2937	Settings still read the older INDUSTRY_GITHUB keys and the github table with a notice, and its tests hold github.com URLs and those old names.
+crates/testing	77	tehas-app/tehas-industry#2937	The test helpers write to GitHub Actions' step summary, tests read the .github workflows and hold what they set and run, and a test checks that no test serves a fake GitHub of its own.
 crates/ticket-text	54	tehas-app/tehas-industry#2937	The neutral text tests feed github.com issue URLs in many shapes to the ticket text parser.
-crates/workshop	756	tehas-app/tehas-industry#2937	The workshop's pages and tests still say what is made on GitHub and use github.com issue and pull request links and the GitHub sign-in as sample data.
-crates/workshop-auth	53	tehas-app/tehas-industry#2937	A signed-in person is a GitHub login with a gho_ token, and the doc comments and tests say so.
+crates/workshop	736	tehas-app/tehas-industry#2937	The workshop's pages and tests still say what is made on GitHub and use github.com issue and pull request links and the GitHub sign-in as sample data.
+crates/workshop-auth	12	tehas-app/tehas-industry#2937	A signed-in person is a GitHub login with a gho_ token, and the doc comments and tests say so.
 crates/workshop-sessions	131	tehas-app/tehas-industry#2937	An ask offers GitHub issue and pull request URLs as buttons, and its tests feed github.com links and gh command lines.
-crates/workshop-sync	444	tehas-app/tehas-industry#2934	workshop-sync still names its forge handle gh and calls through it, reads GitHub's GraphQL field names such as blockedBy, and its fixtures and tests hold github.com answers.
+crates/workshop-sync	447	tehas-app/tehas-industry#2934	workshop-sync still names its forge handle gh and calls through it, reads GitHub's GraphQL field names such as blockedBy, and its fixtures and tests hold github.com answers.
 crates/xtask	175	tehas-app/tehas-industry#2937	The hop from 2.1 and 2.2 runs signed releases against a made-up GitHub that answers as the real one does; the texts say how GitHub's Refused outcome maps to an HTTP status, and a test writes to GitHub Actions' step summary.
 deploy	88	tehas-app/tehas-industry#2936	The deploy guide names the older INDUSTRY_GITHUB keys, which are still read, GH_TOKEN and github.com, and the service units say when millwright touches GitHub.
-docs	428	tehas-app/tehas-industry#2936	The contract, the architecture page and the 2.0 upgrade page name GitHub, the industry github command and the Gh names for their own facts and history.
+docs	424	tehas-app/tehas-industry#2936	The contract, the architecture page and the 2.0 upgrade page name GitHub, the industry github command and the Gh names for their own facts and history.
 docs/gateway-check	1	tehas-app/tehas-industry#2814	The gateway check notes name the ghcr.io registry the LiteLLM image is pulled from.
-prototype	45	tehas-app/tehas-industry#2936	The prototype's page and its scenarios show Sign in with GitHub and github.com links, and its package lock records the github.com links its packages publish.
-scripts	29	tehas-app/tehas-industry#2814	The architecture check names the standard's github.com URL, reads the .github workflows and holds the github rest paths check, and the tarball fetch writes GITHUB_ENV.
+scripts	39	tehas-app/tehas-industry#2814	The architecture check names the standard's github.com URL, reads the .github workflows and holds the github rest paths check, and the tarball fetch writes GITHUB_ENV. verify.sh and its test read GITHUB_ACTIONS.
 skills/millwright	16	tehas-app/tehas-industry#2814	The millwright skill names .github paths, bot logins of the form slug[bot], GraphQL field names and GH_ variables in its setup notes and parks.
 skills/millwright-audit	2	tehas-app/tehas-industry#2814	The audit skill says how github.com's search reads words and that a run gets no GH_ or GITHUB_ variable.
 skills/millwright-brainstorm	1	tehas-app/tehas-industry#2814	The brainstorm skill says a run may not touch anything under .github.

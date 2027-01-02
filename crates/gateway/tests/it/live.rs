@@ -253,6 +253,32 @@ fn the_file_has_the_agreed_shape() {
     );
 }
 
+/// The file reads back as what was written, in the types it was written from.
+#[test]
+fn the_file_reads_back_as_written() {
+    let at = Utc.with_ymd_and_hms(2026, 11, 1, 12, 0, 5).unwrap();
+    let mut row = row("alice", "main", "m", 3);
+    row.project = Some("acme-web".to_owned());
+    let seconds = live::Seconds {
+        end: "2026-11-01T12:00:04Z".to_owned(),
+        rows: vec![live::SecondsRow {
+            caller: "acme-web".to_owned(),
+            project: None,
+            pool: "main".to_owned(),
+            model: "-".to_owned(),
+            tokens: vec![0, 7],
+        }],
+    };
+    let records = Health {
+        lost: 2,
+        ..Health::default()
+    };
+    let text = live::render(at, std::slice::from_ref(&row), &seconds, &records);
+    let file = live::read(&text).unwrap();
+    assert_eq!((file.at, file.in_flight), (at, vec![row]));
+    assert_eq!((file.seconds, file.records), (Some(seconds), Some(records)));
+}
+
 #[test]
 fn nothing_in_flight_is_an_empty_list() {
     let at = Utc.with_ymd_and_hms(2026, 11, 1, 12, 0, 5).unwrap();

@@ -184,11 +184,15 @@ pub fn observe(
 ) -> Watch {
     let mut w = prev.clone();
 
-    let cycles: BTreeSet<(u64, Option<Seconds>)> = status
+    let mut cycles: BTreeSet<(u64, Option<Seconds>)> = status
         .running
         .iter()
         .map(|r| (r.issue, r.since.map(|t| t.timestamp())))
         .collect();
+    // A cycle not in a list that is not whole has not ended by that.
+    if !status.lists_every_cycle() {
+        cycles.extend(prev.cycles.iter().copied());
+    }
     if prev.seen {
         let started: Vec<&(u64, Option<Seconds>)> = cycles.difference(&prev.cycles).collect();
         let ended: Vec<&(u64, Option<Seconds>)> = prev.cycles.difference(&cycles).collect();
@@ -238,7 +242,7 @@ pub fn observe(
         status.hold.as_ref().map(|h| h.why.as_str()),
         status.running.as_slice(),
     ) {
-        (Some("slice"), [one]) if waiting > 0 => {
+        (Some("slice"), [one]) if waiting > 0 && status.lists_every_cycle() => {
             let cycle = one.since.map(|t| t.timestamp());
             let since = match prev.alone {
                 Some(a) if a.issue == one.issue && a.cycle == cycle => a.since,

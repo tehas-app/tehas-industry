@@ -1,5 +1,5 @@
 //! `cargo xtask hop`: what a host's released program and this tree make of
-//! the same settings and state, in three hops.
+//! the same settings and state, in four hops.
 //!
 //! From 2.0: the released 2.0 program reads the settings of each state of
 //! deploy/README.md, "Obeya from 2.0" (#2335), as the guide says it does.
@@ -12,6 +12,15 @@
 //!
 //! From 2.2 ([`from_2_2`]): the same with the released 2.2 programs and two
 //! factories, with cuts on the way, and then back to 2.2 and forward again.
+//!
+//! From 2.3 ([`from_2_3`]): the same host with the released 2.3 programs, the
+//! release's own Interface program among them, and back and forward again.
+//!
+//! In those three this tree's workshop has its sockets handed over and the
+//! Interface's program answers people, as on a host ([`units`]). So has 2.3's. The
+//! workshop of an older release answers people itself. That takes a sandbox of `bwrap`.
+//! Where there is none, those three are not run: each says so in a line that begins with SKIPPED, and
+//! that is no failure, unless `MW_REQUIRE_SANDBOX=1` makes it one.
 //!
 //! The hops run side by side, each in a folder of its own and on ports of its
 //! own, and what one says is printed in one piece when it has ended. This
@@ -30,7 +39,7 @@
 //! and with nothing kept, it fails and says why: the step never passes
 //! unrun, and the no-network path has a test of its own.
 
-// A person's browser at the made-up host of the hops from 2.1 and 2.2.
+// A person's browser at the made-up host of the hops from 2.1, 2.2 and 2.3.
 mod browser;
 // The made-up adapter host the workshops of those hops reach.
 mod fake_adapter;
@@ -38,8 +47,11 @@ mod fake_adapter;
 mod fake_github;
 mod from_2_1;
 mod from_2_2;
-// The made-up host of the hops from 2.1 and 2.2, and the programs on it.
+mod from_2_3;
+// The made-up host of the hops from 2.1, 2.2 and 2.3, and the programs on it.
 mod host;
+// What stands round the workshop of this tree and of 2.3 there: its sockets and the Interface's program.
+mod units;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -102,6 +114,21 @@ const HEX_2_2: [(&str, &str); 2] = [
     ),
 ];
 
+/// The release a host on 2.3 runs: v2.3.6, signed, with the sums that its two
+/// `tehas-industry-v2.3.6-linux-<arch>.tar.gz.sha256` files hold, as
+/// [`HEX_2_1`] has them of v2.1.0. The Interface's program is in the same tarball.
+/// After changing them, run `cargo xtask hop 2.3`.
+const HEX_2_3: [(&str, &str); 2] = [
+    (
+        "x86_64",
+        "84386f6b4bd35d6d9d9bd07631effc348067982b0f8c1e07bf045f5a90015a82",
+    ),
+    (
+        "aarch64",
+        "24f7993a95bb594d1506bf628dc23f1efffcfacff7782f02fb5e7913dbd148dd",
+    ),
+];
+
 fn release_2_0() -> Release {
     Release {
         tag: "v2.0.0",
@@ -123,6 +150,13 @@ fn release_2_2() -> Release {
     }
 }
 
+fn release_2_3() -> Release {
+    Release {
+        tag: "v2.3.6",
+        sums: HEX_2_3.map(|(a, s)| (a, s.to_owned())),
+    }
+}
+
 /// The guide's states, as settings repositories.
 const FIXTURES: &str = "crates/settings/tests/fixtures/obeya-from-2.0";
 
@@ -137,7 +171,7 @@ const STATES: [(&str, i32, &str); 4] = [
 ];
 
 /// The hops, by the names `which` takes.
-pub const HOPS: [&str; 3] = ["2.0", "2.1", "2.2"];
+pub const HOPS: [&str; 4] = ["2.0", "2.1", "2.2", "2.3"];
 
 /// The hops that `which` names, or all of [`HOPS`]: one line for each release
 /// and each thing checked, then Err naming what was not as it should be. A hop
@@ -146,10 +180,26 @@ pub fn run(which: &[&str]) -> Result<(), String> {
     let root = xtask::root();
     clear_left(&cache()?)?;
     let tree = Tree::default();
-    let asked: Vec<(&str, Release, Hop)> = [
-        (HOPS[0], release_2_0(), states as Hop),
-        (HOPS[1], release_2_1(), from_2_1::run as Hop),
-        (HOPS[2], release_2_2(), from_2_2::run as Hop),
+    let asked: Vec<(&str, Release, Needs, Hop)> = [
+        (HOPS[0], release_2_0(), nothing as Needs, states as Hop),
+        (
+            HOPS[1],
+            release_2_1(),
+            units::sandbox as Needs,
+            from_2_1::run as Hop,
+        ),
+        (
+            HOPS[2],
+            release_2_2(),
+            units::sandbox_and_address as Needs,
+            from_2_2::run as Hop,
+        ),
+        (
+            HOPS[3],
+            release_2_3(),
+            units::sandbox_and_address as Needs,
+            from_2_3::run as Hop,
+        ),
     ]
     .into_iter()
     .filter(|(name, ..)| which.is_empty() || which.contains(name))
@@ -158,13 +208,20 @@ pub fn run(which: &[&str]) -> Result<(), String> {
     std::thread::scope(|s| {
         let hops: Vec<_> = asked
             .iter()
-            .map(|(name, release, hop)| {
+            .map(|(name, release, needs, hop)| {
                 let said = Said::default();
                 let (to, root, tree) = (said.clone(), &root, &tree);
                 (
                     *name,
                     said,
-                    s.spawn(move || one(root, name, release, *hop, tree, &to)),
+                    s.spawn(move || match lacks(*needs) {
+                        Err(why) => Err(format!("FAIL the hop from {name}: {why}")),
+                        Ok(None) => one(root, name, release, *hop, tree, &to),
+                        Ok(Some(why)) => {
+                            let must = std::env::var("MW_REQUIRE_SANDBOX");
+                            skipped(name, &why, must.as_deref() == Ok("1"), &to)
+                        }
+                    }),
                 )
             })
             .collect();
@@ -181,6 +238,36 @@ pub fn run(which: &[&str]) -> Result<(), String> {
     } else {
         Err(wrong.join("\n"))
     }
+}
+
+/// What a hop needs and this machine lacks, if anything, tried in a new folder.
+/// Err: it could not be tried, which is a failure and no lack.
+type Needs = fn(&Path) -> Result<Option<String>, String>;
+
+fn nothing(_: &Path) -> Result<Option<String>, String> {
+    Ok(None)
+}
+
+/// What of `needs` this machine lacks.
+fn lacks(needs: Needs) -> Result<Option<String>, String> {
+    let tried = fresh(&cache()?, "run")?;
+    let had = needs(&tried);
+    let _ = std::fs::remove_dir_all(&tried);
+    had
+}
+
+/// The end of the hop from `name` that is not run, since this machine lacks what
+/// `why` says: one line, and a failure where the sandbox `must` be there.
+fn skipped(name: &str, why: &str, must: bool, said: &Said) -> Result<(), String> {
+    if must {
+        return Err(format!(
+            "FAIL the hop from {name} cannot run here, and MW_REQUIRE_SANDBOX=1: {why}"
+        ));
+    }
+    said.line(&format!(
+        "SKIPPED the hop from {name}, nothing of it was run: {why}"
+    ));
+    Ok(())
 }
 
 /// One hop with its release, from the download on, and how long it took.
@@ -456,6 +543,7 @@ fn copy(from: &Path, to: &Path) -> Result<(), String> {
 mod tests {
     use super::{
         Release, Said, System, checked, clear_left, files, fresh, kept_at, make, read, release_2_1,
+        skipped,
     };
     use std::path::PathBuf;
 
@@ -497,6 +585,19 @@ mod tests {
         let mode = std::fs::metadata(&a).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o700);
         std::fs::remove_dir_all(&p).unwrap();
+    }
+
+    /// A hop that is not run says so by its name and why, in one line and no `ok`,
+    /// and fails where the sandbox must be there.
+    #[test]
+    fn a_hop_that_cannot_run_is_skipped_by_name_or_fails() {
+        let said = Said::default();
+        assert_eq!(skipped("2.1", "no bwrap", false, &said), Ok(()));
+        let line = "SKIPPED the hop from 2.1, nothing of it was run: no bwrap\n";
+        assert_eq!(said.all(), line);
+        let why = skipped("2.1", "no bwrap", true, &said).unwrap_err();
+        assert!(why.starts_with("FAIL the hop from 2.1") && why.contains("no bwrap"));
+        assert_eq!(said.all(), line);
     }
 
     /// What a killed run left goes, and nothing else: not a run that goes on,

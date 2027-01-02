@@ -221,6 +221,21 @@ async fn a_factory_the_pool_does_not_hold_has_no_place() {
     assert_eq!(said, "other is in no pool of this industry.");
 }
 
+/// A factory that could not read all of its cycles may run more than it lists, so the pool may be
+/// full.
+#[tokio::test]
+async fn a_pool_with_cycles_unread_places_nothing() {
+    let line = Line::of(&["acme"], 2);
+    line.get("acme").lose_cycles();
+    let r = place_on(&line, 4, "acme", &alice(), &mut Rescues::default()).await;
+    assert_eq!(
+        wait_line(r),
+        "The room in acme's pool cannot be read now: acme did not say all of its cycles."
+    );
+    let calls = line.get("acme").calls();
+    assert!(calls.iter().all(|c| c.args[0] != "session"));
+}
+
 #[tokio::test]
 async fn a_pool_that_cannot_be_read_places_nothing() {
     let line = Line::of(&["acme"], 2);

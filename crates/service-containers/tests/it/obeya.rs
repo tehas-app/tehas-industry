@@ -13,7 +13,7 @@ use provision::{Op, Service, Times};
 use ring::signature::KeyPair as _;
 use serde_json::json;
 use service_containers::obeya;
-use service_containers::workshop::{self, ANNEX_VIEW_SET, ANNEX_VIEWS, SERVED_BY, ServedBy, Stop};
+use service_containers::workshop::{self, ANNEX_VIEW_SET, ANNEX_VIEWS, Stop};
 use service_containers::{
     ANNEX_ANSWER_RETRIES, AnnexPair, annex_clear_view, annex_names_problems, annex_releases,
 };
@@ -60,7 +60,7 @@ const SERVED: &[(&str, &str)] = &[
 /// samples tehas-obeya reads are written with this table, as
 /// `industry annex apply obeya` writes it from `industry::SERVED_APIS`.
 const SERVED_NOW: &[(&str, &str)] = &[
-    ("obeya", "2.3"),
+    ("obeya", "2.4"),
     ("view-list", "2.0"),
     ("a2ui", "2.0"),
     ("gateway", "2.0"),
@@ -701,10 +701,24 @@ fn a_kept_sha256_changed_since_is_downloaded_again() {
     );
 }
 
+/// Whether `call` asks no more than whether the workshop is handed its sockets,
+/// which an apply does before it asks for the release.
+fn looks_for_the_workshop(call: &provision::Call) -> bool {
+    let on = provision::Target::Service(Service::Workshop);
+    let file = "/etc/systemd/system/industry-workshop.service.d/interface.conf";
+    match call {
+        provision::Call::State(at) => *at == on,
+        provision::Call::Exec(at, run, None) => {
+            *at == on && run.cmd.program() == "test" && run.cmd.args() == ["-e", file]
+        }
+        _ => false,
+    }
+}
+
 fn refused_before_any_container(f: &Fake, w: &World) -> String {
     let got = run(f, w);
     let calls = f.port().calls();
-    assert!(calls.is_empty(), "{calls:#?}");
+    assert!(calls.iter().all(looks_for_the_workshop), "{calls:#?}");
     match got {
         Err(Stop::Failed(e)) => e,
         other => panic!("not refused as a failure: {other:?}"),
@@ -892,7 +906,10 @@ fn a_release_that_declares_nothing_is_refused_as_a_setting_before_any_container(
         common::well_host(&f, &SUITE, ADDRESS);
         let got = run(&f, &w);
         let calls = f.port().calls();
-        assert!(calls.is_empty(), "{what}: {calls:#?}");
+        assert!(
+            calls.iter().all(looks_for_the_workshop),
+            "{what}: {calls:#?}"
+        );
         let e = match got {
             Err(Stop::Settings(e)) => e,
             other => panic!("{what}: not refused as a setting: {other:?}"),
@@ -936,7 +953,7 @@ fn a_release_that_declares_nothing_is_refused_before_its_files_are_asked_for() {
         other => panic!("not refused as a setting: {other:?}"),
     }
     let calls = f.port().calls();
-    assert!(calls.is_empty(), "{calls:#?}");
+    assert!(calls.iter().all(looks_for_the_workshop), "{calls:#?}");
     assert_eq!(downloads(&f), 0);
     assert!(
         !w.kept().exists(),
@@ -1012,7 +1029,7 @@ fn misfit_refused(name: &str) -> String {
     fresh(&f);
     let got = run(&f, &w);
     let calls = f.port().calls();
-    assert!(calls.is_empty(), "{calls:#?}");
+    assert!(calls.iter().all(looks_for_the_workshop), "{calls:#?}");
     assert!(!w.kept().join("bin").exists());
     match got {
         Err(Stop::Settings(e)) => e,
@@ -1064,7 +1081,7 @@ fn a_release_that_does_not_fit_downloads_no_tarball() {
         other => panic!("not refused as a setting: {other:?}"),
     }
     let calls = f.port().calls();
-    assert!(calls.is_empty(), "{calls:#?}");
+    assert!(calls.iter().all(looks_for_the_workshop), "{calls:#?}");
     let kept = w.kept();
     let [tarball, sum, sig] = files(TAG, "x86_64");
     for file in [tarball, sum, sig] {
@@ -1694,26 +1711,21 @@ fn on_a_host_whose_names_match_caddy_gets_obeyas_site() {
         let caddy = std::fs::read_to_string(w.l.root.join("etc/caddy/Caddyfile")).unwrap();
         assert!(caddy.contains("http://obeya.tehas {"), "{caddy}");
         assert!(caddy.contains("path_regexp ^/annex/obeya/"), "{caddy}");
-        let on = handed && SERVED_BY == ServedBy::Program;
-        assert_eq!(caddy.contains("port 811\n"), on, "{caddy}");
+        assert_eq!(caddy.contains("port 811\n"), handed, "{caddy}");
     }
 }
 
-/// The workshop is asked whom it serves where it answers annexes in this
-/// release: on their own port where the program has the people's address.
+/// The workshop is asked whom it serves where it answers annexes: on their own
+/// port, as root is known there, by a port of root's.
 #[test]
 fn the_workshop_is_asked_where_it_answers_annexes() {
     let w = world();
     let f = fake();
     fresh(&f);
     run(&f, &w).unwrap_or_else(|e| panic!("{e:?}"));
-    let port = match SERVED_BY {
-        ServedBy::Workshop => 8490,
-        ServedBy::Program => 811,
-    };
-    let asked = format!("http://127.0.0.1:{port}/annex/obeya/");
+    let asked = "--local-port 600-1023 http://127.0.0.1:811/annex/obeya/";
     let lines = f.every_line();
-    assert!(lines.iter().any(|l| l.contains(&asked)), "{lines:#?}");
+    assert!(lines.iter().any(|l| l.contains(asked)), "{lines:#?}");
 }
 
 #[test]
@@ -3171,7 +3183,10 @@ fn made_embedding(w: &World, tag: &str, version: &str, embedded: &[&str]) -> Fak
 fn listed_refused_run(f: &Fake, w: &World, tag: &str, listed: &[&str], want: &[&str]) {
     let got = run_listing(f, w, listed);
     let calls = f.port().calls();
-    assert!(calls.is_empty(), "a container was touched: {calls:#?}");
+    assert!(
+        calls.iter().all(looks_for_the_workshop),
+        "a container was touched: {calls:#?}"
+    );
     let kept = annex_releases(&w.l, SPEC).join(tag);
     match got {
         Err(Stop::Settings(e)) => {

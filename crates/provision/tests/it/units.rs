@@ -4,17 +4,20 @@
 use std::path::Path;
 
 use provision::layout::Layout;
-use provision::layout::{ADAPTER_TEMPLATE, ENABLE, INSTANCE_ONLY, units};
+use provision::layout::{
+    ADAPTER_TEMPLATE, ENABLE, INSTANCE_ONLY, READ_PASS, read_forward_unit, units,
+};
 
 fn all(millwright: bool) -> Vec<(String, String)> {
     let l = Layout::system();
     units(&l, &l.settings(), millwright.then_some(&[]))
 }
 
+/// All but the pass over the factories' reads, whose records are root's.
 #[test]
 fn every_service_runs_as_industry_with_incus_admin() {
     for (name, text) in all(true) {
-        if name.ends_with(".service") {
+        if name.ends_with(".service") && name != READ_PASS[1] {
             assert!(text.contains("\nUser=industry\n"), "{name}");
             assert!(
                 text.contains("\nSupplementaryGroups=incus-admin\n"),
@@ -62,6 +65,24 @@ fn paths_follow_the_layout() {
         pull.contains("git -C /tmp/x/var/lib/industry/settings pull"),
         "the pull is of the checkout, not the settings directory in it: {pull}"
     );
+}
+
+/// A pull that is killed soon after each start does not start for ever, and the
+/// timer's next start finds the limit's time over.
+#[test]
+fn a_settings_pull_that_is_killed_each_time_waits_for_its_timer() {
+    let l = Layout::system();
+    let units = units(&l, &l.settings(), None);
+    let number = |name: &str, key: &str, end: &str| -> u64 {
+        let text = &units.iter().find(|(n, _)| n == name).unwrap().1;
+        let line = text.lines().find_map(|l| l.strip_prefix(key)).unwrap();
+        line.strip_suffix(end).unwrap().parse().unwrap()
+    };
+    let service = "industry-pull.service";
+    let within = number(service, "StartLimitIntervalSec=", "");
+    let most = number(service, "StartLimitBurst=", "");
+    let every = 60 * number("industry-pull.timer", "OnUnitActiveSec=", "min");
+    assert!(within < every && most < every / 20, "{most} in {within} s");
 }
 
 #[test]
@@ -137,6 +158,36 @@ fn the_disk_guard_is_a_oneshot_turn_on_a_timer() {
     assert!(ENABLE.contains(&"industry-disk.timer"));
 }
 
+/// The pass over the factories' reads: a turn of root's, whose records it writes, every
+/// hour by a timer that no host starts by itself. It ends a hang of its own, long after
+/// what each factory is given.
+#[test]
+fn the_pass_over_the_reads_is_a_oneshot_of_roots_on_an_hourly_timer() {
+    let l = Layout::under(Path::new("/tmp/x"));
+    let units = units(&l, &l.settings(), None);
+    let find = |name: &str| {
+        let unit = units.iter().find(|(n, _)| n == name);
+        unit.unwrap_or_else(|| panic!("{name} is not written"))
+            .1
+            .clone()
+    };
+    let service = find(READ_PASS[1]);
+    for line in [
+        "Type=oneshot",
+        "User=root",
+        "ExecStart=/tmp/x/usr/local/bin/industry read pass",
+        "TimeoutStartSec=3h",
+    ] {
+        assert!(
+            service.contains(&format!("\n{line}\n")),
+            "{line}: {service}"
+        );
+    }
+    assert!(!service.contains("LoadCredential"), "{service}");
+    assert!(find(READ_PASS[0]).contains("\nOnUnitActiveSec=1h\n"));
+    assert!(READ_PASS.iter().all(|unit| !ENABLE.contains(unit)));
+}
+
 /// The archive job's units are templates, one instance per project: every
 /// host has them, `init` enables none, and the service runs the command
 /// that exists, as the other units run theirs, with the project as its
@@ -156,7 +207,7 @@ fn the_archive_job_is_a_template_per_project_on_a_daily_timer() {
     assert!(service.contains("\nType=oneshot\n"), "{service}");
     assert!(
         service.contains(
-            "\nExecStart=/tmp/x/usr/local/bin/industry factory archive %i --repo /tmp/x/var/lib/industry/settings --secrets ${CREDENTIALS_DIRECTORY}\n"
+            "\nExecStart=/tmp/x/usr/local/bin/industry factory archive %i --repo /tmp/x/var/lib/industry/settings\n"
         ),
         "{service}"
     );
@@ -167,10 +218,7 @@ fn the_archive_job_is_a_template_per_project_on_a_daily_timer() {
             .any(|l| !l.starts_with('#') && l.contains("%I")),
         "{service}"
     );
-    assert!(
-        service.contains("\nLoadCredentialEncrypted=industry.env\n"),
-        "{service}"
-    );
+    assert!(!service.contains("LoadCredential"), "{service}");
     assert!(service.contains("\nSuccessExitStatus=75\n"), "{service}");
     // 78 is a missing [archive]: that stays a failed run.
     assert!(
@@ -195,9 +243,9 @@ fn the_archive_job_is_a_template_per_project_on_a_daily_timer() {
 fn every_file_of_deploy_system_is_written() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../deploy/system");
     let mut written: Vec<String> = all(true).into_iter().map(|(n, _)| n).collect();
-    // The adapter host's unit is never written under its own name: it
-    // reaches a host as one rendered instance per row. Its file still has
-    // to ship, so its name stands beside the written ones.
+    // These are rendered from more than the layout and written on their own.
+    // Their files still have to ship, so their names stand beside the
+    // written ones.
     written.extend(INSTANCE_ONLY.iter().map(|n| (*n).to_owned()));
     let mut seen = 0;
     for entry in std::fs::read_dir(&dir).unwrap() {
@@ -244,4 +292,65 @@ fn the_adapter_hosts_memory_holds_sixteen_connections() {
         .filter_map(|l| l.strip_prefix("MemoryMax="))
         .collect();
     assert_eq!(max, ["2G"], "{ADAPTER_TEMPLATE}");
+}
+
+/// Every line of the service that is the way to the factories' read interface.
+/// It has a user of its own with no right and no secret, reaches the bridge
+/// alone and listens at one port: a line that goes or comes is meant.
+const READ_FORWARD_SERVICE: [&str; 41] = [
+    "DynamicUser=yes",
+    "ExecStart=/tmp/x/usr/local/bin/industry-gateway read-forward --listen 192.0.2.1:8483 --workshop 192.0.2.9 --factories /tmp/x/var/lib/industry-read/factories",
+    "Restart=always",
+    "RestartSec=10",
+    "RestartPreventExitStatus=64",
+    "UMask=0077",
+    "LimitNOFILE=1024",
+    "Environment=TOKIO_WORKER_THREADS=2",
+    "TasksMax=16",
+    "MemoryMax=384M",
+    "MemorySwapMax=0",
+    "CPUQuota=100%",
+    "LimitCORE=0",
+    "ProtectHome=yes",
+    "ProtectSystem=strict",
+    "InaccessiblePaths=-/etc/industry -/etc/credstore -/etc/credstore.encrypted -/var/lib/industry -/var/lib/industry-workshop -/var/lib/tehas -/var/lib/incus -/run/dbus",
+    "PrivateTmp=yes",
+    "PrivateDevices=yes",
+    "NoNewPrivileges=yes",
+    "CapabilityBoundingSet=",
+    "AmbientCapabilities=",
+    "ProtectKernelTunables=yes",
+    "ProtectKernelModules=yes",
+    "ProtectKernelLogs=yes",
+    "ProtectControlGroups=yes",
+    "ProtectClock=yes",
+    "ProtectHostname=yes",
+    "ProtectProc=invisible",
+    "RestrictNamespaces=yes",
+    "RestrictRealtime=yes",
+    "RestrictSUIDSGID=yes",
+    "LockPersonality=yes",
+    "MemoryDenyWriteExecute=yes",
+    "SystemCallArchitectures=native",
+    "SystemCallFilter=@system-service",
+    "SystemCallErrorNumber=EPERM",
+    "RestrictAddressFamilies=AF_INET",
+    "IPAddressDeny=any",
+    "IPAddressAllow=192.0.2.1/24",
+    "SocketBindDeny=any",
+    "SocketBindAllow=ipv4:tcp:8483",
+];
+
+#[test]
+fn the_way_to_the_read_interface_has_no_rights_and_the_bridge_alone() {
+    let l = Layout::under(Path::new("/tmp/x"));
+    let at = |text: &str| text.parse().unwrap();
+    let unit = read_forward_unit(&l, at("192.0.2.1"), at("192.0.2.9"));
+    let (_, service) = unit.split_once("[Service]\n").unwrap();
+    let (service, _) = service.split_once("[Install]\n").unwrap();
+    let lines = service.lines();
+    let lines = lines.filter(|line| !line.is_empty() && !line.starts_with('#'));
+    assert_eq!(lines.collect::<Vec<_>>(), READ_FORWARD_SERVICE);
+    let marks = unit.replace("@system-service", "");
+    assert!(!marks.contains('@'), "a placeholder is left: {unit}");
 }

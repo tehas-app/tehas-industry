@@ -23,9 +23,6 @@ fn presses() -> Vec<Pressed> {
         (432, json!({"kind": "plan"}), |r| {
             marked(r, 432, ticket::PLAN)
         }),
-        (432, json!({"kind": "refine"}), |r| {
-            marked(r, 432, ticket::REFINE)
-        }),
         (431, json!({"kind": "retry"}), |r| {
             marked(r, 431, ticket::READY)
         }),
@@ -287,7 +284,7 @@ async fn a_press_of_the_page_waits_for_the_one_from_obeya() {
             tokio::time::sleep(Duration::from_millis(100)).await;
             r.hold(false);
         };
-        tokio::join!(r.act(&r.cookie, 407, hold.clone()), go).0
+        tokio::join!(r.act(&r.mine, 407, hold.clone()), go).0
     };
     let (first, second) = tokio::join!(act(&r, &session, 407, &hold), page);
     assert_eq!(first.0, 200, "{first:?}");
@@ -393,13 +390,13 @@ async fn a_press_that_waited_behind_no_equal_one_is_made() {
                 have_arrived(&r, 2).await;
                 r.hold(false);
             };
-            let (first, ()) = tokio::join!(r.act(&r.cookie, 407, hold.clone()), go);
+            let (first, ()) = tokio::join!(r.act(&r.mine, 407, hold.clone()), go);
             assert_eq!(first.0, 200, "{ends:?}: {first:?}");
             let again = match ends {
                 Ends::FromObeya => {
                     let released = act(&r, &session, 407, &release).await;
                     assert_eq!(released.0, 200, "{ends:?}: {released:?}");
-                    r.act(&r.cookie, 407, hold.clone()).await
+                    r.act(&r.mine, 407, hold.clone()).await
                 }
                 Ends::WhileItWaits => {
                     r.hold(true);
@@ -409,7 +406,7 @@ async fn a_press_that_waited_behind_no_equal_one_is_made() {
                             tokio::time::sleep(Duration::from_millis(200)).await;
                             r.hold(false);
                         };
-                        tokio::join!(r.act(&r.cookie, 407, hold.clone()), go).0
+                        tokio::join!(r.act(&r.mine, 407, hold.clone()), go).0
                     };
                     let (released, again) = tokio::join!(act(&r, &session, 407, &release), again);
                     assert_eq!(released.0, 200, "{ends:?}: {released:?}");
@@ -420,7 +417,7 @@ async fn a_press_that_waited_behind_no_equal_one_is_made() {
                     world.ticket(407, |t| t.mark(mark_of(ticket::READY)));
                     // As the sync does once the ticket has moved.
                     r.store.clear_pending(FACTORY, 407).unwrap();
-                    r.act(&r.cookie, 407, hold.clone()).await
+                    r.act(&r.mine, 407, hold.clone()).await
                 }
             };
             assert_eq!(again.0, 200, "{ends:?}: {again:?}");

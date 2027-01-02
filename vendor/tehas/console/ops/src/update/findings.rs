@@ -34,15 +34,21 @@
 //!    the agents use (`tehas_core::models::used`) under the provider each uses, every key it
 //!    names is a word or a set token (tehas_core::models::keys_ok), and it lists
 //!    the session model the product's `.pi/settings.json` names, when it names
-//!    one.
+//!    one and the instance's own settings of Pi trust every project: else no
+//!    cycle reads that file, and it holds no install up.
 
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
+use std::time::Duration;
 
 use serde_json::Value;
+use tehas_core::git_call;
 use tehas_core::kept::{self, Folder};
 use tehas_core::models;
+use tehas_core::sandbox::{
+    asks_for_merges, cycles_read_the_product_settings, CYCLE_MERGE, WORK_FILE,
+};
 use tehas_core::settings::load::Vars;
 
 use super::{say, tell};
@@ -81,10 +87,18 @@ pub fn verb(given: &[String]) -> u8 {
     };
     let me = Me::this_account();
     let mut warned = Vec::new();
-    let found = findings(settings::this_environment(), &me, bash, |vars| {
+    let mut loaded = None;
+    let mut found = findings(settings::this_environment(), &me, bash, |vars| {
         settings::load_keeping_warnings(vars, uid, bash, &mut warned)
-            .map_err(|line| format!("tehas: {line}"))
+            .map_err(|line| format!("tehas: {line}"))?;
+        loaded = Some(vars.clone());
+        Ok(())
     });
+    // Last, and not in `findings`: it may ask upstream.
+    if found.is_empty() {
+        found.extend(loaded.as_ref().and_then(crate::rukas::too_old));
+    }
+    warned.extend(loaded.as_ref().and_then(merge_not_allowed));
     for line in &warned {
         say(&format!("{WARNING}{line}"));
     }
@@ -201,16 +215,53 @@ fn model_findings(dir: &Folder, vars: &Vars) -> Vec<String> {
     if let Err(why) = models::keys_ok(&json, &file, set) {
         found.push(format!("tehas: {why}"));
     }
-    // The session's model is named by the product, not the instance.
-    let product = format!("{}/.pi/settings.json", vars.text("TEHAS_WORK_REPO"));
-    if let Some((provider, model)) = session_model(Path::new(&product)) {
+    // Pi takes the product's model only where it trusts every project.
+    if !cycles_read_the_product_settings(&dir.file(kept::PI_SETTINGS)) {
+        return found;
+    }
+    const FILE: &str = ".pi/settings.json";
+    if let Some((provider, model)) = committed(vars, FILE).as_deref().and_then(session_model) {
         if !lists(&json, &provider, &model) {
             found.push(format!(
-                "tehas: models.json does not list the product's session model {provider}/{model} (from {product})"
+                "tehas: models.json does not list the product's session model {provider}/{model} (from {FILE} in {})",
+                vars.text("TEHAS_WORK_REPO")
             ));
         }
     }
     found
+}
+
+/// A file of the product as a cycle has it: on the branch that cycles start from,
+/// as the checkout last fetched it. None where it is not there.
+fn committed(vars: &Vars, file: &str) -> Option<String> {
+    let checkout = vars.text("TEHAS_WORK_REPO");
+    let (set, instance) = (vars.text("TEHAS_BRANCH"), vars.text("TEHAS_INSTANCE_DIR"));
+    let branch = tehas_core::settings::branch_at(&set, &checkout, &instance).ok()?;
+    let blob = format!("refs/remotes/origin/{branch}:{file}");
+    let dir = Path::new(&checkout);
+    if !dir.join(".git").is_dir() {
+        return None;
+    }
+    let ran = git_call::run(dir, &["show", &blob], Duration::from_secs(30));
+    ran.ok().then_some(ran.out)
+}
+
+/// The warning where the product asks that its cycles merge and the instance
+/// says nothing of it: until 2.4 the product's word was enough. A line that
+/// turns the setting off is an answer, and draws none.
+fn merge_not_allowed(vars: &Vars) -> Option<String> {
+    let instance = settings::instance_dir(vars).file(kept::INSTANCE_ENV);
+    let set = fs::read_to_string(&instance)
+        .ok()
+        .and_then(|text| super::carry::setting_line(&text, CYCLE_MERGE));
+    let silent = set.is_none() && vars.text(CYCLE_MERGE) != "1";
+    (silent && asks_for_merges(&committed(vars, WORK_FILE)?)).then(|| {
+        format!(
+            "{WORK_FILE} in {} says \"autoMerge\": true, and this factory's cycles do not merge without {CYCLE_MERGE}=1 in {}: their pull requests wait for a person",
+            vars.text("TEHAS_WORK_REPO"),
+            instance.display()
+        )
+    })
 }
 
 /// Whether the provider's models hold one with this id.
@@ -227,8 +278,8 @@ fn lists(json: &Value, provider: &str, model: &str) -> bool {
 
 /// The defaultProvider and defaultModel a Pi settings file names, None when it
 /// cannot be read or names neither.
-fn session_model(file: &Path) -> Option<(String, String)> {
-    let json: Value = serde_json::from_slice(&fs::read(file).ok()?).ok()?;
+fn session_model(text: &str) -> Option<(String, String)> {
+    let json: Value = serde_json::from_str(text).ok()?;
     let word = |key: &str| {
         json.get(key)
             .and_then(Value::as_str)
@@ -524,10 +575,10 @@ mod tests {
     fn a_pi_rukas_this_release_cannot_build_on_is_the_one_finding() {
         for (follow, stops) in [
             ("release", true),
+            ("release:4", true),
             ("release:1", true),
-            ("release:2", true),
-            ("release:0.16", true),
-            ("release:1.0", false),
+            ("release:1.0", true),
+            ("release:2", false),
             ("branch:main", false),
         ] {
             let (_d, vars) = instance(&[("models.json", MODELS)]);
@@ -601,16 +652,108 @@ mod tests {
         );
     }
 
+    /// What `product` holds as the tip of the default branch.
+    fn commit(product: &Path) {
+        commit_as(product, "main");
+    }
+
+    /// The same of the branch `name`.
+    fn commit_as(product: &Path, name: &str) {
+        let git = |words: &[&str]| {
+            let mut git = tehas_core::testing::git();
+            git.arg("-C").arg(product).args(words);
+            assert!(git.output().unwrap().status.success(), "git {words:?}");
+        };
+        git(&["init", "-q"]);
+        git(&["add", "-A"]);
+        let who = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"];
+        git(&[&who[..], &["commit", "-q", "--allow-empty", "-m", "x"]].concat());
+        let tip = format!("refs/remotes/origin/{name}");
+        git(&["update-ref", &tip, "HEAD"]);
+        let default = "refs/remotes/origin/main";
+        git(&["symbolic-ref", "refs/remotes/origin/HEAD", default]);
+    }
+
+    /// With TEHAS_BRANCH set, that branch is asked and not the default one.
     #[test]
-    fn the_products_session_model_is_listed_too() {
-        let (d, mut vars) = instance(&[("models.json", MODELS)]);
+    fn the_warning_on_merges_goes_by_the_branch_that_cycles_start_from() {
+        let (d, mut vars) = instance(&[]);
+        let product = d.0.join("product");
+        fs::create_dir_all(product.join(".pi")).unwrap();
+        vars.set("TEHAS_WORK_REPO", product.to_str().unwrap().to_string());
+        let says = |text: &str, branch: &str| {
+            fs::write(product.join(".pi/work.json"), text).unwrap();
+            commit_as(&product, branch);
+        };
+        says("{}", "main");
+        says(r#"{"version": 1, "autoMerge": true}"#, "release");
+        for (branch, warns) in [("", false), ("release", true), ("gone", false)] {
+            vars.set("TEHAS_BRANCH", branch.to_string());
+            assert_eq!(merge_not_allowed(&vars).is_some(), warns, "{branch}");
+        }
+    }
+
+    /// An instance updated from 2.3, whose product merged by its own word.
+    #[test]
+    fn a_product_that_merged_by_its_word_alone_is_warned_of_until_the_instance_says() {
+        const ASKS: &str = r#"{"version": 1, "autoMerge": true}"#;
+        for (env, work, warns) in [
+            ("", Some(ASKS), true),
+            ("# TEHAS_CYCLE_MERGE=1\n", Some(ASKS), true),
+            ("TEHAS_CYCLE_MERGE=on\n", Some(ASKS), false),
+            ("export TEHAS_CYCLE_MERGE=off\n", Some(ASKS), false),
+            ("", Some(r#"{"version": 1, "autoMerge": "true"}"#), false),
+            ("", Some("not json"), false),
+            ("", None, false),
+        ] {
+            let (d, mut vars) = instance(&[("instance.env", env)]);
+            let product = d.0.join("product");
+            fs::create_dir_all(product.join(".pi")).unwrap();
+            if let Some(text) = work {
+                fs::write(product.join(".pi/work.json"), text).unwrap();
+            }
+            commit(&product);
+            // What the checkout itself holds decides nothing.
+            fs::write(
+                product.join(".pi/work.json"),
+                if warns { "{}" } else { ASKS },
+            )
+            .unwrap();
+            vars.set("TEHAS_WORK_REPO", product.to_str().unwrap().to_string());
+            vars.set("TEHAS_CYCLE_MERGE", "0".to_string());
+            let said = merge_not_allowed(&vars);
+            assert_eq!(said.is_some(), warns, "{env:?} {work:?}: {said:?}");
+            if let Some(line) = said {
+                assert!(line.contains("TEHAS_CYCLE_MERGE=1 in "), "{line}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_products_session_model_is_listed_too_where_pi_trusts_every_project() {
+        for (own, held) in [
+            (r#"{"defaultProjectTrust": "always"}"#, true),
+            (r#"{"defaultProjectTrust": "ask"}"#, false),
+            ("{}", false),
+            ("not json", false),
+        ] {
+            the_products_session_model(own, held);
+        }
+    }
+
+    /// Whether a model that models.json does not list is a finding, with `own`
+    /// as the instance's settings of Pi.
+    fn the_products_session_model(own: &str, held: bool) {
+        let (d, mut vars) = instance(&[("models.json", MODELS), ("settings.json", own)]);
         let repo = d.0.join("repo");
         fs::create_dir_all(repo.join(".pi")).unwrap();
         let repo = repo.to_str().unwrap().to_string();
         vars.set("TEHAS_WORK_REPO", repo.as_str());
         let settings = format!("{repo}/.pi/settings.json");
+        let from = format!(".pi/settings.json in {repo}");
         let with = |text: &str, vars: Vars| {
             fs::write(&settings, text).unwrap();
+            commit(Path::new(&repo));
             findings(vars, &me(), "bash", loads(&[]))
         };
         assert!(with(
@@ -620,9 +763,13 @@ mod tests {
         .is_empty());
         assert!(with(r#"{"theme": "dark"}"#, vars.clone()).is_empty());
         assert!(with("not json", vars.clone()).is_empty());
+        let finding = format!(
+            "tehas: models.json does not list the product's session model p/gone (from {from})"
+        );
         assert_eq!(
             with(r#"{"defaultProvider": "p", "defaultModel": "gone"}"#, vars),
-            [format!("tehas: models.json does not list the product's session model p/gone (from {settings})")]
+            if held { vec![finding] } else { Vec::new() },
+            "{own}"
         );
     }
 }

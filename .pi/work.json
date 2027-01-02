@@ -9,7 +9,6 @@
       "crates/bounded/tests",
       "crates/decision/tests",
       "crates/factory-api/tests",
-      "crates/fleet/tests",
       "crates/gate-client/tests",
       "crates/gateway/tests",
       "crates/industry-host/tests",
@@ -37,5 +36,18 @@
       "crates/xtask/tests"
     ],
     "testGlob": "*.rs"
+  },
+  "lean": {
+    "protectedPaths": [
+      ".pi/",
+      "AGENTS.md",
+      "scripts/verify.sh",
+      "scripts/verify_test.sh",
+      "scripts/check-generic.sh",
+      "scripts/architecture.py",
+      "scripts/ignored-tests.sh",
+      "scripts/riphub-count.py",
+      ".tehas/tehas.toml"
+    ]
   }
 }

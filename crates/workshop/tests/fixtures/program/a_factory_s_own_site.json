@@ -1,0 +1,17 @@
+{
+ "asked": {
+  "Nobody GET acme-web.example.org/": ["9745c8a2c588"],
+  "Nobody GET acme-web.example.org/host/": ["9745c8a2c588"],
+  "Nobody GET acme-web.example.org/host/bridge.json": ["f96fe921da96"],
+  "Nobody GET acme-web.example.org/host/nothing": ["9745c8a2c588"],
+  "Nobody GET acme-web.example.org/host/obeya/ticket/9": ["d4d254081914"],
+  "Nobody GET acme-web.example.org/host/ticket/9": ["d4d254081914"],
+  "Nobody GET acme-web.example.org/host/ticket/9?a=1&b": ["d4d254081914"],
+  "Nobody GET acme-web.example.org/host/ticket/x": ["9745c8a2c588"]
+ },
+ "said": {
+  "9745c8a2c588": {"status":404,"headers":["cache-control: no-cache","content-type: text/plain; charset=utf-8","x-content-type-options: nosniff"],"body":"Not found.\n"},
+  "d4d254081914": {"status":303,"headers":["cache-control: no-cache","content-type: text/plain; charset=utf-8","location: https://industry.example.org/f/acme-web/t/9","x-content-type-options: nosniff"],"body":""},
+  "f96fe921da96": {"status":200,"headers":["cache-control: no-store","content-type: application/json","x-content-type-options: nosniff"],"body":{"bridge":1,"host":"industry","time":"<now>","ticketLink":"/host/ticket/{n}","menu":[{"id":"releases","label":"Releases","url":"https://industry.example.org/factory/acme-web/releases"}]}}
+ }
+}

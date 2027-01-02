@@ -9,8 +9,8 @@
 //! A page's script bytes are the files its `<script src="/fun/…">` tags name
 //! and the modules those import by a relative address, each file once. Its
 //! markup and style bytes are the page's own files and the stylesheets its
-//! `<link href="/fun/…">` tags name. The theme file is left out: a template
-//! names it. An island is the three files of a kind, `<name>.js`,
+//! `<link href="/fun/…">` tags name. The theme file, `fun/theme-<name>.css`,
+//! is left out. An island is the three files of a kind, `<name>.js`,
 //! `<name>.model.js` and `<name>.render.js`, found by its `.render.js` file
 //! under `host/fun`; its line may not pass the island budget.
 //!
@@ -40,6 +40,9 @@ const PAGES: [(&str, &[&str]); 2] = [
     ("dashboard", &["docs/_layout.html", "docs/dashboard.frag"]),
     ("manual", &["docs/_layout.html"]),
 ];
+
+/// What the address of the theme file begins with. No page counts that file.
+const THEME: &str = "/fun/theme-";
 
 /// The most an island's three files may hold together.
 const ISLAND_BUDGET: u64 = 12 * 1024;
@@ -180,7 +183,7 @@ fn measure(host: &Path, files: &[&str]) -> Result<Size, String> {
             let Some((_, addr)) = address(&text[open..close]) else {
                 continue;
             };
-            if addr.contains("{{") {
+            if addr.starts_with(THEME) {
                 continue;
             }
             let Some(file) = normal(Path::new(addr.trim_start_matches('/'))) else {
@@ -416,7 +419,7 @@ mod tests {
         let d = dir(name);
         d.file(
             "host/docs/dashboard.frag",
-            "<link rel=\"stylesheet\" href=\"/fun/theme-{{ $design }}.css\">\n\
+            "<link rel=\"stylesheet\" href=\"/fun/theme-a.css\">\n\
              <link rel=\"stylesheet\" href=\"/fun/a.css\">\n\
              <script src=\"/fun/one.js\"></script>\n\
              <script type=\"module\" src=\"/fun/view.js\"></script>\n\
@@ -424,7 +427,7 @@ mod tests {
         );
         d.file("host/docs/_layout.html", "<main></main>");
         d.file("host/fun/a.css", "a{}");
-        d.file("host/fun/theme-pixel.css", "/* a theme */");
+        d.file("host/fun/theme-a.css", "/* a theme */");
         d.file("host/fun/one.js", "1;");
         d.file(
             "host/fun/view.js",
@@ -461,7 +464,7 @@ mod tests {
             .map(|f| len(&d, f))
             .sum();
         assert_eq!(s.script, script);
-        // The page and a.css; the theme a template names is left out.
+        // The page and a.css; the theme is left out.
         assert_eq!(
             s.markup,
             len(&d, "docs/dashboard.frag") + len(&d, "fun/a.css")

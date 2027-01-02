@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 
 use crate::seam;
 use millwright::{
-    FileIssuePlaces, FileIssueSettings, Finding, MARKER, TOKEN, Verb, comment, file,
+    FileIssuePlaces, FileIssueSettings, Finding, MARKER, NoSite, TOKEN, Verb, comment, file,
     file_issue_run, parse, search,
 };
 use port_site::testing::Hosts;
@@ -494,12 +494,12 @@ impl Sites {
 }
 
 impl FileIssuePlaces for Sites {
-    fn site(&self, repo: &str) -> Result<Arc<dyn Site>, String> {
+    fn site(&self, repo: &str) -> Result<Arc<dyn Site>, NoSite> {
         self.asked.lock().unwrap().push(repo.to_owned());
         self.sites
             .get(repo)
             .cloned()
-            .ok_or_else(|| format!("{repo}: no site"))
+            .ok_or_else(|| NoSite(format!("{repo}: no site")))
     }
 
     fn caller(&self) -> Caller {

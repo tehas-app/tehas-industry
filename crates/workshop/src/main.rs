@@ -1,9 +1,8 @@
-//! `industry-workshop`: a millwright per factory, as a chat beside its queue,
-//! and the landing page.
+//! `industry-workshop`: a millwright per factory, as a chat beside its queue.
 //!
 //! `serve` reads the settings and the secrets, refuses to start with any
 //! missing or malformed (78), then runs one pi per factory of `[workshop]`, the
-//! watch, the queue's sync and the web server. `queue` is how millwright's
+//! watch, the queue's sync and the answers on its sockets. `queue` is how millwright's
 //! pi reads and moves a factory's queue: it asks the server on this machine,
 //! on the socket for the agent's user (`queue_command`).
 
@@ -32,25 +31,30 @@ use workshop_sync::{Gate, Watched};
 mod agent;
 mod fence;
 mod queue_command;
+mod read_keys;
 
-use queue_command::LISTEN_ENV;
 use tokio::task::JoinSet;
-use workshop::ServedBy;
 
 const USAGE: &str =
-    "usage: industry-workshop serve --repo DIR --state DIR --secrets DIR [--pi PROGRAM] [--gate HOST]
+    "usage: industry-workshop serve --repo DIR --state DIR --secrets DIR --read-records DIR --read-keys DIR
+                              [--pi PROGRAM] [--gate HOST]
                               [--relay URL] [--github-api URL] [--github-web URL]
                               [--keys DIR --user NAME] [--agent SOCKET] [--memory FILE]
        industry-workshop agent --factory NAME --pi PROGRAM --home DIR --scratch DIR --keys DIR
+                               --read-records DIR --read-keys DIR
                                --shared DIR --memory FILE --refused ADDRESS
                                [--unreached OWNER/REPO]...
        industry-workshop fence --refused ADDRESS
        industry-workshop look --socket PATH
        industry-workshop queue <factory> [<move json>]
+       industry-workshop read-keys list|clear --folder DIR <factory>
+       industry-workshop read-keys factories --folder DIR
+       industry-workshop read-keys show|holds|put|remove --folder DIR <file>
        industry-workshop relay --listen ADDRESS --gateway URL --key-file FILE
        industry-workshop -c COMMAND
-  serve   run a millwright per factory of [workshop], and the web server
-          of the chat and the landing page
+  serve   run a millwright per factory of [workshop], and answer the
+          Interface's program, which answers people. systemd hands it the
+          sockets for that; without them it ends with 78
           --repo     the settings repository
           --state    where the workshop keeps the chat's lines and transcripts
           --secrets  the secrets as files of mode 600, each named by its
@@ -59,6 +63,10 @@ const USAGE: &str =
                      INDUSTRY_WORKSHOP_SENDER_<NAME>, and
                      INDUSTRY_ANNEX_OBEYA_KEY when [annex.obeya] is set. The gateway key must not be
                      here: pi could read it
+          --read-records  the host's records of how each factory is read. One
+                     that is not there or is damaged stops the reads of its
+                     factory, and nothing else
+          --read-keys     the workshop's keys to the factories' read interface
           --keys     the sign-in as root's files of mode 600, in a folder of
                      mode 700: with it serve must start as root, reads the
                      adapter's app's key there, and becomes --user before
@@ -96,8 +104,13 @@ const USAGE: &str =
           last read for it, and age, its seconds now (both null before the first
           read). With a move, make it, then print the same. It asks on
           the factory's socket in /run/industry, which answers the user of
-          that factory's sessions alone; where there is no such socket, at INDUSTRY_WORKSHOP_LISTEN, which
-          serve gives pi
+          that factory's sessions alone, and nowhere else; where there is no
+          such socket it ends with 78
+  read-keys   one step in a folder of the user who asks with keys to the
+          factories' read interface, for the host. put takes the key on
+          standard input, and show alone prints one. It ends with 66 where
+          the file is not there, 77 where it is not the user's own with
+          mode 600, 65 where it does not hold the key of its name
   relay   pi's way to the model gateway, under a user pi cannot read
           --listen    the loopback address and port to listen on
           --gateway   the gateway's root URL
@@ -125,6 +138,10 @@ struct Serve {
     repo: PathBuf,
     state: PathBuf,
     secrets: PathBuf,
+    /// The host's records of how each factory is read, one folder a factory.
+    read_records: PathBuf,
+    /// This program's own keys to the factories' read interface.
+    read_keys: PathBuf,
     /// The root's folder of the sign-in files, for the root start of
     /// [`start_as_root`]; with it the process reads the App's key from
     /// there as root, becomes `user`, and runs everything else as that
@@ -161,6 +178,7 @@ enum Command {
     Agent(agent::Args),
     Fence(std::net::IpAddr),
     Look(PathBuf),
+    ReadKeys(read_keys::Args),
     Relay(RelayArgs),
     Queue {
         factory: String,
@@ -178,9 +196,9 @@ fn parse(args: &[String], rows: Option<PathBuf>) -> Result<Command, String> {
             let mut it = rest.iter();
             while let Some(flag) = it.next() {
                 let name = match flag.as_str() {
-                    f @ ("--repo" | "--state" | "--secrets" | "--keys" | "--user" | "--pi"
-                    | "--agent" | "--memory" | "--gate" | "--relay" | "--github-api"
-                    | "--github-web" | "--tmp") => f,
+                    f @ ("--repo" | "--state" | "--secrets" | "--read-records" | "--read-keys"
+                    | "--keys" | "--user" | "--pi" | "--agent" | "--memory" | "--gate"
+                    | "--relay" | "--github-api" | "--github-web" | "--tmp") => f,
                     _ => return Err(USAGE.into()),
                 };
                 let value = it
@@ -227,6 +245,8 @@ fn parse(args: &[String], rows: Option<PathBuf>) -> Result<Command, String> {
                 repo: need("--repo")?,
                 state: need("--state")?,
                 secrets: need("--secrets")?,
+                read_records: need("--read-records")?,
+                read_keys: need("--read-keys")?,
                 keys: flags.get("--keys").map(|k| PathBuf::from(*k)),
                 user: flags.get("--user").map(|u| (*u).to_owned()),
                 pi: flags.get("--pi").map_or_else(|| "pi".into(), PathBuf::from),
@@ -240,6 +260,7 @@ fn parse(args: &[String], rows: Option<PathBuf>) -> Result<Command, String> {
         [verb, rest @ ..] if verb == "agent" => agent::parse(rest).map(Command::Agent),
         [verb, rest @ ..] if verb == "fence" => fence::parse(rest).map(Command::Fence),
         [verb, rest @ ..] if verb == "look" => agent::parse_look(rest).map(Command::Look),
+        [verb, rest @ ..] if verb == "read-keys" => read_keys::parse(rest).map(Command::ReadKeys),
         [verb, rest @ ..] if verb == "relay" => {
             let mut listen = None;
             let mut gateway = None;
@@ -323,7 +344,7 @@ fn main() -> ExitCode {
             let mills: Vec<_> = mills.iter().map(|m| (m.as_str(), m.as_str())).collect();
             let sockets =
                 workshop::sockets_to_serve(workshop::PROGRAM_USER, &mills, s.user.as_deref());
-            let (served_by, sockets) = match sockets {
+            let sockets = match sockets {
                 Ok(got) => got,
                 Err(why) => {
                     eprintln!("industry-workshop: {why}");
@@ -337,10 +358,11 @@ fn main() -> ExitCode {
                 Ok(h) => h,
                 Err(code) => return code,
             };
-            serve_to_the_end(serve(s, handed, served_by, sockets))
+            serve_to_the_end(serve(s, handed, sockets))
         }
         Command::Agent(a) => ExitCode::from(agent::command(a)),
         Command::Fence(refused) => ExitCode::from(fence::command(refused)),
+        Command::ReadKeys(args) => ExitCode::from(read_keys::command(&args)),
         Command::Look(at) => ExitCode::from(agent::look(&at)),
         Command::Relay(r) => run(|| relay_command(r)),
         Command::Shell(c) => ExitCode::from(workshop_sessions::run(&c)),
@@ -640,7 +662,6 @@ fn ready(s: &Serve, sign_in: SignIn) -> Result<Ready, Vec<String>> {
     for (name, why) in &doors.shut {
         eprintln!("industry-workshop: annex {name}'s door stays shut: {why}");
     }
-    let listen = workshop::loopback(workshop.listen).to_string();
 
     let mut known = Known {
         factories: settings.factories.keys().cloned().collect(),
@@ -743,6 +764,11 @@ fn ready(s: &Serve, sign_in: SignIn) -> Result<Ready, Vec<String>> {
         let Some(mcp_key) = secret(&mcp_key_name, &mut problems) else {
             continue;
         };
+        // Whatever road the record names: it can say MCP again while this runs.
+        if let Err(e) = mcp::Client::new(&c.mcp_url, mcp_key.clone()) {
+            problems.push(format!("{name}: {e}"));
+            continue;
+        }
         let reach = Reach {
             mcp_url: c.mcp_url.clone(),
             mcp_key_file: s.secrets.join(&mcp_key_name),
@@ -758,7 +784,6 @@ fn ready(s: &Serve, sign_in: SignIn) -> Result<Ready, Vec<String>> {
             },
         );
         let mut env = workshop_sessions::pi_env(name, &reach);
-        env.push((LISTEN_ENV.to_owned(), listen.clone()));
         env.push((
             "MW_CHAT_DB".to_owned(),
             s.state.join("chat.db").display().to_string(),
@@ -804,9 +829,7 @@ fn ready(s: &Serve, sign_in: SignIn) -> Result<Ready, Vec<String>> {
     }
     let gate = Gate::ssh(&s.secrets.join(GATE_KEY), &s.gate);
     let shift = workshop_sessions::millwright(workshop.shift_hours, workshop.shift_context_tokens);
-    let sites = auth::Sites {
-        origin: workshop.url.clone().unwrap_or_default(),
-    };
+    let sites = auth::Sites::new(workshop.url.clone().unwrap_or_default());
     Ok(Ready {
         asked_from: settings::bridge::bridge(&settings).map(|(at, _)| at),
         senders,
@@ -878,39 +901,14 @@ async fn a_socket_ended(answering: &mut JoinSet<String>) -> String {
     }
 }
 
-/// Whose tokens the sites are lent: of the people signed in on the web and of
-/// those of the program, whose ended sign-ins are freed from now on.
-fn people_of(app: &Arc<App>, auth: &Arc<auth::Auth>) -> Arc<dyn tehas_adapter_api::site::Lender> {
+/// Whose tokens the sites are lent: of the people signed in, whose ended
+/// sign-ins are freed from now on.
+fn people_of(app: &Arc<App>) -> Arc<dyn tehas_adapter_api::site::Lender> {
     tokio::spawn(Arc::clone(app).keep_people());
-    web::people_lender(Arc::clone(auth), app.people())
+    web::people_lender(app.people())
 }
 
-/// The listener on the people's address `at`, or none where the Interface's
-/// program has it: then the workshop does not touch it.
-async fn people_s_listener(
-    by: ServedBy,
-    at: SocketAddr,
-) -> std::io::Result<Option<tokio::net::TcpListener>> {
-    match by {
-        ServedBy::Workshop => tokio::net::TcpListener::bind(at).await.map(Some),
-        ServedBy::Program => Ok(None),
-    }
-}
-
-/// Answers people on `listener` for ever; with none, waits for ever.
-async fn answer_people(app: Arc<App>, listener: Option<tokio::net::TcpListener>) {
-    match listener {
-        Some(listener) => app.serve(listener).await,
-        None => std::future::pending().await,
-    }
-}
-
-async fn serve(
-    s: Serve,
-    handed: Option<SignIn>,
-    served_by: ServedBy,
-    sockets: workshop::HandedSockets,
-) -> ExitCode {
+async fn serve(s: Serve, handed: Option<SignIn>, sockets: workshop::HandedSockets) -> ExitCode {
     // The root start read the three as root before the drop; the plain
     // start reads them here, as the user it was started as.
     let sign_in = handed.unwrap_or_else(|| read_sign_in(&s.secrets));
@@ -943,14 +941,6 @@ async fn serve(
             Err(e) => eprintln!("industry-workshop: stale scratch: {e}"),
         }
     }
-    // Bound before any pi starts: a chat no one can reach runs no session.
-    let listener = match people_s_listener(served_by, r.workshop.listen).await {
-        Ok(l) => l,
-        Err(e) => {
-            eprintln!("industry-workshop: listen {}: {e}", r.workshop.listen);
-            return ExitCode::from(1);
-        }
-    };
     // Every site of the workshop comes from the seam: the rows file names
     // the repositories a host stands for, and each site's passes go on that
     // host's sockets (DS2). The rows not reading stops the start before
@@ -1067,6 +1057,7 @@ async fn serve(
     let (notify, _) = broadcast::channel(1024);
     let mut tabs: Vec<(String, Arc<dyn Sink>)> = Vec::new();
     let mut watched = Vec::new();
+    let mut consoles = BTreeMap::new();
     let mut sessions = Vec::new();
     let mut machines = BTreeMap::new();
     // What pi gets of this process's environment, read once, here.
@@ -1115,13 +1106,22 @@ async fn serve(
         ));
         sessions.push(Arc::clone(&started));
         let session: Arc<dyn Sink> = started;
-        let mcp = match mcp::Client::new(&c.mcp_url, mcp_key.expose().to_owned()) {
-            Ok(m) => Arc::new(m),
-            Err(e) => {
-                eprintln!("industry-workshop: {}: {e}", c.name);
-                return ExitCode::from(78);
-            }
-        };
+        // A key of its own: the watch's may open no log.
+        let console: Arc<dyn workshop::Consoles> = Arc::new(factory_read::Factory::new(
+            s.read_records.clone(),
+            &c.name,
+            factory_read::Reader::Console,
+            s.read_keys.clone(),
+            Some((c.mcp_url.clone(), redact::Secret::new(mcp_key.expose()))),
+        ));
+        consoles.insert(c.name.clone(), console);
+        let factory = factory_read::Factory::new(
+            s.read_records.clone(),
+            &c.name,
+            factory_read::Reader::Watch,
+            s.read_keys.clone(),
+            Some((c.mcp_url, mcp_key)),
+        );
         tabs.push((c.name.clone(), Arc::clone(&session)));
         // The start order goes through the gate, by the project name it
         // takes for this factory.
@@ -1142,7 +1142,7 @@ async fn serve(
                 tickets,
                 milestones,
                 login: login.clone(),
-                mcp,
+                factory,
                 queue,
                 ordering,
             }),
@@ -1156,16 +1156,15 @@ async fn serve(
     // credential host of the home row (I-P15b): the workshop asks no secret
     // of the sign-in and holds none, and the token of a signed-in person
     // lives in this process's memory alone.
-    // The seam's sites lend persons from these sessions: a press asks its
+    // The seam's sites lend persons from these sign-ins: a press asks its
     // host, the host asks the lender, and the lender answers with the
-    // session's own token, for that pass alone.
-    let auth = Arc::new(
-        auth::Auth::new(r.sites)
+    // sign-in's own token, for that pass alone.
+    sites.lend_people(people_of(&app));
+    app.sign_in_with(
+        r.sites
             .with_factories(page_sites)
             .with_host_sites(r.workshop.url.is_some()),
     );
-    sites.lend_people(people_of(&app, &auth));
-    app.sign_in_with(auth);
     app.sign_in_via(r.client_id);
     if let Some((ip, word)) = r.proxy {
         app.behind(ip, word);
@@ -1265,15 +1264,7 @@ async fn serve(
             .collect(),
     };
     app.keep_floor(Arc::new(floor), Arc::clone(gate.places()));
-    app.keep_consoles(
-        watched
-            .iter()
-            .map(|(w, _)| {
-                let c: Arc<dyn workshop::Consoles> = Arc::clone(&w.mcp) as _;
-                (w.name.clone(), c)
-            })
-            .collect(),
-    );
+    app.keep_consoles(consoles);
     app.set_known(r.known);
     app.read_labellers(&r.chatless);
     tokio::spawn(Arc::clone(&app).keep_labellers(r.chatless));
@@ -1345,17 +1336,14 @@ async fn serve(
     let memory_of = move |factory: &str| of_mill(&memory, factory);
     tokio::spawn(workshop_sync::keep_activity(Arc::clone(&app), memory_of));
     let bridge = r.asked_from.as_ref().ok().copied();
-    if let Some(said) = root_alone(served_by, &r.asked_from) {
+    if let Some(said) = root_alone(&r.asked_from) {
         eprintln!("industry-workshop: {said}");
     }
     let mut answering = answer_sockets(&app, sockets, r.workshop.listen, bridge);
-    match served_by {
-        ServedBy::Workshop => eprintln!("industry-workshop: listening on {}", r.workshop.listen),
-        ServedBy::Program => eprintln!(
-            "industry-workshop: answering the Interface's program, which has {}",
-            r.workshop.listen
-        ),
-    }
+    eprintln!(
+        "industry-workshop: answering the Interface's program, which has {}",
+        r.workshop.listen
+    );
     let shut_down = async {
         let stopping: Vec<_> = sessions
             .into_iter()
@@ -1365,38 +1353,30 @@ async fn serve(
             let _ = s.await;
         }
     };
-    until_the_end(
-        answer_people(app, listener),
-        stop_signal(),
-        &mut answering,
-        shut_down,
-    )
-    .await
+    until_the_end(stop_signal(), &mut answering, shut_down).await
 }
 
-/// What the log says where the annexes' port is served and has no bridge to be
-/// asked from.
-fn root_alone(by: ServedBy, asked_from: &Result<Ipv4Addr, String>) -> Option<String> {
+/// What the log says where the annexes' port has no bridge to be asked from.
+fn root_alone(asked_from: &Result<Ipv4Addr, String>) -> Option<String> {
     let why = asked_from.as_ref().err()?;
-    let said = || format!("only root here may ask on the annexes' port: {why}");
-    (by == ServedBy::Program).then(said)
+    Some(format!(
+        "only root here may ask on the annexes' port: {why}"
+    ))
 }
 
-/// Waits for the end of `people`, the people's address, of systemd's word to
-/// `stop`, or of one of the sockets that are `answering`, and ends the sessions
+/// Waits for systemd's word to `stop`, or for the end of one of the sockets that
+/// are `answering`, and ends the sessions
 /// by `shut_down`. The exit code: a failure where a socket was lost.
 async fn until_the_end(
-    people: impl Future<Output = ()>,
     stop: impl Future<Output = &'static str>,
     answering: &mut JoinSet<String>,
     shut_down: impl Future<Output = ()>,
 ) -> ExitCode {
     let (why, code) = tokio::select! {
-        () = people => return ExitCode::SUCCESS,
         // systemd stops the service with SIGTERM.
         why = stop => (why.to_owned(), ExitCode::SUCCESS),
-        // Whoever asks there would wait for ever, and with the program at the
-        // people's address that is everybody: systemd starts it all again.
+        // Whoever asks there would wait for ever, and by the program that is
+        // everybody: systemd starts it all again.
         why = a_socket_ended(answering) => (why, ExitCode::FAILURE),
     };
     // Each pi is stopped in order before the process ends: a pi whose reader
@@ -1611,8 +1591,8 @@ async fn stop_signal() -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::{
-        END_LIMIT, ServedBy, USAGE, a_socket_ended, answer_people, answer_sockets, end_within,
-        gone_flag_notices, people_of, people_s_listener, root_alone, serve_refusal, until_the_end,
+        END_LIMIT, USAGE, a_socket_ended, answer_sockets, end_within, gone_flag_notices, people_of,
+        root_alone, serve_refusal, until_the_end,
     };
     use std::collections::BTreeMap;
     use std::time::{Duration, Instant};
@@ -1687,16 +1667,12 @@ mod tests {
         assert_eq!(home.home_row(), HomeRow::Starting);
     }
 
-    /// That there is no bridge is said where the port is served, and not where
-    /// the workshop has the people's address.
+    /// That there is no bridge is said.
     #[test]
-    fn root_alone_is_said_only_with_the_port() {
-        let none = Err("no [gateway]".to_owned());
-        let said = root_alone(ServedBy::Program, &none).unwrap();
+    fn root_alone_is_said_where_there_is_no_bridge() {
+        let said = root_alone(&Err("no [gateway]".to_owned())).unwrap();
         assert!(said.ends_with("may ask on the annexes' port: no [gateway]"));
-        assert_eq!(root_alone(ServedBy::Workshop, &none), None);
-        let bridge = Ok([192, 0, 2, 1].into());
-        assert_eq!(root_alone(ServedBy::Program, &bridge), None);
+        assert_eq!(root_alone(&Ok([192, 0, 2, 1].into())), None);
     }
 
     /// A socket that was handed over is answered, each as its own. The whole
@@ -1796,7 +1772,7 @@ mod tests {
                 tokio::time::sleep(Duration::from_millis(20)).await;
                 sessions_stopped.set(true);
             };
-            let end = until_the_end(std::future::pending(), stop, &mut answering, shut_down);
+            let end = until_the_end(stop, &mut answering, shut_down);
             let limit = Duration::from_millis(if code.is_some() { 10_000 } else { 200 });
             let ended = tokio::time::timeout(limit, end).await;
             assert_eq!(ended.ok(), code, "lost {lost}, told {told}");
@@ -1858,42 +1834,6 @@ mod tests {
         assert!(ended.is_err(), "{ended:?}");
     }
 
-    /// Handed no socket the workshop has the people's address and answers
-    /// there. Where the program has it the workshop leaves it alone, taken or
-    /// not, and goes on running.
-    #[tokio::test]
-    async fn the_workshop_leaves_the_people_s_address_to_the_program() {
-        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-
-        let dir = testing::TestDir::new("main-address");
-        let store = workshop_sync::Store::open(&dir.path().join("chat.db")).unwrap();
-        let (notify, _) = tokio::sync::broadcast::channel(1);
-        let app = workshop::web::App::new(std::sync::Arc::new(store), notify, Vec::new());
-        let any = ([127, 0, 0, 1], 0).into();
-
-        let own = people_s_listener(ServedBy::Workshop, any).await.unwrap();
-        let own = own.expect("a listener");
-        let at = own.local_addr().unwrap();
-        tokio::spawn(answer_people(std::sync::Arc::clone(&app), Some(own)));
-        let mut stream = tokio::net::TcpStream::connect(at).await.unwrap();
-        let ask = b"GET /health HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n";
-        stream.write_all(ask).await.unwrap();
-        let mut got = String::new();
-        let limit = std::time::Duration::from_secs(10);
-        let end = tokio::time::timeout(limit, stream.read_to_string(&mut got));
-        end.await.expect("an answer").unwrap();
-        assert!(got.starts_with("HTTP/1.1 "), "{got}");
-
-        // The address is taken now. A workshop that is to have it says so,
-        // and one with the program does not ask for it.
-        assert!(people_s_listener(ServedBy::Workshop, at).await.is_err());
-        let none = people_s_listener(ServedBy::Program, at).await.unwrap();
-        assert!(none.is_none());
-        let limit = std::time::Duration::from_millis(200);
-        let ended = tokio::time::timeout(limit, answer_people(app, none)).await;
-        assert!(ended.is_err(), "it ended with nobody to answer");
-    }
-
     fn a_person(ends: i64) -> workshop_auth::Person {
         let (login, account) = ("person-1".to_owned(), "7".to_owned());
         workshop_auth::Person::signed_in(login, account, "made-up".to_owned(), ends)
@@ -1907,9 +1847,7 @@ mod tests {
         let store = workshop_sync::Store::open(&dir.path().join("chat.db")).unwrap();
         let (notify, _) = tokio::sync::broadcast::channel(1);
         let app = workshop::web::App::new(std::sync::Arc::new(store), notify, Vec::new());
-        let origin = "https://industry.example.org".to_owned();
-        let auth = workshop_auth::Auth::new(workshop_auth::Sites { origin });
-        let lender = people_of(&app, &std::sync::Arc::new(auth));
+        let lender = people_of(&app);
 
         let (people, now) = (app.people(), workshop::Moment::now());
         let lives = a_person(now.wall + 3600);

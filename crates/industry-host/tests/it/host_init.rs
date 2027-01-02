@@ -199,6 +199,35 @@ fn what_an_upgrade_runs_asks_for_no_lock_of_its() {
     doctor(&h, &l, &s, &mut quiet()).unwrap();
 }
 
+/// The first that an upgrade from a release without the read interface runs of
+/// this one: each factory of the settings gets its record, which says that it is
+/// read as before. Without it every factory would stand still once the programs
+/// go by the records.
+#[test]
+fn units_only_gives_each_factory_its_first_record() {
+    let (_r, l, h) = ready();
+    run(&h, &l, None, Some(answers()), &mut Never, &mut quiet()).unwrap();
+    let s = settings::load(&l.settings()).unwrap();
+    assert!(!s.factories.is_empty());
+    // As a host of that release has it.
+    let records = l.read_records();
+    let _ = std::fs::remove_dir_all(records.parent().unwrap());
+    let _ = std::fs::remove_file(l.read_known());
+    let mut said = Vec::new();
+    units_only(&h, &l, None, &mut |x: &str| said.push(x.to_owned())).unwrap();
+    for name in s.factories.keys() {
+        let text = std::fs::read_to_string(records.join(name).join("record.json"));
+        assert!(text.unwrap().contains(r#""road": "mcp""#), "{name}");
+        assert_eq!(
+            service_containers::read_is_left_over(&l, name),
+            Ok(false),
+            "{name}: {said:#?}"
+        );
+    }
+    let known: String = s.factories.keys().map(|n| format!("{n}\n")).collect();
+    assert_eq!(std::fs::read_to_string(l.read_known()).unwrap(), known);
+}
+
 /// A host with names and no [workshop]: what an upgrade and each pull run
 /// writes Caddy's names again where its log has more of a call than it is to
 /// have, starts Caddy once for it, and again only where that start failed. It
@@ -2307,7 +2336,7 @@ fn the_doctor_names_callers_with_one_key() {
     assert_eq!(told(&s, ["1", "1", "2", "3"]), (vec![], vec![]));
 }
 
-const WORKSHOP: &str = "[workshop]\nlisten = \"127.0.0.1:8490\"\nfactories = [\"acme-web\"]\n\
+pub const WORKSHOP: &str = "[workshop]\nlisten = \"127.0.0.1:8490\"\nfactories = [\"acme-web\"]\n\
     model = \"qwen3.8-flash-next\"\npool = \"main\"\n";
 const OBEYA: &str = "[annex.obeya]\nurl = \"http://obeya.tehas\"\nlisten = \"0.0.0.0:8493\"\n\
     \n[annex.obeya.plant]\nmodel = \"qwen3.8-flash-next\"\npool = \"main\"\n";
@@ -2370,37 +2399,34 @@ fn the_doctor_tells_an_unreadable_layer_that_it_asks_nothing_of() {
 }
 
 /// Adds `text` at the end of `file` in the host's settings.
-fn add(l: &Layout, file: &str, text: &str) {
+pub fn add(l: &Layout, file: &str, text: &str) {
     let at = l.settings().join(file);
     let had = std::fs::read_to_string(&at).unwrap();
     std::fs::write(&at, format!("{had}\n{text}")).unwrap();
 }
 
-const WAREHOUSE: &str = "[archive]\ndir = \"/var/lib/industry/archive\"\n\n\
-    [warehouse]\nurl = \"http://192.0.2.1:7480\"\n";
-const ARCHIVE_KEY_NOT_SET: &str = "INDUSTRY_WAREHOUSE_ARCHIVE_KEY is not set: \
-    printf '%s' \"$VALUE\" | sudo industry secrets set INDUSTRY_WAREHOUSE_ARCHIVE_KEY";
-const OWN_APP: &str = "[adapter]\napp_id = 77\nslug = \"acme-web-app\"\n";
-
-/// The archive job reads the key and stops without it; the gateway does not
-/// read it, so its own list does not ask for it (#3112).
+/// 2.3's settings and its key load and do nothing, so the doctor asks for no
+/// such key and finds no fault with one that is set.
 #[test]
-fn the_doctor_names_the_warehouses_key_when_it_is_not_set() {
+fn the_doctor_passes_with_2_3s_warehouse_and_its_key_or_without() {
     let (_r, l, h) = ready();
-    add(&l, "industry.toml", WAREHOUSE);
+    let held = "[archive]\ndir = \"/var/lib/industry/archive\"\n\n\
+        [warehouse]\nurl = \"http://192.0.2.1:7480\"\n";
+    add(&l, "industry.toml", held);
     h.answer(ARCHIVE_UNITS, 0, &[TIMER_ON, RAN_WELL].join("\n"));
     let s = settings::load(&l.settings()).unwrap();
-    assert!(settings::secrets::unset(&s, |n| SECRETS.contains(n)).is_empty());
-    let e = doctor(&h, &l, &s, &mut quiet()).unwrap_err();
-    assert_eq!(e, [ARCHIVE_KEY_NOT_SET]);
-    let mut said = Vec::new();
-    check_run(&h, &l, &s, &mut |x: &str| said.push(x.to_owned())).unwrap();
-    assert!(said.iter().any(|x| x == ARCHIVE_KEY_NOT_SET), "{said:#?}");
-
-    let held = format!("{SECRETS}INDUSTRY_WAREHOUSE_ARCHIVE_KEY=d\n");
-    h.answer("systemd-creds decrypt", 0, &held);
-    doctor(&h, &l, &s, &mut quiet()).unwrap();
+    for key in ["", "INDUSTRY_WAREHOUSE_ARCHIVE_KEY=d\n"] {
+        h.answer("systemd-creds decrypt", 0, &format!("{SECRETS}{key}"));
+        let mut said = Vec::new();
+        doctor(&h, &l, &s, &mut |x: &str| said.push(x.to_owned())).unwrap();
+        assert!(
+            !said.iter().any(|x| x.contains("_ARCHIVE_KEY")),
+            "{said:#?}"
+        );
+    }
 }
+
+const OWN_APP: &str = "[adapter]\napp_id = 77\nslug = \"acme-web-app\"\n";
 
 /// The key of a factory's own App is in the factory's layer, and the shared
 /// one does not stand in for it (#3112).
@@ -3476,14 +3502,13 @@ fn the_doctor_does_not_say_the_proxys_word() {
     assert!(!h.calls.borrow().iter().any(|c| c.contains(&word)));
 }
 
-/// The doctor says where Caddy and the workshop have two words, with the
-/// workshop or the program at the people's address, and what the program had of
-/// requests past the proxy where that has it. It fails for none of these. A
+/// The doctor says where Caddy and the workshop have two words, and what the
+/// program had of requests past the proxy. It fails for none of these. A
 /// container that does not run is asked neither, and the check that `init` and
 /// an upgrade end with says neither: the upgrade makes the word after it.
 #[test]
 fn the_doctor_says_that_the_word_is_off_and_what_came_past_the_proxy() {
-    use service_containers::workshop::{PAST_PROXY_SH, ServedBy};
+    use service_containers::workshop::PAST_PROXY_SH;
 
     let (_r, l, h) = ready();
     let mut a = answers();
@@ -3527,9 +3552,9 @@ fn the_doctor_says_that_the_word_is_off_and_what_came_past_the_proxy() {
         ]
         .map(|words| said.iter().any(|x| x.contains(words)))
     };
-    let asked = |by| {
+    let asked = || {
         let mut said = Vec::new();
-        let done = industry_host::doctor_served_by(by, &h, &l, &s, &mut |x: &str| {
+        let done = doctor(&h, &l, &s, &mut |x: &str| {
             said.push(x.to_owned());
         });
         let failed = done.err().unwrap_or_default();
@@ -3538,10 +3563,9 @@ fn the_doctor_says_that_the_word_is_off_and_what_came_past_the_proxy() {
     };
     let one = "a request came past industry's proxy, from another address";
     log(0, one);
-    assert_eq!(asked(ServedBy::Program), [true, true, false]);
+    assert_eq!(asked(), [true, true, false]);
     log(1, one);
-    assert_eq!(asked(ServedBy::Program), [true, true, true]);
-    assert_eq!(asked(ServedBy::Workshop), [true, false, false]);
+    assert_eq!(asked(), [true, true, true]);
     let mut said = Vec::new();
     let _ = doctor(&h, &l, &s, &mut |x: &str| said.push(x.to_owned()));
     assert!(kinds(&said)[0], "{said:#?}");
@@ -3549,7 +3573,7 @@ fn the_doctor_says_that_the_word_is_off_and_what_came_past_the_proxy() {
     let _ = check_run(&h, &l, &s, &mut |x: &str| said.push(x.to_owned()));
     assert_eq!(kinds(&said), [false; 3], "{said:#?}");
     h.port().machine(&workshop, Presence::Stopped);
-    assert_eq!(asked(ServedBy::Program), [false; 3], "it does not run");
+    assert_eq!(asked(), [false; 3], "it does not run");
 }
 
 /// On a host with names and no [workshop] what an upgrade runs writes Caddy's
@@ -4184,8 +4208,10 @@ fn the_check_an_upgrade_asks_first_looks_at_the_workshops_nftables() {
         std::fs::write(at.join("industry"), "").unwrap();
         at.join("industry")
     };
-    let asked =
-        |exe: &Path, s: &settings::Settings| industry_host::upgrade::fence_refused(&h, &l, s, exe);
+    let asked = |exe: &Path, s: &settings::Settings| {
+        let within = service_containers::NFTABLES_BOUND;
+        industry_host::upgrade::fence_refused(&h, &l, s, exe, within)
+    };
     let place = program(l.root.join("usr/local/bin"));
     assert_eq!(asked(&place, &s), None);
     assert_eq!(h.port().calls(), [], "a person's check asks nothing");
@@ -4421,9 +4447,8 @@ fn the_doctor_names_a_workshop_create_that_did_not_end() {
     const BEFORE: &str = "/var/lib/industry-workshop/applied";
     const PASSED: &str = "the check passed";
     const BUT: &str = "the check passed, but for what it says of the workshop above";
-    let well = |h: &Host| people_wait(h, 1);
+    let well = |_: &Host| {};
     let silent = |h: &Host| {
-        people_wait(h, 1);
         h.port().fail(Op::Read, Times::Always, times_out(Op::Read));
     };
     let up = Presence::Running;
@@ -4480,7 +4505,6 @@ fn the_doctor_names_a_workshop_create_that_did_not_end() {
 fn the_doctor_names_the_settings_pull_where_the_checkouts_are_apart() {
     for (theirs, apart) in [("abcd\n", true), ("0123\n", false)] {
         let amiss = |h: &Host| {
-            people_wait(h, 1);
             h.answer_containing("rev-parse HEAD", 0, "0123\n");
             let theirs = theirs.to_owned();
             h.port().guest(move |_, run, _, _| {
@@ -4513,9 +4537,7 @@ fn the_doctor_names_the_settings_pull_where_the_checkouts_are_apart() {
 /// as well.
 #[test]
 fn the_doctor_names_a_cut_create_once() {
-    let waits = |h: &Host| people_wait(h, 0);
     let down = |h: &Host| {
-        people_wait(h, 1);
         let ask = [
             "systemctl",
             "is-active",
@@ -4523,26 +4545,12 @@ fn the_doctor_names_a_cut_create_once() {
             "industry-workshop.service",
         ];
         answers_with(h, &ask, 3);
-        answers_with(h, &["test", "-e", "/var/lib/industry-workshop.applied"], 1);
     };
-    type Amiss<'a> = &'a dyn Fn(&Host);
-    let cases: [(Amiss, &str); 2] = [
-        (&waits, "people's requests wait: "),
-        (&down, "nobody answers people: "),
-    ];
-    for (amiss, starts) in cases {
-        let (said, _) = told_of_the_workshop(Presence::Running, &[], amiss, true, false);
-        let [line] = said.as_slice() else {
-            panic!("{starts}{said:#?}");
-        };
-        assert!(line.starts_with(starts), "{line}");
-    }
-}
-
-/// The container's answer whether people's requests wait: 1 where none do.
-fn people_wait(h: &Host, code: i32) {
-    let file = "/run/systemd/system/industry-interface.service.d/zzzz-waits.conf";
-    answers_with(h, &["test", "-e", file], code);
+    let (said, _) = told_of_the_workshop(Presence::Running, &[], down, true, false);
+    let [line] = said.as_slice() else {
+        panic!("{said:#?}");
+    };
+    assert!(line.starts_with("nobody answers people: "), "{line}");
 }
 
 /// `cmd`, asked by root in the workshop's container, ends with `code`.

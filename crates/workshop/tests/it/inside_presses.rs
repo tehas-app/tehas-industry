@@ -1,7 +1,6 @@
 //! What a person presses on a page of the Interface's program, 18 and 20 to
 //! 24 on its socket (`src/inside/presses.rs`): each press does what its own
-//! path says and nothing else, is answered as at the people's address, and
-//! one that is refused did nothing.
+//! path says and nothing else, and one that is refused did nothing.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -20,18 +19,16 @@ use tokio::net::{TcpStream, UnixStream};
 use workshop::Moment;
 use workshop::web::BODY_MAX;
 use workshop_auth::presence::Window;
-use workshop_auth::{Auth, Person, Sites};
+use workshop_auth::{Person, Sites};
 use workshop_sessions::{Input, Keep, Kind};
 use workshop_sync::ticket_chat::{self, Fut, Setup};
 use workshop_sync::{AnswerFault, Answering, Floor, GatePlace as Place, Known, Whose};
 
+use crate::doors::{line_on, send, send_on};
 use crate::inside::{Workshop, own_uid};
-use crate::inside_public::{line_on, send, send_on};
 use crate::ports_fake::PersonSite;
 use crate::ports_forward::{Hooks, PassSite};
-use crate::route_snapshots::raw;
-use crate::route_snapshots::{hand_off, take_hand_off};
-use crate::support::{FACTORY, LANDING, REPO, item, post_late};
+use crate::support::{FACTORY, LANDING, REPO, cookie_of_a_handle, item, post_late};
 use crate::web::{managed, milestones_world, report};
 
 mod alike;
@@ -56,24 +53,22 @@ const SECOND: &str = "person-3";
 /// The window that has control when a test starts, and another.
 const WINDOW: &str = "w0123456789abcdef01234567";
 pub(crate) const OTHER: &str = "wother";
-/// Longer than any of these waits takes when all is well.
-const SOON: Duration = Duration::from_secs(10);
+/// Longer than any of these waits takes when all is well, on a busy machine too.
+const SOON: Duration = Duration::from_secs(60);
 const NOTE: &str = "A note for the logbook.";
 const WORD: &str = "Take 9 first.";
 
 pub(crate) struct Rig {
     pub(crate) w: Workshop,
     world: World,
-    /// The sign-in of each person: its handle, and its cookie on the web.
-    people: BTreeMap<&'static str, (String, String)>,
-    /// Who is signed in on the web.
-    auth: Arc<Auth>,
+    /// The handle of each person's sign-in.
+    people: BTreeMap<&'static str, String>,
     /// What the code host knows [`PERSON`]'s sign-in by handle by.
     key: String,
 }
 
-/// One press: its number, its path on the socket below the factory's, its
-/// host and path on the web, its body and its window.
+/// One press: its number, its path on the socket below the factory's, the
+/// host and path at which a page sends it, its body and its window.
 #[derive(Clone, Debug)]
 pub(crate) struct Press {
     pub(crate) n: u8,
@@ -166,7 +161,6 @@ async fn rig_at(
     on: impl FnOnce(FakeSite) -> Arc<dyn Site>,
 ) -> Rig {
     let origin = format!("{scheme}://{LANDING}");
-    let session = workshop_auth::cookie_names(&origin).0;
     let w = Workshop::bare_of(own_uid(), factories).await;
     for f in factories {
         let mut view = queue::View::default();
@@ -184,10 +178,8 @@ async fn rig_at(
             .collect(),
         endpoints: Vec::new(),
     });
-    let auth = Auth::new(Sites { origin });
-    let auth = auth.with_factories([FACTORY.to_owned()]);
-    let auth = Arc::new(auth.with_host_sites(true));
-    w.app.sign_in_with(Arc::clone(&auth));
+    let sites = Sites::new(origin).with_factories([FACTORY.to_owned()]);
+    w.app.sign_in_with(sites.with_host_sites(true));
     let person = |login: &str| {
         // The number the World gives the account.
         account(login, &format!("id-{login}"))
@@ -204,17 +196,10 @@ async fn rig_at(
     let world = world.with_account(READER, AccountKind::Person, Standing::Read);
     let world = world.ticket(9, |t| t.title("Issue 9").author(who));
     let mut people = BTreeMap::new();
-    for p in [first, person(READER)] {
-        let login = [who, READER];
-        let login = login.into_iter().find(|l| *l == p.login).unwrap();
-        let web = person(login);
-        for key in [p.key(), web.key()] {
-            world.clone().person(key, login);
-        }
+    for (login, p) in [(who, first), (READER, person(READER))] {
+        world.clone().person(p.key(), login);
         let handle = w.app.people().open(p, Moment::now()).unwrap();
-        let id = auth.session_for(web, net::now()).unwrap();
-        let cookie = format!("{session}={id}");
-        people.insert(login, (handle.expose().to_owned(), cookie));
+        people.insert(login, handle.expose().to_owned());
     }
     w.app.keep_milestones(
         vec![managed(releases)],
@@ -246,7 +231,6 @@ async fn rig_at(
         w,
         world,
         people,
-        auth,
         key,
     }
 }
@@ -267,7 +251,7 @@ fn kind(v: &Value) -> &str {
 
 impl Rig {
     pub(crate) fn handle(&self, login: &str) -> &str {
-        &self.people[login].0
+        &self.people[login]
     }
 
     /// `body` for `path` below the factory's, with these headers alone.
@@ -307,14 +291,24 @@ impl Rig {
         self.sent(p.path, &headers, p.text()).await
     }
 
-    /// `p` as a page at the people's address sends it for `login`.
-    async fn on_the_web(&self, login: &str, p: &Press) -> Answer {
-        let origin = format!("http://{}", p.web.0);
-        let mut headers = vec![("cookie", &*self.people[login].1), ("origin", &origin)];
-        headers.extend(p.window.map(|w| ("x-viewer", w)));
-        let stream = TcpStream::connect(self.w.addr).await.unwrap();
-        let body = Full::new(Bytes::from(p.text()));
-        answer(send(stream, ("POST", p.web.0, &p.web.1), &headers, body).await).await
+    /// Whether the sign-in of `login`'s handle still stands.
+    fn signed_in(&self, login: &str) -> bool {
+        self.lives(self.handle(login))
+    }
+
+    fn lives(&self, handle: &str) -> bool {
+        self.w.app.people().person(handle, Moment::now()).is_some()
+    }
+
+    /// What signs [`PERSON`] in once more at any moment, and gives that handle.
+    fn signs_in(&self) -> impl Fn() -> String + Clone + Send + use<> {
+        let (app, world) = (Arc::clone(&self.w.app), self.world.clone());
+        move || {
+            let person = account(PERSON, FIRST.account);
+            world.clone().person(person.key(), PERSON);
+            let handle = app.people().open(person, Moment::now()).unwrap();
+            handle.expose().to_owned()
+        }
     }
 
     fn lines(&self) -> Vec<(Kind, String, Option<String>)> {
@@ -387,28 +381,22 @@ fn still(v: &mut Value) {
 }
 
 /// A managed user of an enterprise, on the factory's list, presses and holds a
-/// ticket, on a page of the program and at the people's address, and is named
-/// by their whole login.
+/// ticket, and is named by their whole login.
 #[tokio::test]
-async fn a_managed_user_presses_and_holds_by_both_ways() {
+async fn a_managed_user_presses_and_holds() {
     const MANAGED: &str = "person-1_acme";
-    let hold = || press(20).with(json!({"kind": "hold", "reason": "not yet"}));
-    for web in [false, true] {
-        let r = rig_of(MANAGED, false, |site| Arc::new(site)).await;
-        let nine = tehas_ports::TicketKey::Number(9.try_into().unwrap());
-        r.world.label(&nine, "tehas:ready");
-        for p in presses().into_iter().chain([hold()]) {
-            let (status, v) = match web {
-                true => r.on_the_web(MANAGED, &p).await,
-                false => r.pressed(MANAGED, &p).await,
-            };
-            assert_eq!(status, 200, "{web} {}: {v}", p.n);
-        }
-        let wrote = format!("{:?}", r.world.wrote());
-        assert!(wrote.contains("Held by person-1_acme: not yet"), "{wrote}");
-        let said = (Kind::Admin, WORD.to_owned(), Some(MANAGED.to_owned()));
-        assert!(r.lines().contains(&said), "{:?}", r.lines());
+    let hold = press(20).with(json!({"kind": "hold", "reason": "not yet"}));
+    let r = rig_of(MANAGED, false, |site| Arc::new(site)).await;
+    let nine = tehas_ports::TicketKey::Number(9.try_into().unwrap());
+    r.world.label(&nine, "tehas:ready");
+    for p in presses().into_iter().chain([hold]) {
+        let (status, v) = r.pressed(MANAGED, &p).await;
+        assert_eq!(status, 200, "{}: {v}", p.n);
     }
+    let wrote = format!("{:?}", r.world.wrote());
+    assert!(wrote.contains("Held by person-1_acme: not yet"), "{wrote}");
+    let said = (Kind::Admin, WORD.to_owned(), Some(MANAGED.to_owned()));
+    assert!(r.lines().contains(&said), "{:?}", r.lines());
 }
 
 /// Each press changes what is its own, and nothing that is another's: a path
@@ -463,8 +451,7 @@ async fn each_press_does_its_own_work_alone() {
 }
 
 /// A pull over the socket is of a person on the factory's list who may write
-/// to the repository, as one on the web is. For another nothing is written and
-/// the handle lives on.
+/// to the repository. For another nothing is written and the handle lives on.
 #[tokio::test]
 async fn a_pull_over_the_socket_is_of_a_person_on_the_list_who_may_write() {
     for (login, standing, want) in [
@@ -486,85 +473,103 @@ async fn a_pull_over_the_socket_is_of_a_person_on_the_list_who_may_write() {
                 "{what}"
             );
         }
-        let people = r.w.app.people();
-        assert!(
-            people.person(r.handle(login), Moment::now()).is_some(),
-            "{what}"
-        );
+        assert!(r.signed_in(login), "{what}");
     }
 }
 
 /// What a person pressed on a ticket is kept with the number of their
-/// account, by whichever way it came.
+/// account.
 #[tokio::test]
-async fn a_press_is_kept_with_the_account_of_either_way() {
-    for by_program in [true, false] {
-        let r = rig().await;
-        let (status, body) = match by_program {
-            true => r.pressed(PERSON, &press(20)).await,
-            false => r.on_the_web(PERSON, &press(20)).await,
-        };
-        assert_eq!(status, 200, "{by_program}: {body}");
-        let kept = r.w.store.presses(FACTORY, 9).unwrap();
-        let of: Vec<_> = kept
-            .iter()
-            .map(|p| (&*p.login, p.account.as_deref()))
-            .collect();
-        assert_eq!(of, [(PERSON, Some(FIRST.account))], "{by_program}");
-    }
+async fn a_press_is_kept_with_the_account() {
+    let r = rig().await;
+    let (status, body) = r.pressed(PERSON, &press(20)).await;
+    assert_eq!(status, 200, "{body}");
+    let kept = r.w.store.presses(FACTORY, 9).unwrap();
+    let of: Vec<_> = kept
+        .iter()
+        .map(|p| (&*p.login, p.account.as_deref()))
+        .collect();
+    assert_eq!(of, [(PERSON, Some(FIRST.account))]);
 }
 
-/// The same press by both ways is answered the same and leaves the same
-/// behind, done or refused.
+/// A press that cannot be made as it is says what is wrong with it, and does
+/// nothing.
 #[tokio::test]
-async fn a_press_is_the_same_by_both_ways() {
-    let mut cases: Vec<(&str, Press)> = presses().map(|p| (PERSON, p)).into();
-    let odd = [
-        (18, json!({"action": "merge"})),
-        (18, json!({"action": "pull", "epic": 9, "into": "next"})),
-        (18, json!({"action": "drop", "milestone": 99})),
-        (20, json!({"kind": "hold", "reason": "Wait for the copy."})),
-        (20, json!({"kind": "log", "text": ""})),
-        (20, json!({"kind": "dance"})),
-        (20, json!("log")),
-        (21, json!({"text": " "})),
-        (21, json!({"text": WORD, "key": 7})),
-        (21, json!({"text": WORD, "key": "k".repeat(201)})),
-        (22, json!({"issue": 0})),
-        (22, json!({"issue": 4})),
-        (22, json!({"issue": 1260, "question": "Something else?"})),
-        (23, json!({"kind": "pin"})),
-        (23, json!({"kind": "loose", "issue": 77, "at": 0})),
-    ];
-    cases.extend(odd.map(|(n, body)| (PERSON, press(n).with(body))));
-    cases.extend(presses().map(|p| (READER, p)));
-    // Somebody else's window, while the first has control.
-    cases.extend([21, 22, 23].map(|n| {
-        let mut p = press(n);
-        p.window = Some(OTHER);
-        (PERSON, p)
-    }));
-    for (login, p) in cases {
-        let (socket, web) = (rig().await, rig().await);
-        let mut got = socket.pressed(login, &p).await;
-        let mut wanted = web.on_the_web(login, &p).await;
-        still(&mut got.1);
-        still(&mut wanted.1);
-        // A failure that wrote nothing is a 503 to the program, with the same
-        // sentence.
-        if wanted.0 == 502 {
-            assert_eq!(got.0, 503, "{login} {p:?}");
-            assert_eq!(got.1["title"], wanted.1["title"], "{login} {p:?}");
-        } else {
-            assert_eq!(got, wanted, "{login} {p:?}");
-        }
-        let (left, wanted) = (socket.effects(), web.effects());
-        assert_eq!(left, wanted, "{login} {p:?}");
-        assert_eq!(socket.lines(), web.lines(), "{login} {p:?}");
-        let heard = [&socket, &web].map(|r| r.w.agent.got());
-        assert_eq!(heard[0], heard[1], "{login} {p:?}");
-        assert_eq!(socket.targets(), web.targets(), "{login} {p:?}");
+async fn a_press_that_does_not_fit_says_why_and_does_nothing() {
+    for (n, body, status, says) in [
+        (
+            18,
+            json!({"action": "merge"}),
+            400,
+            "not a press of this view",
+        ),
+        (
+            18,
+            json!({"action": "pull", "epic": 9, "into": "next"}),
+            409,
+            "#9 is not an open epic",
+        ),
+        (
+            18,
+            json!({"action": "drop", "milestone": 99}),
+            409,
+            "only a milestone between next and the backlog can be dropped",
+        ),
+        (
+            20,
+            json!({"kind": "log", "text": ""}),
+            400,
+            "There is nothing to add to the logbook.",
+        ),
+        (20, json!({"kind": "dance"}), 400, "the body is not a press"),
+        (20, json!("log"), 400, "the body is not a press"),
+        (21, json!({"text": " "}), 400, "the message has no text"),
+        (
+            21,
+            json!({"text": WORD, "key": 7}),
+            400,
+            "The message key is not a word.",
+        ),
+        (
+            21,
+            json!({"text": WORD, "key": "k".repeat(201)}),
+            400,
+            "That is too long for one message key.",
+        ),
+        (22, json!({"issue": 0}), 400, "the wait has no issue"),
+        (
+            22,
+            json!({"issue": 1260, "question": "Something else?"}),
+            409,
+            "This ticket's row asks something else now than the page showed. Nothing was sent. \
+             Load the page again.",
+        ),
+        (
+            23,
+            json!({"kind": "pin"}),
+            400,
+            "the body is not a queue move",
+        ),
+        (
+            23,
+            json!({"kind": "loose", "issue": 77, "at": 0}),
+            409,
+            "#77 is not open, or the factory does not have it.",
+        ),
+    ] {
+        let r = rig().await;
+        let before = r.all();
+        let p = press(n).with(body);
+        let (got, v) = r.pressed(PERSON, &p).await;
+        assert_eq!((got, v["title"].as_str()), (status, Some(says)), "{p:?}");
+        assert_eq!(r.all(), before, "{p:?}");
     }
+    // A wait that is gone is as good as pressed, and nothing is left to do.
+    let r = rig().await;
+    let before = r.all();
+    let gone = press(22).with(json!({"issue": 4}));
+    assert_eq!(r.pressed(PERSON, &gone).await, (200, json!({"ok": true})));
+    assert_eq!(r.all(), before);
 }
 
 /// A call for nobody, for somebody unknown, for two, or for one whose sign-in
@@ -589,10 +594,14 @@ async fn a_press_is_for_one_person_who_is_signed_in() {
             let (status, v) = r.sent(p.path, &headers, p.text()).await;
             assert_eq!(status, 401, "{}: {v}", p.n);
             assert_eq!(kind(&v) == "signed-out", says == "signed-out", "{v}");
+            // The answer does not say whether there is such a factory.
+            let none = r.sent_to("no-such", p.path, &headers, p.text()).await;
+            assert_eq!(none, (status, v), "{}", p.n);
         }
-        // The web's own names of a person and a window are nobody's here.
+        // A browser's names of a person and a window are nobody's here.
+        let cookie = cookie_of_a_handle(one);
         let web = [
-            ("cookie", &*r.people[PERSON].1),
+            ("cookie", &*cookie),
             ("x-viewer", WINDOW),
             ("x-industry-login", PERSON),
         ];
@@ -677,7 +686,6 @@ fn telling() -> [Press; 7] {
             9 => "ticket/9/act",
             _ => "ticket/999/act",
         };
-        p.web.1 = format!("/api/{FACTORY}/{}", p.path);
         p
     };
     [
@@ -722,27 +730,6 @@ fn no_repository() -> Known {
 }
 
 impl Rig {
-    /// `p` by the way `web` says.
-    async fn by(&self, web: bool, p: &Press) -> Answer {
-        match web {
-            true => self.on_the_web(PERSON, p).await,
-            false => self.pressed(PERSON, p).await,
-        }
-    }
-
-    /// The host of each site and [`PERSON`]'s cookie there.
-    async fn sites(&self) -> BTreeMap<&'static str, (String, String)> {
-        let host_site = format!("{FACTORY}{}.example.org", settings::HOST_LABEL);
-        let (addr, cookie) = (self.w.addr, &self.people[PERSON].1);
-        let (nonce, code) = hand_off(addr, cookie, &host_site, "/ticket/9").await;
-        let host_cookie = take_hand_off(addr, &host_site, &nonce, &code).await;
-        BTreeMap::from([
-            ("landing", (LANDING.to_owned(), cookie.clone())),
-            ("chat", (CHAT.to_owned(), cookie.clone())),
-            ("host", (host_site, host_cookie)),
-        ])
-    }
-
     /// Whether a press has asked for a new read of the milestones since this
     /// was asked last.
     async fn woken(&self) -> bool {
@@ -756,30 +743,25 @@ impl Rig {
 /// nothing is read, kept or woken for them.
 #[tokio::test]
 async fn a_press_asks_who_may_read_before_anything_else() {
-    for web in [true, false] {
-        let (r, persons) = rig_of_readers().await;
-        persons.hide(true);
-        let (before, read) = (r.all(), read_of(&persons));
-        for p in telling() {
-            let (status, v) = r.by(web, &p).await;
-            let wanted = (403, "not-a-reader");
-            assert_eq!((status, kind(&v)), wanted, "{web} {p:?}: {v}");
-        }
-        assert_eq!(read_of(&persons), read, "{web}");
-        assert!(!r.woken().await, "{web}");
-        assert_eq!(r.all(), before, "{web}");
+    let (r, persons) = rig_of_readers().await;
+    persons.hide(true);
+    let (before, read) = (r.all(), read_of(&persons));
+    for p in telling() {
+        let (status, v) = r.pressed(PERSON, &p).await;
+        assert_eq!((status, kind(&v)), (403, "not-a-reader"), "{p:?}: {v}");
     }
+    assert_eq!(read_of(&persons), read);
+    assert!(!r.woken().await);
+    assert_eq!(r.all(), before);
 }
 
-/// The status of a press in doubt, by the way `web` says.
-fn in_doubt(web: bool) -> u16 {
-    if web { 502 } else { 503 }
-}
+/// What a press is told of whose person it is not known what they may do.
+const IN_DOUBT: &str = "What your account may do could not be checked. Try again in a moment.";
 
 /// The repository being public, whom the code host refuses reads what anybody
 /// reads and presses nothing: no word in the chat, no hold, no note and no other. Each
-/// press is told that the right could not be checked. The refusal is the one reason: once the code host answers of the same person, each good
-/// press and the hold are done, by either way.
+/// press is told that the right could not be checked. The refusal is the one reason: once
+/// the code host answers of the same person, each good press and the hold are done.
 #[tokio::test]
 async fn whom_the_code_host_refuses_presses_nothing_on_a_public_repository() {
     let (r, persons) = rig_of_readers().await;
@@ -791,32 +773,28 @@ async fn whom_the_code_host_refuses_presses_nothing_on_a_public_repository() {
     let hold = || press(20).with(json!({"kind": "hold", "reason": "Wait."}));
     persons.facts_fail(Some(Outcome::Forbidden));
     let (before, read) = (r.all(), read_of(&persons));
-    for web in [true, false] {
-        for p in presses().into_iter().chain(telling()) {
-            let (status, v) = r.by(web, &p).await;
-            assert_eq!(status, in_doubt(web), "{web} {p:?}: {v}");
-        }
-        let path = format!("/v1/people/reads/{FACTORY}");
-        let (status, _, body) = r.w.call_as(r.handle(PERSON), "GET", &path).await;
-        let word: Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!((status, word), (200, json!({"reads": "yes"})));
+    for p in presses().into_iter().chain(telling()) {
+        let (status, v) = r.pressed(PERSON, &p).await;
+        assert_eq!((status, &v["title"]), (503, &json!(IN_DOUBT)), "{p:?}");
     }
+    let path = format!("/v1/people/reads/{FACTORY}");
+    let (status, _, body) = r.w.call_as(r.handle(PERSON), "GET", &path).await;
+    let word: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!((status, word), (200, json!({"reads": "yes"})));
     assert_eq!(read_of(&persons), read);
     assert!(!r.woken().await);
     assert_eq!(r.all(), before);
 
-    for web in [true, false] {
-        let (r, persons) = rig_of_readers().await;
-        r.world.label(&nine, "tehas:ready");
-        persons.facts_fail(Some(Outcome::Forbidden));
-        assert_eq!(r.by(web, &hold()).await.0, in_doubt(web), "{web}");
-        persons.facts_fail(None);
-        for p in presses().into_iter().chain([hold()]) {
-            let before = r.all();
-            let (status, v) = r.by(web, &p).await;
-            assert_eq!(status, 200, "{web} {p:?}: {v}");
-            assert_ne!(r.all(), before, "{web} {p:?} did nothing");
-        }
+    let (r, persons) = rig_of_readers().await;
+    r.world.label(&nine, "tehas:ready");
+    persons.facts_fail(Some(Outcome::Forbidden));
+    assert_eq!(r.pressed(PERSON, &hold()).await.0, 503);
+    persons.facts_fail(None);
+    for p in presses().into_iter().chain([hold()]) {
+        let before = r.all();
+        let (status, v) = r.pressed(PERSON, &p).await;
+        assert_eq!(status, 200, "{p:?}: {v}");
+        assert_ne!(r.all(), before, "{p:?} did nothing");
     }
 }
 
@@ -834,9 +812,8 @@ const NO_PRESS: [&str; 7] = [
     "/v1/relay/{*rest}",
 ];
 
-/// Every way to a press, of both lists as they are in the program, is closed
-/// to who may not read the repository. A press added to either is walked here
-/// with the rest, and one that is not on the people's list is not taken at all.
+/// Every way to a press, as the router has them, is closed to who may not read
+/// the repository. A press added there is walked here with the rest.
 #[tokio::test]
 async fn every_press_is_for_who_may_read_the_repository() {
     let (r, persons) = rig_of_readers().await;
@@ -847,27 +824,8 @@ async fn every_press_is_for_who_may_read_the_repository() {
         assert!(!path.contains('{'), "this test fills no such path: {shape}");
         path
     };
-    let sites = r.sites().await;
     let read = read_of(&persons);
     let mut walked = 0;
-    for (site, shape) in workshop::web::App::presses() {
-        let (host, cookie) = &sites[site];
-        let (path, origin) = (filled(shape), format!("http://{host}"));
-        let headers = [
-            ("cookie", &**cookie),
-            ("origin", &origin),
-            ("x-viewer", WINDOW),
-        ];
-        let stream = TcpStream::connect(r.w.addr).await.unwrap();
-        let body = Full::new(Bytes::from_static(b"{}"));
-        let got = answer(send(stream, ("POST", host, &path), &headers, body).await).await;
-        assert_eq!(
-            (got.0, kind(&got.1)),
-            (403, "not-a-reader"),
-            "{site} {shape}"
-        );
-        walked += 1;
-    }
     let one = [
         ("x-industry-person", r.handle(PERSON)),
         ("x-industry-viewer", WINDOW),
@@ -889,7 +847,7 @@ async fn every_press_is_for_who_may_read_the_repository() {
         );
         walked += 1;
     }
-    assert!(walked >= 14, "only {walked} were walked");
+    assert!(walked >= 6, "only {walked} were walked");
     assert_eq!(read_of(&persons), read);
     assert!(!r.woken().await);
     assert_eq!(r.all(), before);
@@ -921,155 +879,53 @@ fn good(shape: &str) -> String {
     format!("{} ", p.text())
 }
 
-/// A press at the people's address whose right, or whose sign-in, is gone when
-/// its body is whole does nothing and is told so. The same press is done where
-/// nothing is gone, so what stops it is not its body.
-#[tokio::test]
-async fn a_press_is_asked_again_when_its_body_is_whole() {
-    let mut wrong = Vec::new();
-    for gone in [Gone::Right, Gone::SignIn, Gone::Nothing] {
-        for (site, shape) in workshop::web::App::presses() {
-            let (r, persons) = rig_of_readers().await;
-            let (host, cookie) = r.sites().await.remove(site).unwrap();
-            let (before, body) = (r.all(), good(shape));
-            // The window that has control, and for control another.
-            let window = if shape.ends_with("/control") {
-                OTHER
-            } else {
-                WINDOW
-            };
-            let path = shape.replace("{f}", FACTORY).replace("{n}", "9");
-            let origin = format!("http://{host}");
-            let headers = [
-                ("origin", origin.as_str()),
-                ("cookie", &cookie),
-                ("x-viewer", window),
-            ];
-            let status = match gone {
-                Gone::Right => 403,
-                Gone::SignIn => 401,
-                Gone::Nothing => 200,
-            };
-            let goes = || match gone {
-                Gone::Right => {
-                    persons.hide(true);
-                    r.w.app.rights_run_out();
-                }
-                Gone::SignIn => r.auth.sign_out(Some(&cookie), net::now()),
-                Gone::Nothing => {}
-            };
-            let stream = TcpStream::connect(r.w.addr).await.unwrap();
-            let (got, said) = post_late(stream, (&host, &path), &headers, &body, goes).await;
-            let (done, stays) = (r.all() != before, status == 200);
-            if got != status || done != stays {
-                wrong.push(format!(
-                    "{gone:?}, {site} {shape}: {got} {said}, done: {done}"
-                ));
-            }
-            if !stays && r.woken().await {
-                wrong.push(format!("{gone:?}, {site} {shape}: the pass was woken"));
-            }
-        }
-    }
-    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-}
-
-/// The answer's status and whether the press did something, where its body
-/// comes in eight pieces, one each second.
-async fn slowly(site: &'static str, shape: &'static str) -> (String, bool) {
-    let r = rig().await;
-    let (host, cookie) = r.sites().await.remove(site).unwrap();
-    let (before, body) = (r.all(), good(shape));
-    let window = if shape.ends_with("/control") {
-        OTHER
-    } else {
-        WINDOW
-    };
-    let path = shape.replace("{f}", FACTORY).replace("{n}", "9");
-    let head = format!(
-        "POST {path} HTTP/1.1\r\nhost: {host}\r\norigin: http://{host}\r\n\
-         cookie: {cookie}\r\nx-viewer: {window}\r\nconnection: close\r\n\
-         content-length: {}\r\n\r\n",
-        body.len()
-    );
-    let mut stream = TcpStream::connect(r.w.addr).await.unwrap();
-    stream.write_all(head.as_bytes()).await.unwrap();
-    for piece in body.as_bytes().chunks(body.len().div_ceil(8)) {
-        tokio::time::sleep(Duration::from_secs(1)).await;
-        stream.write_all(piece).await.unwrap();
-    }
-    let mut got = String::new();
-    let end = stream.read_to_string(&mut got);
-    tokio::time::timeout(SOON, end).await.unwrap().unwrap();
-    let line = got.lines().next().unwrap_or_default().to_owned();
-    (line, r.all() != before)
-}
-
 /// A press whose body comes slowly, and is whole in its time, is made.
 #[tokio::test]
 async fn a_press_whose_body_comes_slowly_is_made() {
-    let presses: Vec<_> = workshop::web::App::presses().collect();
     let mut coming = Vec::new();
-    for (site, shape) in presses {
-        coming.push((site, shape, tokio::spawn(slowly(site, shape))));
+    for p in presses() {
+        coming.push(tokio::spawn(async move {
+            let r = rig().await;
+            let before = r.all();
+            let (mut stream, body) = r.begun(&p).await;
+            // In eight pieces at the most, one each second.
+            for piece in body.as_bytes().chunks(body.len().div_ceil(8)) {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                stream.write_all(piece).await.unwrap();
+            }
+            let mut got = String::new();
+            let end = stream.read_to_string(&mut got);
+            tokio::time::timeout(SOON, end).await.unwrap().unwrap();
+            assert!(got.starts_with("HTTP/1.1 200 "), "{}: {got}", p.n);
+            assert_ne!(r.all(), before, "{}: nothing was done", p.n);
+        }));
     }
-    let mut wrong = Vec::new();
-    for (site, shape, press) in coming {
-        let (line, done) = press.await.unwrap();
-        if !line.starts_with("HTTP/1.1 200 ") || !done {
-            wrong.push(format!("{site} {shape}: {line}, done: {done}"));
-        }
-    }
-    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-}
-
-/// The host of `site`, as [`workshop::web::App::presses`] names it.
-fn host_of(site: &str) -> String {
-    match site {
-        "landing" => LANDING.to_owned(),
-        "chat" => CHAT.to_owned(),
-        _ => format!("{FACTORY}{}.example.org", settings::HOST_LABEL),
+    for press in coming {
+        press.await.unwrap();
     }
 }
 
 impl Rig {
-    /// A press of `who` at the people's address, of whose body `sent` bytes
-    /// come and then no more: its stream.
-    async fn unfinished(
-        &self,
-        (site, shape): (&str, &str),
-        who: &str,
-        headers: &str,
-        sent: usize,
-    ) -> TcpStream {
-        let host = host_of(site);
-        let cookie = match site {
-            "host" => self.sites().await.remove(site).unwrap().1,
-            _ => self.people[who].1.clone(),
-        };
-        let path = shape.replace("{f}", FACTORY).replace("{n}", "9");
-        let head = format!(
-            "POST {path} HTTP/1.1\r\nhost: {host}\r\ncookie: {cookie}\r\n{headers}\
-             transfer-encoding: chunked\r\n\r\n"
-        );
-        let mut stream = TcpStream::connect(self.w.addr).await.unwrap();
-        stream.write_all(head.as_bytes()).await.unwrap();
-        if sent > 0 {
-            let piece = format!("{sent:x}\r\n{}\r\n", " ".repeat(sent));
-            stream.write_all(piece.as_bytes()).await.unwrap();
+    /// A press with these headers, of whose body `sent` bytes come and then no
+    /// more: what is answered before the body is given up.
+    async fn unfinished(&self, path: &str, headers: &[(&str, &str)], sent: usize) -> String {
+        let mut head = format!("POST /v1/f/{FACTORY}/{path} HTTP/1.1\r\nhost: ui.sock\r\n");
+        for (name, value) in headers {
+            head += &format!("{name}: {value}\r\n");
         }
-        stream
-    }
-}
-
-/// What comes on `stream` before a body that stays away is given up.
-async fn told(mut stream: TcpStream) -> String {
-    let mut got = vec![0; 4096];
-    let read = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut got)).await;
-    match read {
-        Ok(Ok(n)) => String::from_utf8_lossy(&got[..n]).into_owned(),
-        Ok(Err(e)) => e.to_string(),
-        Err(_) => "nothing".to_owned(),
+        head += "transfer-encoding: chunked\r\n\r\n";
+        if sent > 0 {
+            head += &format!("{sent:x}\r\n{}\r\n", " ".repeat(sent));
+        }
+        let mut stream = UnixStream::connect(&self.w.socket).await.unwrap();
+        stream.write_all(head.as_bytes()).await.unwrap();
+        let mut got = vec![0; 4096];
+        let read = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut got)).await;
+        match read {
+            Ok(Ok(n)) => String::from_utf8_lossy(&got[..n]).into_owned(),
+            Ok(Err(e)) => e.to_string(),
+            Err(_) => "nothing".to_owned(),
+        }
     }
 }
 
@@ -1079,31 +935,26 @@ async fn told(mut stream: TcpStream) -> String {
 async fn a_press_that_may_not_be_made_waits_for_no_body() {
     let r = rig().await;
     let before = r.all();
-    let window = format!("x-viewer: {WINDOW}\r\n");
-    let elsewhere = "origin: http://elsewhere.example.org\r\n";
     let mut wrong = Vec::new();
-    for press in workshop::web::App::presses() {
-        let from_a_window = press.0 == "chat" && !press.1.ends_with("/act");
-        let asks = match from_a_window {
-            true => [
-                (READER, &*window, "403", workshop::web::NOT_AN_OPERATOR),
-                (PERSON, "", "400", "X-Viewer is missing"),
-            ],
-            false => [
-                (PERSON, elsewhere, "403", "press from the site itself"),
-                (PERSON, "", "403", "press from the site itself"),
-            ],
-        };
-        for (who, headers, status, why) in asks {
-            if headers.is_empty() && press.1.ends_with("/queue") {
-                // From this machine that is millwright's own.
-                continue;
-            }
-            let got = told(r.unfinished(press, who, headers, 0).await).await;
+    for p in presses() {
+        let window = ("x-industry-viewer", p.window.unwrap_or(WINDOW));
+        let of = |handle| ("x-industry-person", handle);
+        let mut asks = vec![
+            (vec![window], "401", "sign in first"),
+            (vec![of("made-up"), window], "401", "signed-out"),
+        ];
+        if p.window.is_some() {
+            let reader = of(r.handle(READER));
+            let not = workshop::web::NOT_AN_OPERATOR;
+            asks.push((vec![reader, window], "403", not));
+            let none = "The call names no window.";
+            asks.push((vec![of(r.handle(PERSON))], "400", none));
+        }
+        for (headers, status, why) in asks {
+            let got = r.unfinished(p.path, &headers, 0).await;
             let status = format!("HTTP/1.1 {status} ");
             if !got.starts_with(&status) || !got.contains(why) {
-                let line = got.lines().next().unwrap_or_default();
-                wrong.push(format!("{press:?} of {who}, {headers:?}: {line}"));
+                wrong.push(format!("{} {status} {why}: {got}", p.n));
             }
         }
     }
@@ -1117,25 +968,24 @@ async fn a_press_that_may_not_be_made_waits_for_no_body() {
 async fn a_press_that_is_too_long_is_refused_before_its_end() {
     let r = rig().await;
     let before = r.all();
-    let mut wrong = Vec::new();
-    for press in workshop::web::App::presses() {
-        let host = host_of(press.0);
-        let headers = format!("origin: http://{host}\r\nx-viewer: {WINDOW}\r\n");
-        let max = match press.1.ends_with("/act") {
-            true => workshop::web::LOG_MAX * 12 + workshop::web::BODY_MAX,
-            false => workshop::web::BODY_MAX,
+    for p in presses() {
+        let headers = [
+            ("x-industry-person", r.handle(PERSON)),
+            ("x-industry-viewer", p.window.unwrap_or(WINDOW)),
+        ];
+        let max = match p.n {
+            20 => workshop::web::LOG_MAX * 12 + BODY_MAX,
+            _ => BODY_MAX,
         };
-        let got = told(r.unfinished(press, PERSON, &headers, max + 1).await).await;
-        if !got.starts_with("HTTP/1.1 413 ") {
-            let line = got.lines().next().unwrap_or_default();
-            wrong.push(format!("{press:?}: {line}"));
-        }
+        let got = r.unfinished(p.path, &headers, max + 1).await;
+        assert!(got.starts_with("HTTP/1.1 413 "), "{}: {got}", p.n);
     }
-    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     assert_eq!(r.all(), before);
 }
 
-/// The same for a call of the program's.
+/// A press whose right, or whose sign-in, is gone when its body is whole does
+/// nothing and is told so. The same press is done where nothing is gone, so what
+/// stops it is not its body.
 #[tokio::test]
 async fn a_call_is_asked_again_when_its_body_is_whole() {
     let hold = press(20).with(json!({"kind": "hold", "reason": "Wait."}));
@@ -1210,133 +1060,99 @@ async fn a_call_whose_body_stays_away_is_let_go() {
 #[tokio::test]
 async fn an_operator_who_may_not_read_the_repository_presses_nothing() {
     let chat = [21, 22, 23, 24].map(press);
-    for web in [true, false] {
-        let (r, persons) = rig_of_readers().await;
-        let mut asked = Vec::new();
-        for p in &chat {
-            let (status, v) = r.by(web, p).await;
-            assert_eq!(status, 200, "{web} {}: {v}", p.n);
-            asked.push(persons.facts_asked());
-        }
-        assert_eq!(asked[0], asked[3], "{web}: {asked:?}");
+    let (r, persons) = rig_of_readers().await;
+    let mut asked = Vec::new();
+    for p in &chat {
+        let (status, v) = r.pressed(PERSON, p).await;
+        assert_eq!(status, 200, "{}: {v}", p.n);
+        asked.push(persons.facts_asked());
+    }
+    assert!(asked[0] > 0, "nobody asked");
+    assert_eq!(asked[0], asked[3], "{asked:?}");
 
-        for (outcome, status) in [
-            (tehas_ports::Outcome::NotFound, 403),
-            (Fault::Timeout.outcome(), if web { 502 } else { 503 }),
-        ] {
-            let (r, persons) = rig_of_readers().await;
-            persons.facts_fail(Some(outcome));
-            let before = r.all();
-            for p in &chat {
-                let (got, v) = r.by(web, p).await;
-                assert_eq!(got, status, "{web} {}: {v}", p.n);
-                assert_eq!(kind(&v) == "not-a-reader", status == 403, "{v}");
-            }
-            assert_eq!(r.all(), before, "{web}");
+    for (outcome, want) in [
+        (Outcome::NotFound, (403, "not-a-reader")),
+        (Fault::Timeout.outcome(), (503, "unsure")),
+    ] {
+        let (r, persons) = rig_of_readers().await;
+        persons.facts_fail(Some(outcome));
+        let before = r.all();
+        for p in &chat {
+            let (got, v) = r.pressed(PERSON, p).await;
+            assert_eq!((got, kind(&v)), want, "{}: {v}", p.n);
         }
+        assert_eq!(r.all(), before);
     }
 }
 
 /// So is one whose right cannot be found out: nothing is done.
 #[tokio::test]
 async fn a_press_in_doubt_does_nothing() {
-    for (web, status) in [(true, 502), (false, 503)] {
-        let (r, persons) = rig_of_readers().await;
-        persons.facts_fail(Some(Fault::Timeout.outcome()));
-        let (before, read) = (r.all(), read_of(&persons));
-        for p in telling() {
-            let (got, v) = r.by(web, &p).await;
-            assert_eq!(got, status, "{web} {p:?}: {v}");
-            let says = v["title"].as_str().unwrap();
-            assert!(says.contains("could not be checked"), "{v}");
-        }
-        assert_eq!(read_of(&persons), read, "{web}");
-        assert!(!r.woken().await, "{web}");
-        assert_eq!(r.all(), before, "{web}");
+    let (r, persons) = rig_of_readers().await;
+    persons.facts_fail(Some(Fault::Timeout.outcome()));
+    let (before, read) = (r.all(), read_of(&persons));
+    for p in telling() {
+        let (got, v) = r.pressed(PERSON, &p).await;
+        assert_eq!((got, &v["title"]), (503, &json!(IN_DOUBT)), "{p:?}");
     }
+    assert_eq!(read_of(&persons), read);
+    assert!(!r.woken().await);
+    assert_eq!(r.all(), before);
 }
 
 /// A press on a factory whose repository the workshop does not know is one on
 /// a factory that is not there.
 #[tokio::test]
 async fn a_press_on_a_factory_of_no_known_repository_finds_nothing() {
-    for web in [true, false] {
-        let r = rig().await;
-        r.w.app.set_known(no_repository());
-        let before = r.all();
-        for p in telling() {
-            let (status, v) = r.by(web, &p).await;
-            assert_eq!(status, 404, "{web} {p:?}: {v}");
-        }
-        assert!(!r.woken().await, "{web}");
-        assert_eq!(r.all(), before, "{web}");
-    }
-}
-
-/// And so is its page.
-#[tokio::test]
-async fn a_page_of_a_factory_of_no_known_repository_is_its_labellers_alone() {
     let r = rig().await;
     r.w.app.set_known(no_repository());
-    let headers = [("cookie", &*r.people[PERSON].1)];
-    for path in ["", "/usage.json", "/live", "/milestones", "/releases.json"] {
-        for (f, want) in [(FACTORY, 403), ("other", 404)] {
-            let stream = TcpStream::connect(r.w.addr).await.unwrap();
-            let path = format!("/factory/{f}{path}");
-            let body = Full::new(Bytes::new());
-            let got = send(stream, ("GET", LANDING, &path), &headers, body).await;
-            assert_eq!(got.status().as_u16(), want, "{path}");
-            let body = got.into_body().collect().await.unwrap().to_bytes();
-            let body = String::from_utf8_lossy(&body);
-            let labellers = body.contains(workshop::web::NOT_A_LABELLER);
-            assert_eq!(labellers, want == 403, "{path}: {body}");
-        }
+    let before = r.all();
+    for p in presses().into_iter().chain(telling()) {
+        let (status, v) = r.pressed(PERSON, &p).await;
+        assert_eq!((status, kind(&v)), (404, "not-found"), "{p:?}: {v}");
     }
+    assert!(!r.woken().await);
+    assert_eq!(r.all(), before);
 }
 
-/// A factory without a chat says the same to a person who is not on its list
-/// at both doors: what is read there is not theirs, and there is nothing to
-/// press.
+/// A factory without a chat says to a person who is not on its list that what is
+/// read there is not theirs. A name that is no factory's is not found.
 #[tokio::test]
-async fn both_doors_say_the_same_of_a_factory_without_a_chat() {
+async fn a_factory_without_a_chat_is_read_by_its_labellers_alone() {
     let r = rig().await;
+    let shown = async || {
+        let (status, _, body) = r.w.call_as(r.handle(PERSON), "GET", "/v1/known").await;
+        assert_eq!(status, 200);
+        String::from_utf8_lossy(&body).contains(FACTORY)
+    };
+    assert!(shown().await, "they may read its repository");
     r.w.app.set_known(no_repository());
+    // What every page of the program goes by.
+    assert!(!shown().await, "it is named to them");
     let reads = [
-        ("milestones", LANDING, "/factory/acme-web/milestones.json"),
-        ("releases", LANDING, "/factory/acme-web/releases.json"),
-        ("ticket/9", LANDING, "/api/acme-web/ticket/9"),
-        ("ticket/9/events", LANDING, "/api/acme-web/ticket/9/events"),
-        ("lines", CHAT, "/api/acme-web/lines"),
-        ("events", CHAT, "/api/acme-web/events"),
-        // The queue is left out: the agent's program reads it on the loopback,
-        // and this test runs as its user.
-        ("waits", CHAT, "/api/acme-web/waits"),
+        "f/{f}/milestones",
+        "f/{f}/releases",
+        "f/{f}/ticket/9",
+        "f/{f}/ticket/9/events",
+        "f/{f}/lines",
+        "f/{f}/events",
+        "f/{f}/queue",
+        "f/{f}/waits",
+        "live?factory={f}",
     ];
-    let socket = reads.map(|(path, ..)| format!("/v1/f/{FACTORY}/{path}"));
-    let mut reads: Vec<_> = socket
-        .into_iter()
-        .zip(reads.map(|(_, h, p)| (h, p)))
-        .collect();
-    let live = (LANDING, "/factory/acme-web/live");
-    reads.push((format!("/v1/live?factory={FACTORY}"), live));
-    let (handle, cookie) = &r.people[PERSON];
-    for (path, (host, page)) in reads {
-        let (status, _, body) = r.w.call_as(handle, "GET", &path).await;
-        let inside: Value = serde_json::from_slice(&body).unwrap();
-        let headers = [("cookie", &**cookie)];
-        let (status_of_page, _, body) = raw(r.w.addr, "GET", host, page, &headers, None).await;
-        let web: Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!((status, status_of_page), (403, 403), "{path}");
-        assert_eq!(inside["title"], web["title"], "{path}");
-        assert_eq!(web["title"], workshop::web::NOT_A_LABELLER, "{path}");
-    }
-    for p in presses() {
-        let ways = [r.by(false, &p).await, r.by(true, &p).await];
-        assert_eq!(ways.map(|(status, _)| status), [404, 404], "{p:?}");
+    for shape in reads {
+        for (f, want) in [(FACTORY, 403), ("other", 404)] {
+            let path = format!("/v1/{}", shape.replace("{f}", f));
+            let (status, _, body) = r.w.call_as(r.handle(PERSON), "GET", &path).await;
+            let v: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(status, want, "{path}: {v}");
+            let labellers = v["title"] == workshop::web::NOT_A_LABELLER;
+            assert_eq!(labellers, want == 403, "{path}: {v}");
+        }
     }
 }
 
-/// The refusal does not wait for the body, by either way.
+/// The refusal does not wait for the body.
 #[tokio::test]
 async fn a_press_is_refused_before_its_body() {
     let (r, persons) = rig_of_readers().await;
@@ -1349,18 +1165,7 @@ async fn a_press_is_refused_before_its_body() {
         let end = tokio::time::timeout(soon, stream.read_to_string(&mut got)).await;
         end.expect("the socket waits").unwrap();
         assert!(got.starts_with("HTTP/1.1 403 "), "{}: {got}", p.n);
-
-        let mut stream = TcpStream::connect(r.w.addr).await.unwrap();
-        let head = format!(
-            "POST {} HTTP/1.1\r\nhost: {}\r\norigin: http://{}\r\ncookie: {}\r\n\
-             connection: close\r\ncontent-length: 40\r\n\r\n",
-            p.web.1, p.web.0, p.web.0, r.people[PERSON].1
-        );
-        stream.write_all(head.as_bytes()).await.unwrap();
-        let mut got = String::new();
-        let end = tokio::time::timeout(soon, stream.read_to_string(&mut got)).await;
-        end.expect("the web waits").unwrap();
-        assert!(got.starts_with("HTTP/1.1 403 "), "{}: {got}", p.n);
+        assert!(got.contains("not-a-reader"), "{}: {got}", p.n);
     }
 }
 
@@ -1394,10 +1199,13 @@ async fn a_press_in_doubt_is_refused_before_its_body() {
 async fn a_ticket_has_no_other_press() {
     let r = rig().await;
     let before = r.all();
-    for (host, n) in [(LANDING, 9), (CHAT, 9), (CHAT, 999)] {
-        let mut p = press(20).with(json!({"text": WORD}));
-        p.web = (host, format!("/api/{FACTORY}/ticket/{n}/say"));
-        assert_eq!(r.on_the_web(PERSON, &p).await.0, 404, "{host}");
+    let one = [
+        ("x-industry-person", r.handle(PERSON)),
+        ("x-industry-viewer", WINDOW),
+    ];
+    for path in ["ticket/9/say", "ticket/999/say"] {
+        let (status, v) = r.sent(path, &one, json!({"text": WORD}).to_string()).await;
+        assert_eq!((status, kind(&v)), (404, "no-such-call"), "{path}: {v}");
     }
     assert_eq!(r.all(), before);
 }
@@ -1427,68 +1235,66 @@ async fn a_press_from_another_window_names_who_has_control() {
 }
 
 /// Control of a chat is a person's: who signs in after somebody else in the
-/// same window is another viewer and takes control first, at both doors, and the
-/// stream of theirs does not keep the other one's. The person themselves goes
-/// on after a new sign-in.
+/// same window is another viewer and takes control first, and the stream of
+/// theirs does not keep the other one's. The person themselves goes on after a new
+/// sign-in.
 #[tokio::test]
 async fn control_is_a_persons_and_not_a_windows() {
-    for web in [false, true] {
-        let mut r = rig().await;
-        let at = |n: u8| {
-            let mut p = press(n);
-            p.window = Some(OTHER);
-            p
-        };
-        assert_eq!(r.by(web, &at(24)).await.0, 200);
-        r.next_signs_in(PERSON, FIRST.account);
-        let (status, v) = r.by(web, &at(21)).await;
-        assert_eq!(status, 200, "{web}: {v}");
+    let mut r = rig().await;
+    let at = |n: u8| {
+        let mut p = press(n);
+        p.window = Some(OTHER);
+        p
+    };
+    assert_eq!(r.pressed(PERSON, &at(24)).await.0, 200);
+    r.next_signs_in(PERSON, FIRST.account);
+    let (status, v) = r.pressed(PERSON, &at(21)).await;
+    assert_eq!(status, 200, "{v}");
 
-        let first = Window::of(OTHER, Some(&account(PERSON, FIRST.account)));
-        let second = Window::of(OTHER, Some(&account(SECOND, "3")));
-        r.next_signs_in(SECOND, "3");
-        let _open = r.stream_of(web, OTHER).await;
-        // The stream alone makes them a viewer of their own.
-        assert_ne!(r.name_of(&first), r.name_of(&second), "{web}");
-        let before = r.all();
-        for n in [21, 22, 23] {
-            let (status, v) = r.by(web, &at(n)).await;
-            assert_eq!(status, 423, "{web} {n}: {v}");
-        }
-        assert_eq!(r.all(), before, "{web}");
-        {
-            let tab = &r.w.app.board().tabs[FACTORY];
-            let p = tab.presence.lock().unwrap();
-            let names = [&first, &second].map(|w| p.name(w.as_str()).unwrap());
-            assert_ne!(names[0], names[1], "{web}");
-            assert_eq!(p.here(net::now()), 1, "{web}");
-            assert_eq!(p.holder(net::now()).as_ref(), Some(&names[0]), "{web}");
-            let later = net::now() + workshop_auth::presence::GONE + 2;
-            assert_eq!(p.holder(later), None, "{web}: the stream kept it");
-        }
-        assert_eq!(r.by(web, &at(24)).await.0, 200);
-        let taken = r.lines().last().unwrap().1.clone();
-        assert!(taken.ends_with(" took control"), "{web}: {taken}");
-        // Now it is theirs, and their open stream keeps it.
-        {
-            let tab = &r.w.app.board().tabs[FACTORY];
-            let p = tab.presence.lock().unwrap();
-            let later = net::now() + workshop_auth::presence::GONE + 2;
-            assert_eq!(p.holder(later), p.name(second.as_str()), "{web}");
-        }
-        for n in [21, 22, 23] {
-            let (status, v) = r.by(web, &at(n)).await;
-            assert_eq!(status, 200, "{web} {n}: {v}");
-        }
-        // The move of the queue is theirs, by their own number and their login.
-        let lines = r.lines();
-        let moved: Vec<_> = lines.iter().filter(|l| l.1.contains(" moved ")).collect();
-        assert_eq!(moved.len(), 1, "{web}: {lines:?}");
-        let own = format!("{} ({SECOND}) moved ", r.name_of(&second));
-        assert!(moved[0].1.starts_with(&own), "{web}: {moved:?}");
-        let said = r.lines().into_iter().rfind(|l| l.0 == Kind::Admin);
-        assert_eq!(said.unwrap().2.as_deref(), Some(SECOND), "{web}");
+    let first = Window::of(OTHER, Some(&account(PERSON, FIRST.account)));
+    let second = Window::of(OTHER, Some(&account(SECOND, "3")));
+    r.next_signs_in(SECOND, "3");
+    let _open = r.stream_of(OTHER).await;
+    // The stream alone makes them a viewer of their own.
+    assert_ne!(r.name_of(&first), r.name_of(&second));
+    let before = r.all();
+    for n in [21, 22, 23] {
+        let (status, v) = r.pressed(PERSON, &at(n)).await;
+        assert_eq!(status, 423, "{n}: {v}");
     }
+    assert_eq!(r.all(), before);
+    {
+        let tab = &r.w.app.board().tabs[FACTORY];
+        let p = tab.presence.lock().unwrap();
+        let names = [&first, &second].map(|w| p.name(w.as_str()).unwrap());
+        assert_ne!(names[0], names[1]);
+        assert_eq!(p.here(net::now()), 1);
+        assert_eq!(p.holder(net::now()).as_ref(), Some(&names[0]));
+        let later = net::now() + workshop_auth::presence::GONE + 2;
+        assert_eq!(p.holder(later), None, "the stream kept it");
+    }
+    assert_eq!(r.pressed(PERSON, &at(24)).await.0, 200);
+    let taken = r.lines().last().unwrap().1.clone();
+    assert!(taken.ends_with(" took control"), "{taken}");
+    // Now it is theirs, and their open stream keeps it.
+    {
+        let tab = &r.w.app.board().tabs[FACTORY];
+        let p = tab.presence.lock().unwrap();
+        let later = net::now() + workshop_auth::presence::GONE + 2;
+        assert_eq!(p.holder(later), p.name(second.as_str()));
+    }
+    for n in [21, 22, 23] {
+        let (status, v) = r.pressed(PERSON, &at(n)).await;
+        assert_eq!(status, 200, "{n}: {v}");
+    }
+    // The move of the queue is theirs, by their own number and their login.
+    let lines = r.lines();
+    let moved: Vec<_> = lines.iter().filter(|l| l.1.contains(" moved ")).collect();
+    assert_eq!(moved.len(), 1, "{lines:?}");
+    let own = format!("{} ({SECOND}) moved ", r.name_of(&second));
+    assert!(moved[0].1.starts_with(&own), "{moved:?}");
+    let said = r.lines().into_iter().rfind(|l| l.0 == Kind::Admin);
+    assert_eq!(said.unwrap().2.as_deref(), Some(SECOND));
 }
 
 /// A sign-in of `login`, whose account has this number.
@@ -1497,22 +1303,15 @@ fn account(login: &str, number: &str) -> Person {
 }
 
 impl Rig {
-    /// Who sat at [`PERSON`]'s place signs out at both doors, and `login` signs
-    /// in there.
+    /// Who sat at [`PERSON`]'s place signs out, and `login` signs in there.
     fn next_signs_in(&mut self, login: &'static str, number: &str) {
-        let (handle, cookie) = &self.people[PERSON];
-        self.w.app.people().end(handle);
-        self.auth.sign_out(Some(cookie), net::now());
-        let (by_handle, by_cookie) = (account(login, number), account(login, number));
+        self.w.app.people().end(self.handle(PERSON));
+        let next = account(login, number);
         let world = self.world.clone();
         let world = world.with_account(login, AccountKind::Person, Standing::Write);
-        for p in [&by_handle, &by_cookie] {
-            world.clone().person(p.key(), login);
-        }
-        let handle = self.w.app.people().open(by_handle, Moment::now()).unwrap();
-        let id = self.auth.session_for(by_cookie, net::now()).unwrap();
-        let there = (handle.expose().to_owned(), format!("industry_session={id}"));
-        self.people.insert(PERSON, there);
+        world.person(next.key(), login);
+        let handle = self.w.app.people().open(next, Moment::now()).unwrap();
+        self.people.insert(PERSON, handle.expose().to_owned());
     }
 
     /// What the chat calls `window`.
@@ -1523,22 +1322,15 @@ impl Rig {
     }
 
     /// Their stream of the chat in `window`, past its first word.
-    async fn stream_of(&self, web: bool, window: &str) -> hyper::body::Incoming {
-        let (handle, cookie) = &self.people[PERSON];
+    async fn stream_of(&self, window: &str) -> hyper::body::Incoming {
+        let stream = UnixStream::connect(&self.w.socket).await.unwrap();
+        let path = format!("/v1/f/{FACTORY}/events");
+        let with = [
+            ("x-industry-person", self.handle(PERSON)),
+            ("x-industry-viewer", window),
+        ];
         let body = Full::new(Bytes::new());
-        let got = if web {
-            let stream = TcpStream::connect(self.w.addr).await.unwrap();
-            let path = format!("/api/{FACTORY}/events?viewer={window}");
-            send(stream, ("GET", CHAT, &path), &[("cookie", cookie)], body).await
-        } else {
-            let stream = UnixStream::connect(&self.w.socket).await.unwrap();
-            let path = format!("/v1/f/{FACTORY}/events");
-            let with = [
-                ("x-industry-person", handle.as_str()),
-                ("x-industry-viewer", window),
-            ];
-            send(stream, ("GET", "ui.sock", &path), &with, body).await
-        };
+        let got = send(stream, ("GET", "ui.sock", &path), &with, body).await;
         assert_eq!(got.status(), 200);
         let mut got = got.into_body();
         got.frame().await.unwrap().unwrap();
@@ -1606,6 +1398,10 @@ async fn a_sign_in_that_ends_meanwhile_presses_nothing() {
         .flat_map(|p| [(p.clone(), false), (p, true)])
     {
         let r = rig().await;
+        // Their right is known, so that the head of the press waits for no question.
+        let who = [("x-industry-person", r.handle(PERSON))];
+        let known = r.sent(press(20).path, &who, "no press".to_owned()).await;
+        assert_eq!(known.0, 400, "{known:?}");
         let before = r.all();
         let (mut stream, body) = r.begun(&p).await;
         let (one, two) = body.split_at(body.len() / 2);
@@ -1682,8 +1478,8 @@ struct Behind {
     gate: Opened,
 }
 
-/// Who presses what, and whether the program brings it.
-type By = (&'static str, Value, bool);
+/// Who presses what.
+type By = (&'static str, Value);
 
 impl Behind {
     async fn new() -> Behind {
@@ -1721,20 +1517,28 @@ impl Behind {
         }
     }
 
-    fn press(&self, (login, body, program): By) -> tokio::task::JoinHandle<Answer> {
+    fn press(&self, (login, body): By) -> tokio::task::JoinHandle<Answer> {
+        self.press_by(self.r.handle(login).to_owned(), body)
+    }
+
+    /// The same for the sign-in of `handle`.
+    fn press_by(&self, handle: String, body: Value) -> tokio::task::JoinHandle<Answer> {
         let r = Arc::clone(&self.r);
         tokio::spawn(async move {
             let p = press(20).with(body);
-            match program {
-                true => r.pressed(login, &p).await,
-                false => r.on_the_web(login, &p).await,
-            }
+            let who = [("x-industry-person", &*handle)];
+            r.sent(p.path, &who, p.text()).await
         })
     }
 
     /// `first`, once the code host holds it.
-    async fn held(&self, first: By) -> tokio::task::JoinHandle<Answer> {
-        let first = self.press(first);
+    async fn held(&self, (login, body): By) -> tokio::task::JoinHandle<Answer> {
+        self.press_held(self.r.handle(login).to_owned(), body).await
+    }
+
+    /// The same for the sign-in of `handle`.
+    async fn press_held(&self, handle: String, body: Value) -> tokio::task::JoinHandle<Answer> {
+        let first = self.press_by(handle, body);
         // A thread of its own: one of the runtime's would hold the test for
         // ever when nothing arrives.
         let (tell, there) = tokio::sync::oneshot::channel();
@@ -1757,13 +1561,29 @@ impl Behind {
     async fn meanwhile(&self, first: By, second: By, then: impl FnOnce()) -> [Answer; 2] {
         let first = self.held(first).await;
         let second = self.press(second);
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        self.stand(2).await;
         assert!(!second.is_finished(), "it waits for the first");
         then();
         self.gate.0.open();
         let first = first.await.unwrap();
         let second = tokio::time::timeout(SOON, second).await;
         [first, second.expect("the turn is handed on").unwrap()]
+    }
+
+    /// Ends once `n` presses stand in the line of the ticket, the one with its turn among
+    /// them.
+    async fn stand(&self, n: usize) {
+        // Of the ticket that [`press`] 20 acts on.
+        let path = press(20).path;
+        let ticket = path.split('/').find_map(|part| part.parse().ok()).unwrap();
+        let there = async {
+            while self.r.w.app.presses_on(FACTORY, ticket) < n {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        tokio::time::timeout(SOON, there)
+            .await
+            .expect("it comes to the line");
     }
 
     /// How many notes stand on the ticket, once nothing is on its way.
@@ -1781,56 +1601,63 @@ fn note(text: &str) -> Value {
     json!({"kind": "log", "text": text, "key": text})
 }
 
-/// The same press of one person right behind the first is done once, by
-/// whichever way each came, and both have its answer.
+/// The same press of one person right behind the first is done once, from
+/// whichever sign-in of theirs each came, and both have its answer.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_press_sent_twice_is_done_once_by_either_way() {
-    for (one, two) in [(true, true), (true, false), (false, true), (false, false)] {
+async fn a_press_sent_twice_is_done_once() {
+    for another in [false, true] {
         let b = Behind::new().await;
-        let [first, second] = b.both((PERSON, top(), one), (PERSON, top(), two)).await;
-        assert_eq!(first.0, 200, "{one} {two}: {first:?}");
-        assert_eq!(first, second, "{one} {two}");
-        assert_eq!(b.notes().await, 1, "{one} {two}");
+        let first = b.held((PERSON, top())).await;
+        let from = match another {
+            true => b.r.signs_in()(),
+            false => b.r.handle(PERSON).to_owned(),
+        };
+        let second = b.press_by(from, top());
+        b.stand(2).await;
+        assert!(!second.is_finished(), "it waits for the first");
+        b.gate.0.open();
+        let first = first.await.unwrap();
+        assert_eq!(first.0, 200, "{another}: {first:?}");
+        assert_eq!(second.await.unwrap(), first, "{another}");
+        assert_eq!(b.notes().await, 1, "{another}");
     }
 }
 
 /// The same press of another person, or another press of the same, is one of
-/// its own, by whichever way each came.
+/// its own.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_press_behind_another_is_its_own_by_either_way() {
-    for (one, two) in [(true, true), (true, false), (false, true)] {
-        for (login, body) in [(READER, note("One.")), (PERSON, note("Two."))] {
-            let b = Behind::new().await;
-            let first = (PERSON, note("One."), one);
-            let got = b.both(first, (login, body, two)).await;
-            assert_eq!(got.each_ref().map(|a| a.0), [200, 200], "{got:?}");
-            assert_eq!(b.notes().await, 2, "{login} {one} {two}");
-            let who: Vec<_> = b.r.world.wrote().into_iter().map(|w| w.by).collect();
-            assert_eq!(who[0] == who[1], login == PERSON, "{who:?}");
-        }
+async fn a_press_behind_another_is_its_own() {
+    for (login, body) in [(READER, note("One.")), (PERSON, note("Two."))] {
+        let b = Behind::new().await;
+        let got = b.both((PERSON, note("One.")), (login, body)).await;
+        assert_eq!(got.each_ref().map(|a| a.0), [200, 200], "{got:?}");
+        assert_eq!(b.notes().await, 2, "{login}");
+        let who: Vec<_> = b.r.world.wrote().into_iter().map(|w| w.by).collect();
+        assert_eq!(who[0] == who[1], login == PERSON, "{who:?}");
     }
 }
 
-/// A press of the program whose person signs out while it waits for its turn
-/// is not made, nor is it shown what the same press before it did. The turn
-/// goes on to the next, with that one's answer.
+/// A press whose person signs out while it waits for its turn is not made, nor
+/// is it shown what the same press before it did. The turn goes on to the next,
+/// from another sign-in of theirs, with that one's answer.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_press_whose_sign_in_ends_while_it_waits_is_not_made() {
     for body in [top(), note("One.")] {
         let b = Behind::new().await;
-        let first = (READER, note("One."), false);
+        let first = (READER, note("One."));
         let ends = || b.r.w.app.people().end(b.r.handle(PERSON));
-        let got = b.meanwhile(first, (PERSON, body, true), ends).await;
+        let got = b.meanwhile(first, (PERSON, body), ends).await;
         assert_eq!((got[0].0, got[1].0), (200, 401), "{got:?}");
         assert_eq!(kind(&got[1].1), "signed-out");
         assert_eq!(b.notes().await, 1);
     }
     let b = Behind::new().await;
-    let first = b.held((PERSON, top(), false)).await;
+    let another = b.r.signs_in()();
+    let first = b.press_held(another.clone(), top()).await;
     let mut behind = Vec::new();
-    for program in [true, false] {
-        behind.push(b.press((PERSON, top(), program)));
-        tokio::time::sleep(Duration::from_millis(300)).await;
+    for from in [b.r.handle(PERSON).to_owned(), another] {
+        behind.push(b.press_by(from, top()));
+        b.stand(1 + behind.len()).await;
     }
     b.r.w.app.people().end(b.r.handle(PERSON));
     b.gate.0.open();
@@ -1856,15 +1683,15 @@ async fn a_press_whose_right_ends_while_it_waits_is_not_made() {
     ];
     for (fault, status, says) in ends {
         for (first, second) in [
-            ((READER, note("One."), false), top()),
-            ((PERSON, top(), false), top()),
-            ((READER, note("One."), false), note("Two.")),
-            ((PERSON, note("One."), false), note("One.")),
+            ((READER, note("One.")), top()),
+            ((PERSON, top()), top()),
+            ((READER, note("One.")), note("Two.")),
+            ((PERSON, note("One.")), note("One.")),
         ] {
             let equal = first.0 == PERSON;
             let (b, persons) = Behind::of_persons().await;
             let [_, (got, v)] = b
-                .meanwhile(first, (PERSON, second, true), || {
+                .meanwhile(first, (PERSON, second), || {
                     persons.facts_fail(Some(fault.clone()));
                     b.r.w.app.rights_run_out();
                 })
@@ -1881,25 +1708,22 @@ async fn a_press_whose_right_ends_while_it_waits_is_not_made() {
 }
 
 /// Nor is one whose person signs out while their right is asked for in its turn,
-/// by whichever way it came and whatever the answer is. Nothing else stops it: the
-/// code host here takes the token of who has signed out.
+/// whatever the answer is. Nothing else stops it: the code host here takes the token
+/// of who has signed out.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_press_whose_sign_in_ends_during_the_question_in_its_turn_is_not_made() {
-    for (program, may) in [(true, true), (true, false), (false, true), (false, false)] {
+    for may in [true, false] {
         for body in [top(), note("Two.")] {
-            let what = format!("program: {program}, may: {may}, {body}");
+            let what = format!("may: {may}, {body}");
             let (b, persons) = Behind::of_persons().await;
             let (r, there) = (Arc::clone(&b.r), persons.clone());
             let asked = Arc::new(AtomicBool::new(false));
             let was = Arc::clone(&asked);
-            let first = (READER, note("One."), false);
             let [first, (got, v)] = b
-                .meanwhile(first, (PERSON, body, program), || {
+                .meanwhile((READER, note("One.")), (PERSON, body), || {
                     b.r.w.app.rights_run_out();
                     persons.when_asked(move || {
-                        let (handle, cookie) = &r.people[PERSON];
-                        r.w.app.people().end(handle);
-                        r.auth.sign_out(Some(cookie), net::now());
+                        r.w.app.people().end(r.handle(PERSON));
                         there.hide(!may);
                         was.store(true, Ordering::SeqCst);
                     });
@@ -1907,7 +1731,7 @@ async fn a_press_whose_sign_in_ends_during_the_question_in_its_turn_is_not_made(
                 .await;
             assert_eq!(first.0, 200, "{what}: {first:?}");
             assert!(asked.load(Ordering::SeqCst), "{what}: it was asked");
-            assert_eq!(got, 401, "{what}: {v}");
+            assert_eq!((got, kind(&v)), (401, "signed-out"), "{what}: {v}");
             assert_eq!(b.notes().await, 1, "{what}");
         }
     }
@@ -1917,12 +1741,11 @@ async fn a_press_whose_sign_in_ends_during_the_question_in_its_turn_is_not_made(
 /// says so. An equal one may be made all the same, so that one is not known.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_press_that_never_had_its_turn_was_not_done() {
-    for first in [(PERSON, note("One."), false), (PERSON, top(), true)] {
+    for (first, equal) in [(note("One."), false), (top(), true)] {
         let b = Behind::new().await;
-        let equal = first.2;
-        let first = b.held(first).await;
+        let first = b.held((PERSON, first)).await;
         b.r.w.app.presses_wait(300);
-        let (status, v) = b.press((PERSON, top(), true)).await.unwrap();
+        let (status, v) = b.press((PERSON, top())).await.unwrap();
         let title = v["title"].as_str().unwrap();
         if equal {
             assert_eq!(status, 504, "{v}");
@@ -1944,9 +1767,10 @@ async fn a_press_that_never_had_its_turn_was_not_done() {
 async fn a_press_that_waited_and_had_its_turn_is_not_known() {
     let next = Opened(Gate::new());
     let b = Behind::and_then(Some(next.0)).await;
-    let first = b.held((PERSON, note("One."), false)).await;
-    b.r.w.app.presses_wait(1500);
-    let second = b.press((PERSON, top(), true));
+    let first = b.held((PERSON, note("One."))).await;
+    // Long enough to have its turn on a busy machine: the call ends only after it.
+    b.r.w.app.presses_wait(6000);
+    let second = b.press((PERSON, top()));
     tokio::time::sleep(Duration::from_millis(300)).await;
     b.gate.0.open();
     assert_eq!(first.await.unwrap().0, 200);
@@ -1962,7 +1786,7 @@ async fn a_press_that_waited_and_had_its_turn_is_not_known() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_press_that_waits_goes_with_its_caller() {
     let b = Behind::new().await;
-    let first = b.held((PERSON, note("One."), false)).await;
+    let first = b.held((PERSON, note("One."))).await;
     let (mut stream, body) = b.r.begun(&press(20).with(top())).await;
     stream.write_all(body.as_bytes()).await.unwrap();
     tokio::time::sleep(Duration::from_millis(300)).await;
@@ -1977,13 +1801,11 @@ async fn a_press_that_waits_goes_with_its_caller() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_press_too_long_does_not_wait_for_its_turn() {
     let b = Behind::new().await;
-    let first = b.held((PERSON, top(), false)).await;
+    let first = b.held((PERSON, top())).await;
     let long = json!({"kind": "hold", "reason": "w".repeat(BODY_MAX)});
-    for program in [true, false] {
-        let told = b.press((PERSON, long.clone(), program));
-        let (status, v) = tokio::time::timeout(SOON, told).await.unwrap().unwrap();
-        assert_eq!(status, 413, "{v}");
-    }
+    let told = b.press((PERSON, long));
+    let (status, v) = tokio::time::timeout(SOON, told).await.unwrap().unwrap();
+    assert_eq!(status, 413, "{v}");
     b.gate.0.open();
     assert_eq!(first.await.unwrap().0, 200);
 }
@@ -2126,8 +1948,8 @@ async fn a_slow_press_is_not_known_and_goes_on() {
     tokio::time::timeout(SOON, done).await.unwrap();
 }
 
-/// The body of a press has the time it has at the people's address: one on a
-/// ticket, which may hold a long text, has more than the others.
+/// The body of a press on a ticket, which may hold a long text, has more time to
+/// come than that of the others.
 #[tokio::test]
 async fn a_long_text_has_more_time_to_come() {
     let r = rig().await;
@@ -2214,7 +2036,7 @@ async fn a_press_in_doubt_of_its_reader_is_no_refusal_of_them() {
         for p in presses().into_iter().chain([hold.clone()]) {
             let (status, v) = r.pressed(PERSON, &p).await;
             assert_eq!((status, kind(&v)), (503, "unsure"), "{o:?} {}: {v}", p.n);
-            assert!(!v["title"].as_str().unwrap().is_empty(), "{v}");
+            assert_eq!(v["title"], IN_DOUBT, "{o:?} {}", p.n);
         }
         assert_eq!(r.all(), before, "{o:?}");
     }
@@ -2257,10 +2079,9 @@ async fn a_press_that_waited_for_the_gate_alone_did_nothing() {
         };
         let ((status, v), ()) = tokio::join!(r.press_of(&p), over);
         assert_eq!(status, 503, "{}: {v}", p.n);
-        let title = "What your account may do could not be checked. Try again in a moment.";
         assert_eq!(
             (kind(&v), &v["title"]),
-            ("unsure", &json!(title)),
+            ("unsure", &json!(IN_DOUBT)),
             "{}",
             p.n
         );
@@ -2272,26 +2093,6 @@ async fn a_press_that_waited_for_the_gate_alone_did_nothing() {
         let (status, v) = r.press_of(&p).await;
         assert_eq!(status, 200, "{}: {v}", p.n);
     }
-}
-
-/// Where it cannot be found out who may read the repository, both doors refuse
-/// every press with the same sentence, and nothing is done. Each has its own
-/// status for it, the same where the code host refuses the person.
-#[tokio::test]
-async fn both_doors_refuse_every_press_in_doubt() {
-    let (r, persons) = rig_of_readers().await;
-    let before = r.all();
-    for o in [Fault::Timeout.outcome(), Outcome::Forbidden] {
-        persons.facts_fail(Some(o));
-        for p in presses() {
-            let (inside, of_the_socket) = r.by(false, &p).await;
-            let (web, of_the_web) = r.by(true, &p).await;
-            assert_eq!((inside, web), (503, 502), "{p:?}: {of_the_web}");
-            assert_eq!(kind(&of_the_socket), "unsure", "{p:?}");
-            assert_eq!(of_the_socket["title"], of_the_web["title"], "{p:?}");
-        }
-    }
-    assert_eq!(r.all(), before);
 }
 
 /// The key of [`press`]'s note as the workshop keeps it.
@@ -2330,10 +2131,6 @@ async fn a_note_sent_again_in_doubt_is_told_that_the_first_is_on_its_way() {
         let (status, v) = r.pressed(login, p).await;
         assert_eq!((status, kind(&v)), (503, "unsure"), "{login}: {v}");
     }
-    // The page at the people's address is told of the doubt.
-    let (status, v) = r.on_the_web(PERSON, &press(20)).await;
-    assert_eq!(status, 502, "{v}");
-    assert!(!v.to_string().contains("still on its way"), "{v}");
     persons.hide(true);
     let (status, v) = r.pressed(PERSON, &press(20)).await;
     assert_eq!(status, 403, "{v}");
@@ -2394,11 +2191,11 @@ async fn a_note_sent_again_in_doubt_is_told_that_it_is_posted() {
 async fn a_note_in_doubt_beside_the_same_one_is_not_known() {
     let without_key = |text: &str| json!({"kind": "log", "text": text});
     let (b, persons) = Behind::of_persons().await;
-    let first = b.held((PERSON, without_key("One."), true)).await;
+    let first = b.held((PERSON, without_key("One."))).await;
     persons.facts_fail(Some(Fault::Timeout.outcome()));
     b.r.w.app.rights_run_out();
     for (text, status, says) in [("One.", 502, "not known"), ("Two.", 503, "not be checked")] {
-        let (got, v) = b.press((PERSON, without_key(text), true)).await.unwrap();
+        let (got, v) = b.press((PERSON, without_key(text))).await.unwrap();
         assert_eq!(got, status, "{text}: {v}");
         assert!(v["title"].as_str().unwrap().contains(says), "{text}: {v}");
     }
@@ -2628,14 +2425,16 @@ async fn a_token_the_code_host_refuses_ends_the_sign_in() {
             Arc::new(Faulty::new(site).on(set, Fault::SignedOut).after(after))
         })
         .await;
+        let another = r.signs_in()();
         let got = r.pressed(PERSON, &press(18)).await;
         assert_eq!(got.0, status, "{got:?}");
         assert_eq!(kind(&got.1) == "signed-out", status == 401, "{got:?}");
         assert_eq!(r.targets(), made);
         let next = r.pressed(PERSON, &press(21)).await;
         assert_eq!((next.0, kind(&next.1)), (401, "signed-out"), "{next:?}");
-        // The person's sign-in on the web is another one.
-        assert_eq!(r.on_the_web(PERSON, &press(21)).await.0, 200);
+        // Every sign-in of the person that was there has ended, and nobody else's.
+        assert!(!r.lives(&another), "{after}");
+        assert!(r.signed_in(READER), "{after}");
     }
     for n in [18, 20, 23] {
         let r = rig().await;
@@ -2644,13 +2443,7 @@ async fn a_token_the_code_host_refuses_ends_the_sign_in() {
         let got = r.pressed(PERSON, &press(n)).await;
         assert_eq!((got.0, kind(&got.1)), (401, "signed-out"), "{n}: {got:?}");
         assert_eq!(r.all(), before, "{n}");
-        assert!(
-            r.w.app
-                .people()
-                .person(r.handle(PERSON), Moment::now())
-                .is_none(),
-            "{n}"
-        );
+        assert!(!r.signed_in(PERSON), "{n}");
     }
 }
 
@@ -2708,9 +2501,8 @@ async fn a_release_names_the_version_the_page_showed() {
 
 /// The code host refuses the app of one factory, or does not let it read a
 /// person's standing, and the person's own sign-in is good: what they may do
-/// there is not found out, and no press is done. They stay signed in, on the
-/// web and by their handle, press at another factory, and at this one again
-/// once its app is answered.
+/// there is not found out, and no press is done. They stay signed in, press at
+/// another factory, and at this one again once its app is answered.
 #[tokio::test]
 async fn a_factory_whose_app_is_refused_signs_nobody_out() {
     const SECOND: &str = "acme-api";
@@ -2725,33 +2517,22 @@ async fn a_factory_whose_app_is_refused_signs_nobody_out() {
         persons.standing_fails(Some(o.clone()));
         let before = r.all();
         for p in presses() {
-            for web in [true, false] {
-                let (status, v) = r.by(web, &p).await;
-                let title = v["title"].as_str().unwrap_or_default();
-                assert_eq!(
-                    status,
-                    if web { 502 } else { 503 },
-                    "{o:?} {web} {p:?}: {v}"
-                );
-                assert!(!title.contains("ign in"), "{o:?} {web} {p:?}: {title}");
-            }
+            let (status, v) = r.pressed(PERSON, &p).await;
+            assert_eq!(
+                (status, &v["title"]),
+                (503, &json!(IN_DOUBT)),
+                "{o:?} {p:?}"
+            );
         }
         assert_eq!(r.all(), before, "{o:?}");
-        let cookie = &r.people[PERSON].1;
-        assert!(r.auth.person(Some(cookie), net::now()).is_some(), "{o:?}");
-        let mut there = press(20);
-        there.web.1 = there.web.1.replace(FACTORY, SECOND);
-        let (status, v) = r.on_the_web(PERSON, &there).await;
-        assert_eq!(status, 200, "{o:?}: {v}");
+        assert!(r.signed_in(PERSON), "{o:?}");
         let who = [("x-industry-person", r.handle(PERSON))];
         let there = press(20).with(json!({"kind": "log", "text": "Another.", "key": "log-2"}));
         let (status, v) = r.sent_to(SECOND, there.path, &who, there.text()).await;
         assert_eq!(status, 200, "{o:?}: {v}");
         persons.standing_fails(None);
-        for web in [true, false] {
-            let (status, v) = r.by(web, &press(24)).await;
-            assert_eq!(status, 200, "{o:?} {web}: {v}");
-        }
+        let (status, v) = r.pressed(PERSON, &press(24)).await;
+        assert_eq!(status, 200, "{o:?}: {v}");
     }
 }
 
@@ -2765,22 +2546,21 @@ async fn a_close_whose_app_is_refused_names_the_factorys_sign_in() {
     let the_other = Op::Tickets(TicketsOp::WhatIs);
     let close = json!({"kind": "close", "reason": "duplicate", "of": 10});
     for read in [its_own, the_other] {
-        for web in [true, false] {
-            let r = rig_on(false, |site| {
-                let site = Faulty::new(site).on(read, Fault::SignedOut);
-                Arc::new(site.times(1))
-            })
-            .await;
-            let close = press(20).with(close.clone());
-            let (status, v) = r.by(web, &close).await;
-            assert!([502, 503].contains(&status), "{read:?} {web}: {v}");
-            let title = v["title"].as_str().unwrap_or_default();
-            let says = "does not take the factory's own sign-in. Look again in a minute.";
-            assert!(title.ends_with(says), "{read:?} {web}: {title}");
-            let (status, v) = r.by(web, &close).await;
-            assert_eq!(status, 409, "{read:?} {web}: {v}");
-            assert_eq!(v["title"], "There is no ticket #10 here.");
-        }
+        let r = rig_on(false, |site| {
+            let site = Faulty::new(site).on(read, Fault::SignedOut);
+            Arc::new(site.times(1))
+        })
+        .await;
+        let close = press(20).with(close.clone());
+        let (status, v) = r.pressed(PERSON, &close).await;
+        assert_eq!(status, 503, "{read:?}: {v}");
+        let title = v["title"].as_str().unwrap_or_default();
+        let says = "does not take the factory's own sign-in. Look again in a minute.";
+        assert!(title.ends_with(says), "{read:?}: {title}");
+        assert!(r.signed_in(PERSON), "{read:?}");
+        let (status, v) = r.pressed(PERSON, &close).await;
+        assert_eq!(status, 409, "{read:?}: {v}");
+        assert_eq!(v["title"], "There is no ticket #10 here.");
     }
 }
 
@@ -2790,61 +2570,32 @@ async fn a_close_whose_app_is_refused_names_the_factorys_sign_in() {
 /// it was asked stays.
 #[tokio::test]
 async fn a_refusal_after_a_late_body_counts_from_the_question_after_it() {
-    for web in [true, false] {
-        for p in presses().into_iter().filter(|p| p.n != 24) {
-            let (r, persons) = rig_of_readers().await;
-            let own = r.people[PERSON].clone();
-            let opens = {
-                let (auth, people) = (Arc::clone(&r.auth), r.w.app.people());
-                move || {
-                    let person = account(PERSON, FIRST.account);
-                    match web {
-                        true => {
-                            let id = auth.session_for(person, net::now()).unwrap();
-                            format!("industry_session={id}")
-                        }
-                        false => {
-                            let handle = people.open(person, Moment::now()).unwrap();
-                            handle.expose().to_owned()
-                        }
-                    }
-                }
-            };
-            let older = opens();
-            let (tell, told) = std::sync::mpsc::channel();
-            let meanwhile = || {
-                r.w.app.rights_run_out();
+    for p in presses().into_iter().filter(|p| p.n != 24) {
+        let (r, persons) = rig_of_readers().await;
+        let opens = r.signs_in();
+        let older = opens();
+        let (tell, told) = std::sync::mpsc::channel();
+        let meanwhile = || {
+            r.w.app.rights_run_out();
+            tell.send(opens()).unwrap();
+            let (tell, opens, persons_too) = (tell.clone(), opens.clone(), persons.clone());
+            persons.when_asked(move || {
+                persons_too.facts_fail(Some(Outcome::SignedOut));
                 tell.send(opens()).unwrap();
-                let (tell, opens, persons_too) = (tell.clone(), opens.clone(), persons.clone());
-                persons.when_asked(move || {
-                    persons_too.facts_fail(Some(Outcome::SignedOut));
-                    tell.send(opens()).unwrap();
-                });
-            };
-            let body = p.text();
-            let (status, said) = if web {
-                let origin = format!("http://{}", p.web.0);
-                let mut headers = vec![("cookie", &*own.1), ("origin", &origin)];
-                headers.extend(p.window.map(|w| ("x-viewer", w)));
-                let stream = TcpStream::connect(r.w.addr).await.unwrap();
-                post_late(stream, (p.web.0, &p.web.1), &headers, &body, meanwhile).await
-            } else {
-                let mut headers = vec![("x-industry-person", &*own.0)];
-                headers.extend(p.window.map(|w| ("x-industry-viewer", w)));
-                let path = format!("/v1/f/{FACTORY}/{}", p.path);
-                let stream = UnixStream::connect(&r.w.socket).await.unwrap();
-                post_late(stream, ("ui.sock", &path), &headers, &body, meanwhile).await
-            };
-            assert_eq!(status, 401, "{web} {p:?}: {said}");
-            let lives = |s: &str| match web {
-                true => r.auth.person(Some(s), net::now()).is_some(),
-                false => r.w.app.people().person(s, Moment::now()).is_some(),
-            };
-            let own = if web { own.1 } else { own.0 };
-            let (between, newer) = (told.recv().unwrap(), told.recv().unwrap());
-            let all = [&own, &older, &between, &newer].map(|s| lives(s));
-            assert_eq!(all, [false, false, false, true], "{web} {p:?}");
-        }
+            });
+        };
+        let mut headers = vec![("x-industry-person", r.handle(PERSON))];
+        headers.extend(p.window.map(|w| ("x-industry-viewer", w)));
+        let path = format!("/v1/f/{FACTORY}/{}", p.path);
+        let stream = UnixStream::connect(&r.w.socket).await.unwrap();
+        let body = p.text();
+        let late = post_late(stream, ("ui.sock", &path), &headers, &body, meanwhile);
+        let (status, said) = late.await;
+        assert_eq!(status, 401, "{p:?}: {said}");
+        assert!(said.contains("signed-out"), "{p:?}: {said}");
+        let (between, newer) = (told.recv().unwrap(), told.recv().unwrap());
+        let all = [r.handle(PERSON), &older, &between, &newer].map(|s| r.lives(s));
+        assert_eq!(all, [false, false, false, true], "{p:?}");
     }
 }
 
@@ -2855,52 +2606,33 @@ type Once = Arc<Mutex<Option<Box<dyn FnOnce() + Send>>>>;
 /// may read the repository: a sign-in that opened while it asks stays.
 #[tokio::test]
 async fn a_refused_press_on_the_milestones_spares_the_sign_in_after_it() {
-    for web in [true, false] {
-        // What runs when the press first writes as the person.
-        let asked = Once::default();
-        let once = Arc::clone(&asked);
-        let r = rig_on(false, |site| {
-            let set = Op::Tickets(TicketsOp::SetTarget);
-            let site = Faulty::new(site).on(set, Fault::SignedOut);
-            let hooks = Hooks {
-                ticket_writes: Some(Arc::new(move |site: &dyn Site, by, c| {
-                    let once = once.lock().unwrap().take();
-                    if let Some(f) = once {
-                        f();
-                    }
-                    site.ticket_writes(by, c)
-                })),
-                until: Some(Arc::new(|pass, _until| Arc::new(pass.clone()))),
-                ..Hooks::default()
-            };
-            Arc::new(PassSite::with(Arc::new(site), hooks))
-        })
-        .await;
-        let opens = {
-            let (auth, people) = (Arc::clone(&r.auth), r.w.app.people());
-            move || {
-                let person = account(PERSON, FIRST.account);
-                if web {
-                    let id = auth.session_for(person, net::now()).unwrap();
-                    return format!("industry_session={id}");
+    // What runs when the press first writes as the person.
+    let asked = Once::default();
+    let once = Arc::clone(&asked);
+    let r = rig_on(false, |site| {
+        let set = Op::Tickets(TicketsOp::SetTarget);
+        let site = Faulty::new(site).on(set, Fault::SignedOut);
+        let hooks = Hooks {
+            ticket_writes: Some(Arc::new(move |site: &dyn Site, by, c| {
+                let once = once.lock().unwrap().take();
+                if let Some(f) = once {
+                    f();
                 }
-                let handle = people.open(person, Moment::now()).unwrap();
-                handle.expose().to_owned()
-            }
+                site.ticket_writes(by, c)
+            })),
+            until: Some(Arc::new(|pass, _until| Arc::new(pass.clone()))),
+            ..Hooks::default()
         };
-        let older = opens();
-        let (tell, told) = std::sync::mpsc::channel();
-        *asked.lock().unwrap() = Some(Box::new(move || tell.send(opens()).unwrap()));
-        let (status, said) = r.by(web, &press(18)).await;
-        assert_eq!(status, 401, "{web}: {said}");
-        let lives = |s: &str| match web {
-            true => r.auth.person(Some(s), net::now()).is_some(),
-            false => r.w.app.people().person(s, Moment::now()).is_some(),
-        };
-        let own = &r.people[PERSON];
-        let own = if web { &own.1 } else { &own.0 };
-        let newer = told.try_recv().expect("it wrote as the person");
-        let all = [own, &older, &newer].map(|s| lives(s));
-        assert_eq!(all, [false, false, true], "{web}");
-    }
+        Arc::new(PassSite::with(Arc::new(site), hooks))
+    })
+    .await;
+    let opens = r.signs_in();
+    let older = opens();
+    let (tell, told) = std::sync::mpsc::channel();
+    *asked.lock().unwrap() = Some(Box::new(move || tell.send(opens()).unwrap()));
+    let (status, v) = r.pressed(PERSON, &press(18)).await;
+    assert_eq!((status, kind(&v)), (401, "signed-out"), "{v}");
+    let newer = told.try_recv().expect("it wrote as the person");
+    let all = [r.handle(PERSON), &older, &newer].map(|s| r.lives(s));
+    assert_eq!(all, [false, false, true]);
 }

@@ -21,6 +21,7 @@ use crate::create::{
     CLEAN_TIMER, Ids, Machine, Runner, Step, as_user, as_user_fed, as_user_line, ids, run_steps,
     tehas_cmd,
 };
+use crate::cycles;
 
 /// Whether `from` is `user@host`, with nothing in either that ssh or a shell
 /// could read as more: letters, digits, `.`, `_` and `-`, and not a leading
@@ -236,7 +237,8 @@ fn on_source_line(args: &[String]) -> String {
 /// the tehas tree on the machine. Refuses a machine whose tehas industry does
 /// not manage, which lacks `state-move` among others, before anything is
 /// stopped or copied, and a source whose
-/// units cannot be read too.
+/// units cannot be read too. While the machine names a cycle that runs it is
+/// refused as well, asked before its timers stop and again before its state goes.
 pub fn adopt<R: Runner>(
     runner: &R,
     m: &Machine<'_>,
@@ -276,7 +278,20 @@ pub fn adopt<R: Runner>(
         )?)?
     };
     let project = runner.project();
-    run_steps(runner, &adopt_steps(m, ids, from, rehearse, project)?, say)?;
+    let steps = adopt_steps(m, ids, from, rehearse, project)?;
+    let (stop, unpack) = steps.split_at(1);
+    let none_run = || cycles::none_run(runner, m.name);
+    none_run().map_err(|e| format!("{e}; nothing was changed"))?;
+    run_steps(runner, stop, say)?;
+    // Until its timers had stopped the factory could start one.
+    none_run().map_err(|e| {
+        format!(
+            "{e}; the factory's state is as it was, but its timers and paths are stopped (sudo \
+             industry factory create {} starts them again)",
+            m.name
+        )
+    })?;
+    run_steps(runner, unpack, say)?;
 
     let home = m.home();
     let check = as_user_line(m, ids, &home, &tehas_cmd(&store_check_args()), project)?;

@@ -253,7 +253,7 @@ fn a_hang_among_the_client_s_files_ends_in_time_with_both_places_told_of() {
 }
 
 /// What a create says of a step of its own that hangs, met by an interrupt.
-const HUNG: &str = "incus: no answer in 7200s";
+const HUNG: &str = "incus: no answer in 10800s";
 
 /// Wherever a machine hangs in a create, or in an upgrade's install, and the
 /// interrupt comes while that call runs: it ends with the time after the
@@ -804,7 +804,9 @@ fn a_removal_at_work_ends_before_the_files_go_back() {
 }
 
 /// A create and an upgrade that nothing stops ask the machine as often as they
-/// have steps and questions.
+/// have steps and questions. Where there is a bridge the machine is held to its
+/// address on it: its device is read, the program and the address are asked for,
+/// and the device is set.
 #[test]
 fn an_ordinary_create_or_upgrade_makes_no_call_more_or_less() {
     let d = Dirs::new();
@@ -817,7 +819,7 @@ fn an_ordinary_create_or_upgrade_makes_no_call_more_or_less() {
     run_create(&fake, &d, &s).unwrap();
     assert_eq!(
         [count(false), count(true), fake.port.calls().len()],
-        [47, 31, 63]
+        [47, 31, 67]
     );
 }
 
@@ -1135,7 +1137,7 @@ fn a_step_that_ran_out_of_its_bound_may_still_be_at_work() {
         );
         let e = run(&fake).unwrap_err();
         assert!(!fake.interrupted());
-        assert!(e.contains(&format!("no answer in 7200s{STILL}; ")), "{e}");
+        assert!(e.contains(&format!("no answer in 10800s{STILL}; ")), "{e}");
         assert!(e.contains("the previous files are back in place"), "{e}");
         assert_eq!(e.matches(STILL).count(), 1, "{e}");
         let next = format!(". Next: {wait}sudo industry factory create acme-web");

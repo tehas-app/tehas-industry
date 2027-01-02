@@ -512,7 +512,7 @@ async fn refused_retractions_leave_the_budget_to_the_tickets_after_them() {
     assert_eq!(r.refused.len(), queue::WRITES_PER_PASS, "{r:?}");
     assert_eq!(
         r.refused[0],
-        "The code host refused retracting the link of #3 to #2; the link stays, and this is tried again when #3 or #2 changes, or within a day"
+        "The code host refused to take back industry's link that says #3 waits on #2; a person can remove it on #3, and it is tried again when #3 or #2 changes, or within a day"
     );
     let r = p.keep_of(&v, &mut refused, NOW + 120).await.unwrap();
     assert!(r.refused.is_empty(), "said again: {r:?}");
@@ -736,6 +736,94 @@ fn a_bot_with_the_app_s_login_but_another_id_is_not_ours() {
     let namesake = json!({"__typename": "Bot", "login": "acme-app"});
     assert!(retracted(linked_by(Some(namesake), "")).is_empty());
     assert_eq!(retracted(linked_by(Some(actor("bot")), "")), [2]);
+}
+
+/// The App's link of #3 to #2, which nothing names any more, and GitHub
+/// refuses to take back.
+fn link_that_stays() -> Pass {
+    Pass::new(&[typed(2), linked_by(Some(actor("bot")), "")], |f| {
+        f.on(
+            Op::Tickets(TicketsOp::StopWaiting),
+            Fault::Refused(Refusal::Invalid),
+        )
+    })
+}
+
+#[tokio::test]
+async fn a_refused_removal_is_said_once_and_not_tried_again() {
+    let p = link_that_stays();
+    let mut refused = Refused::default();
+    let r = p.keep(&mut refused, NOW).await.unwrap();
+    assert_eq!(tried(&p, 0), 1);
+    assert!(r.written.is_empty(), "{r:?}");
+    let line = "The code host refused to take back industry's link that says #3 waits on #2; \
+                a person can remove it on #3, and it is tried again when #3 or #2 changes, \
+                or within a day";
+    assert_eq!(r.refused, [line]);
+    for later in [120, 3600, 12 * 3600] {
+        let before = p.faulty.requests();
+        let r = p.keep(&mut refused, NOW + later).await.unwrap();
+        assert!(r.refused.is_empty(), "said again: {r:?}");
+        assert_eq!(tried(&p, before), 0, "tried again");
+    }
+    // After a day it is tried once more, and said once more.
+    let after = NOW + queue::REFUSED_HOLD_SECS;
+    let before = p.faulty.requests();
+    let r = p.keep(&mut refused, after).await.unwrap();
+    assert_eq!((tried(&p, before), r.refused.len()), (1, 1), "{r:?}");
+    let r = p.keep(&mut refused, after + 120).await.unwrap();
+    assert!(r.refused.is_empty(), "{r:?}");
+}
+
+#[tokio::test]
+async fn a_refused_removal_is_tried_again_once_either_issue_changes() {
+    let p = link_that_stays();
+    let mut refused = Refused::default();
+    p.keep(&mut refused, NOW).await.unwrap();
+    for (n, at) in [(2, 120), (3, 240)] {
+        p.world.advance(60);
+        p.world
+            .edit_elsewhere(&p.world.key(n), "Another text.", "acme-owner");
+        for tries in [1, 0] {
+            let before = p.faulty.requests();
+            p.keep(&mut refused, NOW + at).await.unwrap();
+            assert_eq!(tried(&p, before), tries, "#{n}");
+        }
+    }
+}
+
+/// The site says another reason than a refusal: the next pass tries again.
+#[tokio::test]
+async fn a_removal_that_failed_is_tried_again() {
+    let issues = [typed(2), linked_by(Some(actor("bot")), "")];
+    let p = Pass::new(&issues, |f| {
+        f.on(
+            Op::Tickets(TicketsOp::StopWaiting),
+            Fault::Server { applied: false },
+        )
+    });
+    let mut refused = Refused::default();
+    for at in [NOW, NOW + 120] {
+        let err = p.keep(&mut refused, at).await.unwrap_err().why;
+        assert!(err.contains("the fields of #3"), "{err}");
+    }
+    assert!(refused.is_empty(), "{refused:?}");
+}
+
+/// A person removed the link, or a later try did: nothing is remembered.
+#[tokio::test]
+async fn a_removal_that_nothing_asks_for_any_more_is_forgotten() {
+    let mut refused = Refused::default();
+    link_that_stays().keep(&mut refused, NOW).await.unwrap();
+    assert!(!refused.is_empty());
+    let gone = Pass::new(&[typed(2), typed(3)], |f| {
+        f.on(
+            Op::Tickets(TicketsOp::WaitOn),
+            Fault::Server { applied: false },
+        )
+    });
+    gone.keep(&mut refused, NOW + 120).await.unwrap_err();
+    assert!(refused.is_empty(), "{refused:?}");
 }
 
 #[test]

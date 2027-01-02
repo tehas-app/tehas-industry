@@ -21,7 +21,9 @@ const KNOWN: &[&str] = &[
     "properties",
     "additionalProperties",
     "items",
+    "maxItems",
     "minimum",
+    "pattern",
 ];
 
 /// Whether `value` is valid under `schema`: every place it is not, one line
@@ -84,6 +86,18 @@ fn at(root: &Value, schema: &Value, value: &Value, path: &str, errors: &mut Vec<
         && value.as_f64().is_some_and(|v| v < min)
     {
         errors.push(format!("{path}: {value} is under {min}"));
+    }
+    if let (Some(max), Some(items)) = (s.get("maxItems"), value.as_array())
+        && max.as_u64().is_none_or(|max| items.len() as u64 > max)
+    {
+        errors.push(format!("{path}: {} items are over {max}", items.len()));
+    }
+    if let (Some(p), Some(text)) = (s.get("pattern"), value.as_str()) {
+        match p.as_str().map(regex::Regex::new) {
+            Some(Ok(p)) if p.is_match(text) => {}
+            Some(Ok(_)) => errors.push(format!("{path}: {value} is not like {p}")),
+            _ => errors.push(format!("{path}: the check does not read the pattern {p}")),
+        }
     }
     if let Value::Object(o) = value {
         object(root, s, o, path, errors);

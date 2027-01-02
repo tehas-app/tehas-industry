@@ -4,7 +4,8 @@
 //! which names, by hand, each 2.0 name 2.1 removes and the issue that
 //! removes it, or in `api/surface-2.3-departures.txt`, which names each
 //! name of 2.2's list 2.3 removes (#3127), and every name of that list is
-//! in the code or there; no departure is in the code; and the list of the line this
+//! in the code or there; a name that stands without effect until 3.0 has
+//! its line in `api/frozen-2.x.txt` and stays on the list; no departure is in the code; and the list of the line this
 //! tree is on, `api/surface-2.3.txt` here, is what `cargo xtask surface`
 //! writes. The test also fails when a name on
 //! the surface is also in `retired.names`, and when an entry of the
@@ -14,8 +15,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
 use xtask::surface::{
-    FILE_2_1, FILE_2_2, FILE_2_3, NOT_PUBLIC, Surface, Why, file, generate, glob, names,
-    released_minor, text, usage_commands,
+    FILE_2_1, FILE_2_2, FILE_2_3, FILE_2_4, FROZEN_2_X, NOT_PUBLIC, Surface, Why, file, frozen,
+    generate, glob, names, released_minor, text, usage_commands, with_frozen,
 };
 use xtask::{root, sha256_hex};
 
@@ -128,7 +129,8 @@ fn no_public_name_is_gone() {
     assert!(
         gone.is_empty(),
         "public names of 2.0 gone from the code, a breaking change:\n{}\n\
-         A released name leaves only in the next major release, or by its \
+         A name whose code goes stands without effect until 3.0, by its line in \
+         {FROZEN_2_X}. It leaves only in the next major release, or by its \
          line in {DEPARTURES_2_3} with the issue that removes it, as \
          docs/contract.md says; such a removal runs cargo xtask surface and \
          adds the name to retired.names",
@@ -182,6 +184,44 @@ fn each_departure_is_a_released_name() {
     }
 }
 
+/// The names 2.4 leaves without effect, each on 2.3's list and each with
+/// words that say so. A line taken out makes the name one that is gone.
+#[test]
+fn each_name_without_effect_is_a_released_name_with_its_words() {
+    let held = names(&read(FILE_2_3));
+    let without = frozen(&read(FROZEN_2_X)).unwrap();
+    for (name, words) in &without {
+        assert!(held.contains(name), "{FROZEN_2_X}: {name} was never public");
+        assert!(
+            words.contains("from 2.") && words.ends_with("the name goes in 3.0"),
+            "{FROZEN_2_X}: {name} says not since when and until when: {words:?}"
+        );
+    }
+    let gone: Vec<&String> = held.difference(&found().names).collect();
+    assert!(
+        gone.is_empty(),
+        "names of {FILE_2_3} that neither the code nor {FROZEN_2_X} has: {gone:?}"
+    );
+}
+
+/// The form of the file of names without effect: no words, a name twice and
+/// a name the code still has are refused.
+#[test]
+fn a_name_without_effect_needs_its_words_and_leaves_the_code() {
+    let mut all: BTreeSet<String> = ["command industry x".to_owned()].into();
+    with_frozen(&mut all, "# words\n\nflag industry x --y\tdoes nothing\n").unwrap();
+    assert!(all.contains("flag industry x --y"));
+    for bad in [
+        "flag industry x --z\n",
+        "flag industry x --z\t\n",
+        "\tdoes nothing\n",
+        "flag industry x --z\ta\nflag industry x --z\tb\n",
+        "command industry x\tdoes nothing\n",
+    ] {
+        assert!(with_frozen(&mut all, bad).is_err(), "{bad:?} taken");
+    }
+}
+
 /// The departures file's own form: a line with no tab, an issue that is
 /// not `#<number>`, or a name written twice is refused, not skipped.
 #[test]
@@ -218,11 +258,12 @@ fn the_list_is_what_the_generator_writes() {
 /// rather than write a list no law reads.
 #[test]
 fn the_tree_names_the_list_the_tool_writes() {
-    assert_eq!(line(), "2.3", "this tree is on the 2.3 line");
-    assert_eq!(listed_file(), FILE_2_3);
+    assert_eq!(line(), "2.4", "this tree is on the 2.4 line");
+    assert_eq!(listed_file(), FILE_2_4);
     assert_eq!(file("2.1"), Some(FILE_2_1));
     assert_eq!(file("2.2"), Some(FILE_2_2));
     assert_eq!(file("2.3"), Some(FILE_2_3));
+    assert_eq!(file("2.4"), Some(FILE_2_4));
     assert_eq!(file("3.0"), None, "no list for a line it does not know");
 }
 
@@ -1583,50 +1624,6 @@ fn route_table_registrations_are_read() {
     );
 }
 
-/// The landing shapes and the workshop's own dispatcher are internal but
-/// for the two routes of an annex's framed views: the page of a view
-/// opened as a page (#2587) and the relay of its calls (#2586). Any other
-/// public route or public entry added to either source breaks this pin
-/// (#2090).
-#[test]
-fn the_landing_and_handle_sources_list_only_the_views_public_routes() {
-    let root = root();
-    let mut checked = 0;
-    for (func, want_list, want_public) in [
-        (
-            "landing_router",
-            &["GET /v/<part>/<view>"][..],
-            &["GET /v/<part>/<view>"][..],
-        ),
-        (
-            "dispatch",
-            &["* /relay/<annex>/<path>"][..],
-            &["GET /relay/<annex>/<path>", "POST /relay/<annex>/<path>"][..],
-        ),
-    ] {
-        let r = xtask::surface::ROUTES
-            .iter()
-            .find(|r| r.func == func)
-            .unwrap_or_else(|| panic!("{func} is in the table"));
-        let code = xtask::surface::Code::load(&root, &[r.file]).unwrap();
-        let found = xtask::surface::routes(&code, r.file, r.func, r.prefix)
-            .unwrap_or_else(|e| panic!("{}: {e}", r.func));
-        assert!(!found.is_empty(), "{} reads no routes", r.func);
-        let public: Vec<&str> = found
-            .iter()
-            .filter(|route| {
-                r.public
-                    .is_none_or(|list| list.iter().any(|p| glob(p, route)))
-            })
-            .map(String::as_str)
-            .collect();
-        assert_eq!(public, want_public, "{}: its public routes", r.func);
-        assert_eq!(r.public, Some(want_list), "{}: its public list", r.func);
-        checked += 1;
-    }
-    assert_eq!(checked, 2, "both sources stay in the table");
-}
-
 #[test]
 fn a_factory_api_module_it_does_not_read_stops_it() {
     use xtask::surface::{MODULES, lines};
@@ -1856,8 +1853,9 @@ fn the_adapter_upstream_word_is_building_not_public() {
 }
 
 /// The relay of an annex's framed views reads and sends three headers of
-/// its own (#2586): each is a `header` line of the surface, read from its
-/// owner's constant, so a rename trips the surface check.
+/// its own (#2586): each is a `header` line of the surface, read from the
+/// Interface's list, and the two an annex sees from the annex module too, so a
+/// rename trips the surface check.
 #[test]
 fn the_relays_headers_are_on_the_surface() {
     let surface = xtask::surface::generate(&root()).expect("the surface reads");

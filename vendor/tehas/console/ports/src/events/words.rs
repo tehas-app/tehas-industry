@@ -1,5 +1,5 @@
-//! The words of the events: `Key`, `CycleId`, `End`, `Stop`, `How`,
-//! `Source`, `RunnerWord`, `QuestionNo`, `QuestionChoice`, `LimitState`,
+//! The words of the events: `Key`, `CycleId`, `End`, `Stop`, `FaultClass`,
+//! `How`, `Source`, `RunnerWord`, `QuestionNo`, `QuestionChoice`, `LimitState`,
 //! and the text of a ticket in a key.
 
 use std::fmt;
@@ -172,6 +172,45 @@ impl From<Stop> for End {
             Stop::Parked => End::Parked,
             Stop::Failed => End::Failed,
             Stop::Refused => End::Refused,
+        }
+    }
+}
+
+/// Whose fault a cycle's end was, as `tehas_core::outcome::fault` decides it.
+/// Exhaustive: a new word is a major change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum FaultClass {
+    /// The model's work failed.
+    Model,
+    /// The model's supplier was out.
+    Provider,
+    /// A limit the cycle was given ended it.
+    Limit,
+    /// The platform ended the run, lost it, or failed a step for it.
+    Platform,
+    /// None of the others can be shown.
+    Unknown,
+}
+
+impl FaultClass {
+    /// Every class.
+    pub const ALL: [FaultClass; 5] = [
+        FaultClass::Model,
+        FaultClass::Provider,
+        FaultClass::Limit,
+        FaultClass::Platform,
+        FaultClass::Unknown,
+    ];
+
+    /// The word, as the event, the store and the analytics hold it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            FaultClass::Model => "model",
+            FaultClass::Provider => "provider",
+            FaultClass::Limit => "limit",
+            FaultClass::Platform => "platform",
+            FaultClass::Unknown => "unknown",
         }
     }
 }

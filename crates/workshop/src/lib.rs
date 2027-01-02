@@ -33,12 +33,12 @@ pub mod web;
 pub use alerts::said;
 pub use annex_door::{AnnexAccess, AnnexDoors, annex_doors};
 pub use config::{
-    FactoryConfig, ObeyaBoot, factory_config, loopback, obeya_boot, reserved, secret, sender_keys,
+    FactoryConfig, ObeyaBoot, factory_config, obeya_boot, reserved, secret, sender_keys,
 };
 pub use console::{CHUNK, Consoles, clean};
 pub use inside::{
-    ANNEX_SOCKET, AnnexSocket, DESCRIPTORS, HandedSockets, Handles, MillSocket, PROGRAM_SOCKET,
-    PROGRAM_USER, ProgramSocket, ServedBy, handles_of, mill_path, mill_queue, mill_socket,
+    ANNEX_SOCKET, AnnexSocket, DESCRIPTORS, HandedSockets, Handles, MillSocket, NOT_HANDED,
+    PROGRAM_SOCKET, PROGRAM_USER, ProgramSocket, handles_of, mill_path, mill_queue, mill_socket,
     mill_sockets, serve_annexes, serve_annexes_for, serve_mill, serve_program, sockets_to_serve,
 };
 pub use issues_kept::IssuesKept;

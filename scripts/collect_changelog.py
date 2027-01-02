@@ -31,6 +31,7 @@ for a bad command line.
 import argparse
 import re
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 
 
@@ -41,14 +42,15 @@ class Refused(Exception):
 FENCE = re.compile(r" {0,3}(`{3,}|~{3,})(.*)$")
 
 
-def headings(lines):
+def headings(lines: list[str]) -> list[int]:
     """The index of each line that is a heading, so no line of a code block."""
-    found, fence = [], None
+    found: list[int] = []
+    fence: str | None = None
     for i, line in enumerate(lines):
         mark = FENCE.match(line)
         if fence:
             closes = mark and mark[1][0] == fence[0] and len(mark[1]) >= len(fence)
-            if closes and not mark[2].strip():
+            if mark and closes and not mark[2].strip():
                 fence = None
         elif mark:
             fence = mark[1]
@@ -59,28 +61,29 @@ def headings(lines):
     return found
 
 
-def trimmed(lines):
+def trimmed(lines: list[str]) -> list[str]:
     """The lines without the empty ones at either end."""
     full = [i for i, line in enumerate(lines) if line.strip()]
     return lines[full[0]:full[-1] + 1] if full else []
 
 
-def blocks(lines):
+def blocks(lines: list[str]) -> list[tuple[str, list[str]]]:
     """The text in parts: (heading or "", its lines), the first before any."""
-    out, at = [["", []]], set(headings(lines))
+    out: list[tuple[str, list[str]]] = [("", [])]
+    at = set(headings(lines))
     for i, line in enumerate(lines):
         if i in at and line.startswith("### "):
-            out.append([line.rstrip(), []])
+            out.append((line.rstrip(), []))
         else:
             out[-1][1].append(line)
-    return [[head, trimmed(body)] for head, body in out]
+    return [(head, trimmed(body)) for head, body in out]
 
 
-def fragments(root):
+def fragments(root: Path) -> list[Path]:
     """The fragments' files, issue numbers first, each group in order."""
     files = [p for p in (root / "changelog.d").glob("*.md") if p.is_file()]
 
-    def place(path):
+    def place(path: Path) -> tuple[int, int, str]:
         if re.fullmatch(r"[0-9]+", path.stem):
             return (0, int(path.stem), "")
         return (1, 0, path.stem)
@@ -88,7 +91,7 @@ def fragments(root):
     return sorted((p for p in files if p.name != "README.md"), key=place)
 
 
-def collect(text, section, entries):
+def collect(text: str, section: str, entries: Sequence[tuple[str, str]]) -> str:
     """`text` with the entries, (name, text) each, at the end of `section`."""
     lines = text.rstrip("\n").split("\n")
     tops = [i for i in headings(lines) if lines[i].startswith("## ")]
@@ -100,10 +103,10 @@ def collect(text, section, entries):
     parts = blocks(lines[start + 1:end])
     for name, entry in entries:
         try:
-            added = entry.rstrip("\n").split("\n")
-            if any(re.match(r"##? ", added[i]) for i in headings(added)):
+            words = entry.rstrip("\n").split("\n")
+            if any(re.match(r"##? ", words[i]) for i in headings(words)):
                 raise Refused('it holds a "# " or "## " heading')
-            added = blocks(added)
+            added = blocks(words)
         except Refused as why:
             raise Refused(f"{name}: {why}") from None
         if not any(body for _, body in added):
@@ -115,12 +118,12 @@ def collect(text, section, entries):
             if own is None:
                 # The changes are read first, whichever entry came first.
                 at = 1 if head == "### Changes" else len(parts)
-                parts.insert(at, [head, body])
+                parts.insert(at, (head, body))
             else:
                 # A list goes on; anything else is a paragraph of its own.
                 last = own[1][-1] if own[1] else ""
                 listed = body[0].startswith("- ") and re.match(r"- |  ", last)
-                own[1] += ([] if listed or not own[1] else [""]) + body
+                own[1].extend(([] if listed or not own[1] else [""]) + body)
     out = lines[:start + 1]
     for head, body in parts:
         if head:
@@ -131,7 +134,7 @@ def collect(text, section, entries):
     return "\n".join(out + ([""] + rest if rest else [])) + "\n"
 
 
-def main(argv):
+def main(argv: Sequence[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--section", default="Unreleased")
     how = parser.add_mutually_exclusive_group()

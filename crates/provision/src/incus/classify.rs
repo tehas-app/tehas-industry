@@ -3,7 +3,7 @@
 //! question the adapter asks.
 
 use std::io;
-use std::net::Ipv4Addr;
+use std::net::{IpAddr, Ipv4Addr};
 use std::time::Duration;
 
 use serde::Deserialize;
@@ -11,8 +11,8 @@ use serde::Deserialize;
 use super::argv::PROGRAM;
 use super::factory::Output;
 use crate::machines::{
-    Fault, GuestPath, NameSuffix, Op, Presence, Refusal, RootDisk, RootUsage, Said, Sent, Status,
-    Version,
+    Fault, GuestPath, Lease, NameSuffix, Op, Presence, Refusal, RootDisk, RootUsage, Said, Sent,
+    Status, Version,
 };
 
 /// The part of `query /1.0/instances/<n>/state` the adapter reads.
@@ -38,6 +38,35 @@ impl<T> Lenient<T> {
             Lenient::Other(_) => None,
         }
     }
+}
+
+/// The part of a row of `network list-leases` the adapter reads.
+#[derive(Debug, Deserialize)]
+struct LeaseRow {
+    hostname: String,
+    address: String,
+}
+
+/// The IPv4 rows of `network list-leases`, or why they do not read. One row that
+/// does not read spoils them all: an address in it would look like nobody's.
+pub(crate) fn leases(stdout: &[u8]) -> Result<Vec<Lease>, String> {
+    let rows: Vec<LeaseRow> = serde_json::from_slice(stdout).map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    for row in rows {
+        // What a device says that is to have no address.
+        if row.address == "none" {
+            continue;
+        }
+        let at = row.address.parse::<IpAddr>();
+        match at.map_err(|_| format!("{:?} is no address", row.address))? {
+            IpAddr::V4(at) => out.push(Lease {
+                machine: row.hostname,
+                at,
+            }),
+            IpAddr::V6(_) => {}
+        }
+    }
+    Ok(out)
 }
 
 /// The part of the state the root disk's usage is read from. Read apart

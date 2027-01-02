@@ -9,7 +9,7 @@
 //! the container before that release's first program is in place.
 
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::HostRunner;
@@ -158,19 +158,21 @@ fn take_away_left_out<R: Runner>(
     }
 }
 
-/// The programs of a release a host does not run: the laptop's, and the
+/// The laptop's program of the releases before 2.4, which carry it: a way
+/// back to one of them does not put it on the host, and one a person put
+/// there is left as it is.
+const LAPTOPS: &str = "industry-fleet";
+
+/// The programs of a release a host does not run: [`LAPTOPS`], and the
 /// stubs of those that are gone. On the way `back` such a name is put in
 /// place: in 2.0 it is the program itself, and where it is a stub the
 /// release's own `init --units-only` takes it away.
 fn not_a_hosts(back: bool) -> Result<Vec<&'static str>, String> {
     Ok(release::programs()?
         .into_iter()
-        .filter(|(_, g)| match g {
-            release::Goes::Host => false,
-            release::Goes::Laptop => true,
-            release::Goes::Gone => !back,
-        })
+        .filter(|(_, g)| *g == release::Goes::Gone && !back)
         .map(|(p, _)| p)
+        .chain([LAPTOPS])
         .collect())
 }
 
@@ -678,6 +680,21 @@ pub fn run<R: HostRunner>(
             dir.display()
         ));
     }
+    // It would leave the way to the factories' read interface too, with its port
+    // open and the readers' keys in the container.
+    if let Err(e) = &loaded
+        && older
+        && leaves_the_reads(current, &tag)?
+        && service_containers::reads_are_here(l)
+    {
+        return Err(format!(
+            "v{current} cannot read the settings in {}, so it cannot take out how it reads the \
+             factories over HTTPS, which {tag} does not know: correct them so that both read \
+             them, merge that, wait for the settings pull (systemctl status \
+             industry-pull.service), then run the upgrade again; nothing was changed\n{e}",
+            dir.display()
+        ));
+    }
     // Said and no more: most hosts that ran such a release have a folder of
     // this kind, and a stop for each would hold the way back up on all of
     // them. Two stop it, where adapter_spki of a factory whose files that
@@ -727,7 +744,7 @@ pub fn run<R: HostRunner>(
             )),
         }
     }
-    let runs = loaded.as_ref().map(|s| check::running(&s.settings));
+    let runs = loaded.as_ref().map(|s| check::running(l, &s.settings));
     timers_run(r, &runs.unwrap_or_else(|_| ENABLE.to_vec()))?;
     let arch = provision::layout::arch(&output(
         r,
@@ -1315,7 +1332,7 @@ pub fn carry_on<R: HostRunner>(
         return Err(refused.join("\n"));
     }
     a_key_is_read(&tokens)?;
-    timers_run(r, &check::running(s))?;
+    timers_run(r, &check::running(l, s))?;
     finish(
         r,
         l,
@@ -1499,6 +1516,13 @@ fn finish<R: HostRunner>(
                  nothing on the host"
             )
         })?;
+    let reads = older && leaves_the_reads(current, tag)? && service_containers::reads_are_here(l);
+    // Asked once it failed: a run may fail before it led anything back, and one
+    // that was cut off may have led some before this one began.
+    let reads_led = || match reads {
+        true => reads_led(&service_containers::reads_led_back(l)),
+        false => String::new(),
+    };
     // Every gate that refuses has passed: only now are the settings and the
     // secrets rewritten, the old names of the app's secrets first.
     old_secret_names(r, l, tag, say)?;
@@ -1558,7 +1582,15 @@ fn finish<R: HostRunner>(
     ));
     // A copy that fails here has changed nothing in use, so nothing goes
     // back: a rollback would put a partial copy over what works.
-    run_steps(r, &keep, say).map_err(|e| format!("{e}; nothing was changed"))?;
+    if let Err(e) = run_steps(r, &keep, say) {
+        // A copy cut short, as by a full disk, takes room that the host needs.
+        let programs = PROGRAMS.iter().copied();
+        let programs = programs.chain(kept.added.iter().map(String::as_str));
+        let mut left = vec!["-f".to_owned()];
+        left.extend(programs.map(|p| fresh(&prev(&bin.join(p)))));
+        let _ = r.ask("rm", &left);
+        return Err(format!("{e}; nothing was changed"));
+    }
     // The swap has begun: the placed program stands with the release now.
     take.done();
     let swapped = sum_of(&unpacked_at(&at))
@@ -1566,6 +1598,10 @@ fn finish<R: HostRunner>(
         .and_then(|sum| {
             let (tag, from) = (tag.to_owned(), before.clone());
             record(l, &Cut { tag, from, sum })
+        })
+        .and_then(|()| match reads {
+            true => reads_out(r, l, say),
+            false => Ok(()),
         })
         .and_then(|()| match out_first {
             true => sockets_out(r, s, tag, say),
@@ -1581,7 +1617,7 @@ fn finish<R: HostRunner>(
         restore(r, l, &kept, &added, installer.as_ref(), say)
             .map_err(|again| format!("{again}{stopped}"))?;
         whole(l, say);
-        let mut failed = format!("{e}; v{before} is back in place");
+        let mut failed = format!("{e}; v{before} is back in place{}", reads_led());
         if out_first {
             failed.push_str(&started_again(r, l, s, dir, &mut alone, say));
         }
@@ -1753,6 +1789,7 @@ fn finish<R: HostRunner>(
             }
         }
         Err(failed) => {
+            let failed = format!("{failed}{}", reads_led());
             if let Some(line) = bridge_cause(&failed) {
                 say(&line);
             }
@@ -1832,6 +1869,69 @@ fn prev(p: &Path) -> std::path::PathBuf {
     p.with_file_name(name)
 }
 
+/// Where a program is written before it takes its place `at`.
+fn fresh(at: &Path) -> String {
+    format!("{}.new", at.display())
+}
+
+/// The steps that write programs to their places in `bin`, each named by its words,
+/// from a file to its place, by `copy` and its options, which gives mode and owner.
+/// Each is written beside its place and to the disk, and then renamed in: where the
+/// power goes at any moment, each place holds the old program or the new one, whole.
+/// Written straight to its place, `industry` was left empty by such a cut, and no
+/// command could go on. One goes after the other, so that the disk needs room for one
+/// program more and not for all; what an earlier run left beside a place goes first.
+fn put_whole(
+    bin: &Path,
+    copy: &[&'static str],
+    programs: &[(String, PathBuf, PathBuf)],
+) -> Vec<Step> {
+    let mut left = vec!["-f".to_owned()];
+    left.extend(programs.iter().map(|(_, _, at)| fresh(at)));
+    let mut steps = vec![Step::new("clear what a run before left", "rm", left)];
+    for (what, from, at) in programs {
+        let mut args: Vec<String> = copy[1..].iter().map(|a| (*a).to_owned()).collect();
+        args.extend([path(from), fresh(at)]);
+        steps.extend([
+            Step::new(&format!("write {}", fresh(at)), copy[0], args),
+            Step::new("write it to the disk", "sync", vec![fresh(at)]),
+            Step::new(what, "mv", vec!["-f".into(), fresh(at), path(at)]),
+        ]);
+    }
+    steps.push(Step::new(
+        "write their folder to the disk",
+        "sync",
+        vec![path(bin)],
+    ));
+    steps
+}
+
+/// The step that writes the copy `made` of the folder `from` to the disk: each file
+/// of it, and then each folder, so that the names in them are there too.
+fn folder_to_disk(from: &Path, made: &str) -> Step {
+    let made = Path::new(made);
+    let members = adapter_members(from);
+    let folders: std::collections::BTreeSet<&Path> =
+        members.iter().flat_map(|m| m.ancestors().skip(1)).collect();
+    let mut all: Vec<String> = members.iter().map(|m| path(&made.join(m))).collect();
+    all.extend(
+        folders
+            .iter()
+            .rev()
+            .filter(|f| **f != Path::new(""))
+            .map(|f| path(&made.join(f))),
+    );
+    all.push(path(made));
+    Step::new("write it to the disk", "sync", all)
+}
+
+/// The step that writes the names in the folder that `at` stands in to the disk, once
+/// `at` has taken its place there.
+fn place_to_disk(at: &Path) -> Step {
+    let folder = at.parent().unwrap_or(at);
+    Step::new("write its place to the disk", "sync", vec![path(folder)])
+}
+
 /// The steps that keep what is there as `.prev`, and those that put the
 /// release's programs, [`PROGRAMS`] and `added`, and its skills in place,
 /// read from the folders the judge answered for the unpacked release. The
@@ -1847,18 +1947,23 @@ fn swap(
 ) -> (Vec<Step>, Vec<Step>) {
     let bin = l.bin();
     let skills = l.skills();
-    let mut keep = Vec::new();
-    for p in PROGRAMS
+    let stood = PROGRAMS
         .iter()
         .copied()
-        .chain(kept.added.iter().map(String::as_str))
-    {
-        keep.push(Step::new(
-            &format!("keep {p} as {p}.prev"),
-            "cp",
-            vec!["-p".into(), path(&bin.join(p)), path(&prev(&bin.join(p)))],
-        ));
-    }
+        .chain(kept.added.iter().map(String::as_str));
+    let mut keep = put_whole(
+        &bin,
+        &["cp", "-p"],
+        &stood
+            .map(|p| {
+                (
+                    format!("keep {p} as {p}.prev"),
+                    bin.join(p),
+                    prev(&bin.join(p)),
+                )
+            })
+            .collect::<Vec<_>>(),
+    );
     if kept.skills {
         keep.extend([
             Step::new(
@@ -1873,23 +1978,20 @@ fn swap(
             ),
         ]);
     }
-    let mut put = Vec::new();
-    for p in PROGRAMS
+    let programs = PROGRAMS
         .iter()
         .copied()
-        .chain(added.iter().map(String::as_str))
-    {
-        put.push(Step::new(
-            &format!("put {tag}'s {p} in place"),
-            "install",
-            vec![
-                "-m".into(),
-                "0755".into(),
-                path(&at.programs.join(p)),
-                path(&bin.join(p)),
-            ],
-        ));
-    }
+        .chain(added.iter().map(String::as_str));
+    let mut put = put_whole(
+        &bin,
+        &["install", "-m", "0755"],
+        &programs
+            .map(|p| {
+                let what = format!("put {tag}'s {p} in place");
+                (what, at.programs.join(p), bin.join(p))
+            })
+            .collect::<Vec<_>>(),
+    );
     let parent = skills.parent().unwrap_or(&skills).to_owned();
     put.extend([
         Step::new(
@@ -1902,6 +2004,12 @@ fn swap(
             &format!("put {tag}'s skills in place"),
             "cp",
             vec!["-a".into(), path(&at.skills), path(&skills)],
+        ),
+        // They hold no program, so their folder alone is written out.
+        Step::new(
+            "write the skills' folder to the disk",
+            "sync",
+            vec![path(&skills)],
         ),
     ]);
     // The release's adapter folder, whole, at the installer place of its
@@ -1978,11 +2086,15 @@ fn swap(
                 ],
             ));
         }
+        // Renamed in before that, a cut could leave its program empty at its
+        // place, behind an upgrade that had ended.
+        put.push(folder_to_disk(&i.package, &fresh));
         put.push(Step::new(
             &format!("put {tag}'s adapter folder in place"),
             "mv",
             vec!["-T".into(), fresh, path(&i.installed)],
         ));
+        put.push(place_to_disk(&i.installed));
     }
     (keep, put)
 }
@@ -2023,29 +2135,34 @@ fn restore<R: Runner>(
 ) -> Result<(), String> {
     let bin = l.bin();
     let skills = l.skills();
-    let mut back = Vec::new();
-    for p in PROGRAMS
+    let (stood, new): (Vec<&str>, Vec<&str>) = PROGRAMS
         .iter()
         .copied()
         .chain(added.iter().map(String::as_str))
-    {
-        let at = bin.join(p);
-        back.push(
-            if PROGRAMS.contains(&p) || kept.added.iter().any(|k| k == p) {
-                Step::new(
-                    &format!("put {p}.prev back"),
-                    "install",
-                    vec!["-m".into(), "0755".into(), path(&prev(&at)), path(&at)],
-                )
-            } else {
-                Step::new(
-                    &format!("take away {p}, which was not here"),
-                    "rm",
-                    vec!["-f".into(), path(&at)],
-                )
-            },
-        );
-    }
+        .partition(|p| PROGRAMS.contains(p) || kept.added.iter().any(|k| k == p));
+    // What the host did not have goes first: the way back may have no room else.
+    let mut back: Vec<Step> = new
+        .iter()
+        .map(|p| {
+            let at = bin.join(p);
+            Step::new(
+                &format!("take away {p}, which was not here"),
+                "rm",
+                vec!["-f".into(), path(&at), fresh(&at)],
+            )
+        })
+        .collect();
+    back.extend(put_whole(
+        &bin,
+        &["install", "-m", "0755"],
+        &stood
+            .iter()
+            .map(|p| {
+                let at = bin.join(p);
+                (format!("put {p}.prev back"), prev(&at), at)
+            })
+            .collect::<Vec<_>>(),
+    ));
     back.push(Step::new(
         "clear the new skills",
         "rm",
@@ -2056,6 +2173,11 @@ fn restore<R: Runner>(
             "put the skills back",
             "cp",
             vec!["-a".into(), path(&prev(&skills)), path(&skills)],
+        ));
+        back.push(Step::new(
+            "write the skills' folder to the disk",
+            "sync",
+            vec![path(&skills)],
         ));
     }
     // Nothing of ours stands where the failed release put its installer
@@ -2082,6 +2204,7 @@ fn restore<R: Runner>(
                     path(&i.installed),
                 ],
             ));
+            back.push(place_to_disk(&i.installed));
         }
     }
     run_steps(r, &back, say)
@@ -2110,6 +2233,45 @@ const SOCKETS_SINCE: queue::milestone::Version = queue::milestone::Version {
     minor: 3,
     patch: 0,
 };
+
+/// The release line from which a host reads its factories over HTTPS.
+const READS_SINCE: queue::milestone::Version = queue::milestone::Version {
+    major: 2,
+    minor: 4,
+    patch: 0,
+};
+
+/// Whether a move from `current`, this program's version, to `tag` leaves
+/// behind the host's part of the factories' read interface.
+fn leaves_the_reads(current: &str, tag: &str) -> Result<bool, String> {
+    Ok(version(current)?.version >= READS_SINCE && version(tag)?.version < READS_SINCE)
+}
+
+/// The read interface taken out of this host by the program in place, before
+/// one that does not know it is. Until all of it is out nothing is replaced.
+fn reads_out<R: Runner>(r: &R, l: &Layout, say: &mut impl FnMut(&str)) -> Result<(), String> {
+    say("lead the factories' reads back to MCP, and take their way over HTTPS out");
+    let industry = path(&l.bin().join("industry"));
+    let ran = r.run(&industry, &strs(&["read", "leave"]));
+    match ran {
+        Ok(out) if out.ok() => Ok(()),
+        Ok(out) => Err(format!("the way out of HTTPS: {}", out.failure())),
+        Err(e) => Err(format!("the way out of HTTPS: {e}")),
+    }
+}
+
+/// What a person is to know of `led`, the factories that a way back led from
+/// HTTPS to MCP, once it did not go through.
+fn reads_led(led: &[String]) -> String {
+    match led {
+        [] => String::new(),
+        led => format!(
+            "\nread by MCP now and not over HTTPS as before, which each is again only once a \
+             person says yes to it, after sudo industry workshop create: {}",
+            led.join(", ")
+        ),
+    }
+}
 
 /// Whether a move from `current`, this program's version, to `tag` leaves
 /// behind the workshop's sockets, which the program of `tag` does not know.
@@ -2472,7 +2634,7 @@ fn settle<R: HostRunner>(
     if !out.ok() {
         return Err(format!("the units: {}", out.failure()));
     }
-    for u in check::running(s) {
+    for u in check::running(l, s) {
         let probe = argv_owners::systemd_argv("is-enabled", &["--quiet"], u);
         let on = enabled.is_some() && !r.ask(probe[0], &strs(&probe[1..])).is_ok_and(|o| o.ok());
         let step = if on {
@@ -2497,20 +2659,55 @@ fn settle<R: HostRunner>(
 /// ([`service_containers::nftables_unavailable`]), where `exe`, the program
 /// running, is the one an upgrade unpacked. The release before asks this one's
 /// settings check before it changes a program, so this is asked there; a
-/// person's own check of the settings asks nothing of the workshop.
+/// person's own check of the settings asks nothing of the workshop. `within` is
+/// the time that the question has.
 pub fn fence_refused<R: Runner>(
     r: &R,
     l: &Layout,
     s: &settings::Settings,
     exe: &Path,
+    within: Duration,
 ) -> Option<String> {
+    if s.workshop.is_none() || !is_unpacked(l, exe) {
+        return None;
+    }
+    service_containers::nftables_unavailable(r, within)
+}
+
+/// Whether `exe`, the program running, is one that an upgrade unpacked, of this
+/// release or an earlier one.
+pub(crate) fn is_unpacked(l: &Layout, exe: &Path) -> bool {
     let unpacked = [work_folder(l), l.home().join("upgrade")];
     let within = |dir: &std::path::PathBuf| {
         let real = (std::fs::canonicalize(exe), std::fs::canonicalize(dir));
         matches!(real, (Ok(exe), Ok(dir)) if exe.starts_with(&dir))
     };
-    if s.workshop.is_none() || !unpacked.iter().any(within) {
-        return None;
+    unpacked.iter().any(within)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_way_back_past_the_read_interface_leaves_it() {
+        for (from, to, leaves) in [
+            ("2.4.0", "v2.3.1", true),
+            ("2.4.0-alpha.1", "v2.3.1", true),
+            ("2.5.0", "v2.2.3", true),
+            ("2.4.1", "v2.4.0", false),
+            ("2.4.0", "v2.4.0-rc.1", false),
+            ("2.3.1", "v2.3.0", false),
+            ("2.3.1", "v2.4.0", false),
+        ] {
+            assert_eq!(leaves_the_reads(from, to), Ok(leaves), "{from} {to}");
+        }
     }
-    service_containers::nftables_unavailable(r)
+
+    #[test]
+    fn a_way_back_that_failed_names_each_factory_it_led_back() {
+        assert_eq!(reads_led(&[]), "");
+        let said = reads_led(&["acme".to_owned(), "beta".to_owned()]);
+        assert!(said.ends_with(": acme, beta"), "{said}");
+    }
 }

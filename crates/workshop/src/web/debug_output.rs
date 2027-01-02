@@ -23,7 +23,9 @@
 //!   Every text is masked (`redact::mask`) and cut at 64 KiB; past
 //!   2 MiB the oldest events are left out. `capped` says either happened.
 //!   `unread` names the reads that failed: `states`, `presses`, and the
-//!   factory's sessions and status by their tools' names.
+//!   factory's sessions and status by their tools' names. The sessions are
+//!   named too where a run may be missing from them, or where the word on the
+//!   cycle at work is old.
 //! - `GET .../report`: `{"can", "repo", "private"}`, whether the person may
 //!   file in `report::REPO`.
 //! - `POST .../report` `{"title", "expected", "instead", "body"}`: the output
@@ -87,9 +89,6 @@ impl App {
             Ok(x) => x,
             Err(r) => return *r,
         };
-        if self.auth.get().is_none() {
-            return error(StatusCode::UNAUTHORIZED, "sign in first");
-        }
         let issue = match self.read_issue(t, setup, n, Age::Recent).await {
             Ok(Some(i)) => i,
             Ok(None) => return error(StatusCode::NOT_FOUND, NO_TICKET),
@@ -109,7 +108,7 @@ impl App {
                     Err("no factory API".to_owned()),
                 );
             };
-            tokio::join!(waited(c.session_lines(n)), waited(c.status()))
+            tokio::join!(waited(c.runs(n)), waited(c.status()))
         };
         let (timeline, (sessions, status)) = tokio::join!(timeline(&site, n), factory);
         let timeline = match timeline {
@@ -132,6 +131,15 @@ impl App {
             eprintln!("industry-workshop: {f} #{n}: the debug output's {what}: {e}");
             unread.push(what);
         };
+        // Runs with a doubt are listed, and the list is named as one that was not read whole.
+        let sessions = sessions.map(|runs| {
+            let (lines, doubts) = runs.list();
+            if !doubts.is_empty() {
+                let said: Vec<String> = doubts.iter().map(ToString::to_string).collect();
+                note(FactoryTool::Sessions.name(), &said.join("; "));
+            }
+            lines
+        });
         let sessions = sessions
             .inspect_err(|e| note(FactoryTool::Sessions.name(), e))
             .ok();
@@ -189,7 +197,7 @@ impl App {
         if person.token().is_empty() {
             return Ok(None);
         }
-        let (Some(auth), Some(site)) = (self.auth.get(), self.report_site.get().cloned()) else {
+        let Some(site) = self.report_site.get().cloned() else {
             return Ok(None);
         };
         // For this sign-in alone.
@@ -211,7 +219,7 @@ impl App {
             Ok(facts) => (facts.tracker_on && !facts.archived).then_some(!facts.public),
             Err(Outcome::Forbidden | Outcome::NotFound) => None,
             Err(Outcome::SignedOut) => {
-                self.refused_by_provider(auth, person);
+                self.refused_by_provider(person);
                 return Err(refuse(StatusCode::UNAUTHORIZED, "sign in first"));
             }
             Err(o) => {
@@ -277,16 +285,13 @@ impl App {
         };
         // A workshop with no Obeya set up keeps no report site: the person
         // is told so, and nothing is asked or filed.
-        if self.report_site.get().is_none() {
+        let Some(site) = self.report_site.get().cloned() else {
             return error(StatusCode::FORBIDDEN, report::NO_OBEYA);
-        }
+        };
         let private = match self.reporter(person, true).await {
             Ok(Some(p)) => p,
             Ok(None) => return error(StatusCode::FORBIDDEN, &report::cannot_file()),
             Err(r) => return *r,
-        };
-        let (Some(auth), Some(site)) = (self.auth.get(), self.report_site.get().cloned()) else {
-            return error(StatusCode::UNAUTHORIZED, "sign in first");
         };
         let person = &person.looked_up();
         let me = Actor::Person(self.hold_person(person));
@@ -315,7 +320,7 @@ impl App {
                 None => error(StatusCode::BAD_GATEWAY, &report::maybe_filed()),
             },
             Err(Outcome::SignedOut) => {
-                self.refused_by_provider(auth, person);
+                self.refused_by_provider(person);
                 error(StatusCode::UNAUTHORIZED, "sign in first")
             }
             Err(Outcome::Forbidden | Outcome::NotFound) => {
@@ -394,9 +399,7 @@ mod tests {
         let workshop = |db: &str, site: Arc<dyn Site>| {
             let store = Arc::new(Store::open(&d.path().join(db)).unwrap());
             let app = App::new(store, broadcast::channel(16).0, Vec::new());
-            app.sign_in_with(Arc::new(Auth::new(auth::Sites {
-                origin: "http://industry.example.org".to_owned(),
-            })));
+            app.sign_in_with(Sites::new("http://industry.example.org".to_owned()));
             app.keep_report_site(site);
             app
         };

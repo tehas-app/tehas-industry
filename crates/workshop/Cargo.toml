@@ -1,7 +1,7 @@
 [package]
 name = "workshop"
 version = "0.1.0"
-description = "industry-workshop: a millwright per factory, the chat beside its queue, and the landing page"
+description = "industry-workshop: a millwright per factory, the chat beside its queue, and what the Interface's program shows of them"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -15,10 +15,6 @@ name = "industry-workshop"
 path = "src/main.rs"
 
 [[test]]
-name = "page_readers"
-path = "tests/page_readers.rs"
-
-[[test]]
 name = "it"
 path = "tests/it/main.rs"
 
@@ -28,13 +24,16 @@ argv-owners = { path = "../argv-owners" }
 # The route table answers the site arms (web.rs, #2090); the dependency
 # entry is the workspace's (#2091).
 axum.workspace = true
-base64.workspace = true
 # Every program is started by its `program`, without a group of ours, and
 # the agent's verb reads its own fence with its `missing_fence`.
 bounded = { path = "../bounded" }
 bytes.workspace = true
 chrono.workspace = true
 factory-api = { path = "../factory-api" }
+# The form of a key of the factories' read interface (src/read_keys.rs).
+factory-read = { path = "../factory-read" }
+# Opens a folder and a file with no link followed.
+libc.workspace = true
 # The drop from root in main.rs: the user's identity, and the calls that
 # shed it. Only the features those live behind.
 nix.workspace = true
@@ -65,15 +64,16 @@ sha2.workspace = true
 tehas-adapter-api.workspace = true
 tehas-ports.workspace = true
 tokio.workspace = true
-# The route table is called as a tower service (web.rs).
-tower-service.workspace = true
 site = { path = "../site" }
 # The one list of the characters that a person cannot see (web/held.rs).
 ticket-text = { path = "../ticket-text" }
 
 [dev-dependencies]
-# The route snapshots decode a gzip answer to its plain bytes.
-flate2.workspace = true
+base64.workspace = true
+# A test calls the route table as a tower service (src/inside/mod.rs).
+tower-service.workspace = true
+# What a start that ends at once opened of its folders (tests/it/serve.rs).
+nix = { workspace = true, features = ["inotify"] }
 gate-client = { path = "../gate-client" }
 # The Interface's program, started beside a real App, and the seam its test
 # sign-in stands in for (tests/it/inside.rs). Its client of the socket reads
@@ -91,7 +91,7 @@ rusqlite.workspace = true
 # The agent's law runs the skill's scripts with the settings file that
 # industry workshop create writes for the agent, its one writer.
 service-containers = { path = "../service-containers" }
-testing = { path = "../testing", features = ["fakes", "schema"] }
+testing = { path = "../testing", features = ["read", "schema"] }
 # A paused clock for the listener's times.
 tokio = { workspace = true, features = ["test-util"] }
 # The gated-route test reads the surface's own route table, the one owner

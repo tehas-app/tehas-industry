@@ -5,8 +5,9 @@ use std::time::Duration;
 
 use super::{
     Boot, Bridge, BridgeSpec, Did, Force, Got, GuestFile, GuestPath, HostCommand, HostPath, Ids,
-    Limits, MachineName, MachineSpec, NameSuffix, Nic, Note, OwnNic, Pool, Presence, ProgramName,
-    PutFile, Ran, Reach, RootDisk, Run, Secret, Service, Size, Status, Target, UserName, Version,
+    Lease, Limits, MachineName, MachineSpec, NameSuffix, Nic, Note, OwnNic, Pool, Presence,
+    ProgramName, PutFile, Ran, Reach, RootDisk, Run, Secret, Service, Size, Status, Target,
+    UserName, Version,
 };
 
 /// Reads only. The doctor and the upgrade read through this.
@@ -42,6 +43,17 @@ pub trait Machines: MachineState {
     /// Makes the device the machine's own when it is still its profile's,
     /// then sets it to `nic`.
     fn set_nic(&self, t: &Target, nic: &Nic) -> Got<OwnNic>;
+    /// Shows the machine the host's folder `from` at `at`, read only: what the
+    /// host changes there the machine sees at once. It is the one folder that a
+    /// machine is shown, and a host without it still starts the machine. One
+    /// that is shown another now, or at another place, is shown this one instead.
+    fn show(&self, t: &Target, from: &HostPath, at: &GuestPath) -> Did;
+    /// The folder of the host that the machine is shown read only, and where. One
+    /// that it could write in is none.
+    fn shown(&self, t: &Target) -> Got<Option<(HostPath, GuestPath)>>;
+    /// The IPv4 addresses on the bridge that the host gave to its machines or
+    /// holds for them. An address that a person fixed inside a machine is in none.
+    fn leases(&self) -> Got<Vec<Lease>>;
     /// Stops the machine whether it wants to or not: asked to shut down, and
     /// ended by force when it doesn't within the bound. Not for one that may
     /// run a cycle.
@@ -151,6 +163,15 @@ impl<M: Machines + ?Sized> Machines for &M {
     }
     fn set_nic(&self, t: &Target, nic: &Nic) -> Got<OwnNic> {
         (**self).set_nic(t, nic)
+    }
+    fn show(&self, t: &Target, from: &HostPath, at: &GuestPath) -> Did {
+        (**self).show(t, from, at)
+    }
+    fn shown(&self, t: &Target) -> Got<Option<(HostPath, GuestPath)>> {
+        (**self).shown(t)
+    }
+    fn leases(&self) -> Got<Vec<Lease>> {
+        (**self).leases()
     }
     fn stop_hard(&self, t: &Target) -> Did {
         (**self).stop_hard(t)

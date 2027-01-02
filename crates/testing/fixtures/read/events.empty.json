@@ -1,0 +1,19 @@
+{
+  "candidate": "A candidate, made by industry from the specification and held to the schemas of that commit. It stays ours, though the factory has samples of this answer: beside it stands what the tool over MCP answers, which those do not have.",
+  "factoryCommit": "ee88dab96f7e53298436cf38a41c8f02ac6f384b",
+  "specification": "docs/specs/2026-12-24-read-interface.md",
+  "sentence": "With no such log, events and decisions answer 200 with an empty list.",
+  "answer": {
+    "api": 1,
+    "events": [],
+    "next": "1.0.0.0.0000000000000000.0.0.0.0000000000000000",
+    "more": false
+  },
+  "mcp": {
+    "api": 1,
+    "events": [],
+    "next": "1.0.0.0.0000000000000000.0.0.0.0000000000000000",
+    "more": false
+  },
+  "mcpFrom": "made from the schema of factory_events of the same commit"
+}

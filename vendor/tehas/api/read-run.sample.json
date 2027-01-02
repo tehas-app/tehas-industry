@@ -1,0 +1,98 @@
+{
+  "api": 1,
+  "run": {
+    "attempt": 2,
+    "cacheRead": 310000,
+    "cacheWrite": 42000,
+    "cap": "provider-outage",
+    "change": 14,
+    "concurrent": 2,
+    "dispatches": 6,
+    "ended": "2026-10-20T09:31:12Z",
+    "endpoint": "main",
+    "exitCode": 1,
+    "failedStep": "review",
+    "failureCause": "the provider did not answer",
+    "failureKind": "provider",
+    "faultClass": "provider",
+    "filed": [
+      {
+        "issue": 20,
+        "url": "https://github.com/example/demo/issues/20"
+      }
+    ],
+    "forksRefused": 0,
+    "how": "outage-retry",
+    "id": "work-12-1792485967",
+    "image": "sha256:3f9a1c0be274d5863f9a1c0be274d5863f9a1c0be274d5863f9a1c0be274d586",
+    "imageBuilt": "2026-10-19T08:00:00Z",
+    "input": 51000,
+    "issue": 12,
+    "kind": "work",
+    "lastStep": "review",
+    "logs": [
+      {
+        "bytes": 184320,
+        "file": "transcript"
+      },
+      {
+        "bytes": 0,
+        "file": "err"
+      },
+      {
+        "bytes": 2210,
+        "file": "console"
+      }
+    ],
+    "logsLeftOut": 1,
+    "oomKills": 0,
+    "outcome": "parked",
+    "output": 9400,
+    "parkReason": "cap:provider-outage",
+    "providerOutage": true,
+    "queueWait": 35,
+    "resultSchema": 4,
+    "retry": true,
+    "reviewHeld": true,
+    "roles": [
+      {
+        "cacheRead": 310000,
+        "cacheWrite": 42000,
+        "dispatches": 6,
+        "input": 51000,
+        "model": "example-model",
+        "ms": 1520000,
+        "output": 9400,
+        "provider": "example",
+        "role": "developer",
+        "turns": 48
+      }
+    ],
+    "rukasCommit": "4c1d9e0",
+    "rukasVersion": "v3.0.0",
+    "runnerMs": 2690000,
+    "seconds": 2705,
+    "started": "2026-10-20T08:46:07Z",
+    "status": "parked",
+    "steps": [
+      {
+        "ended": "2026-10-20T09:20:07Z",
+        "round": 1,
+        "seconds": 2040,
+        "started": "2026-10-20T08:46:07Z",
+        "step": "develop"
+      },
+      {
+        "ended": "2026-10-20T09:31:12Z",
+        "round": 1,
+        "seconds": 665,
+        "started": "2026-10-20T09:20:07Z",
+        "step": "review"
+      }
+    ],
+    "tehasCommit": "a81f22b",
+    "tehasVersion": "v2.4.0",
+    "turns": 48
+  },
+  "stale": true
+}

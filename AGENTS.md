@@ -52,10 +52,14 @@ order:
    commit, once main is green on it, with an annotated tag. On that commit
    run `cargo xtask pins` first: it fails when something industry pins lacks
    the newest published patch of the line before it, or when it cannot find
-   that out. Then no tag is made. A release run
-   that fails with `cargo: command not found`, or a job with no steps, is
-   the runner, not the code: rerun it once. The tag of a candidate or a
+   that out. Then no tag is made. Run `cargo xtask pairs check` too: it fails
+   when a part that moved to the Interface is offered by both or by neither, by
+   the `.tehas/features.toml` of the two, and when it finds no such part. A
+   release run that fails with `cargo: command not found`, or a job with no
+   steps, is the runner, not the code: rerun it once. The tag of a candidate or a
    final runs the Kani proofs first, and nothing is published without them.
+   Every tag, an alpha's too, runs the upgrades from the released versions in the
+   job `hops`, and nothing is published without them either.
    When a proof is red, cure the code and tag the next candidate; a tag is
    never moved. When the job waits or runs out of time, look at its runner,
    then rerun the failed job. Rerun `release` by itself: it takes the packs of
@@ -195,7 +199,8 @@ final, and decisions with weight made in proved Rust". The rules in short:
   pinned, with a small number of cases on each pull request and a larger
   number in the release gate";
 - R14 a plugin uses the host's surfaces, never its own copies;
-- R15 the prototype is the oracle (a SHOULD, with the oracle kit in
+- R15 the prototype is the oracle (a SHOULD): the pages, their prototype and
+  its oracle are the Interface's (tehas-app/tehas-interface,
   `prototype/oracle/`);
 - R16 a front end searches the existing code first, uses what the browser
   offers natively, and reviews Modern Web Guidance 1.x for the features
@@ -214,13 +219,25 @@ pins are read from it. Following is not conformance. The map of who knows
 what, the contract and the grades are in `docs/architecture.md`. Review
 every pull request into the branch, and every one from `v2` on, against
 the questions in `docs/architecture-review.md`, and answer them in the
-pull request.
+pull request. The script counts known patterns only: a reviewer also holds
+the change against the standard's rules R1 to R16.
 
 ## The gate
 
-`scripts/verify.sh` must pass before a pull request is opened: the format,
-clippy with every warning an error, and every test. Only the owner changes
-the gate. A change that needs it changed says so and leaves it to them.
+`scripts/verify.sh` must pass before a pull request is opened: the
+architecture test against the merge base, the format, clippy with every
+warning an error, and every test. While you work, run
+`python3 -I scripts/architecture.py --base origin/HEAD` beside the format,
+lints and tests; it reads tracked files, so `git add` new ones first.
+Only the owner changes the gate. A change that needs it changed says so and leaves it to them.
+Lean takes back any edit of the protected files (`lean.protectedPaths` in
+`.pi/work.json`): when an issue asks for a change of one, change nothing
+there and say in the reply that a person makes that change.
+
+Two more jobs check every pull request, and `scripts/verify.sh` does not run
+them. Before you open one, run `tehas-jig check`, and the last two steps of the
+workflow `types.yml`, one command each (mypy and shellcheck), all three from the
+root and with the programs at the versions that `jigs.yml` and `types.yml` pin.
 
 While a change is being made, check it with `cargo xtask quick`: the format,
 clippy, the gate's build of every test, and a run of only the tests of the
@@ -235,18 +252,26 @@ beside it is a module: a binary per file would link every dependency into
 each. Add a test file as a module there, not as a new `tests/*.rs`. Run one
 file's tests with `cargo test -p <crate> --test it <file>::`.
 
+No test starts the real `incus`, `docker` or `systemctl` of the machine that
+runs it, but for those that say so by name and run by hand. A test's names, as
+`acme-web` or `workshop`, can be those of a true container there. A test of a
+function brings `provision::FakeMachines`; one of a program puts a stand-in of
+its own first on the `PATH`, or gives an empty `PATH`. `/usr/bin:/bin` alone is
+no such `PATH`: it finds the real ones. Nor is a `PATH` that is taken away, as
+`env_clear` does: the default one counts then.
+
 A pull request that deletes a name (a setting, a route, a function, a label)
 adds it to `retired.names`, and `crates/xtask/tests/it/retired.rs` fails when it
 comes back anywhere but tests and docs. The list's header names the files it
 reads.
 
-`api/surface-2.3.txt` lists every public name, written by `cargo xtask
+`api/surface-2.4.txt` lists every public name, written by `cargo xtask
 surface` from the code; `docs/contract.md` says what is public.
 `api/surface-2.0.txt` is 2.0's list as released, never written again.
 `crates/xtask/tests/it/surface.rs` fails when a name of the 2.0 list is gone
 from the code without its line in `api/surface-2.1-departures.txt` or
 `api/surface-2.3-departures.txt`, when a
-departure is still in the code, and when the 2.3 list is stale. A change
+departure is still in the code, and when the 2.4 list is stale. A change
 that adds a command, flag, setting, route, label or other public name runs
 `cargo xtask surface` and commits the file. One that deletes a public name
 does the same and adds the name to `retired.names`, and only before the
@@ -265,5 +290,4 @@ The pages, their scripts and their styles are the Interface's
 test them there, try them here, then move the pin: `docs/pages.md` has the
 steps. In what industry ships, only `crates/workshop/src/ui.rs`,
 `crates/site` and `crates/interface`, the Interface's program, name its
-crates; xtask's tests read A2UI with one more, which nothing ships. The
-server sends the files gzip, compressed once, through `site::gzip`.
+crates; xtask's tests read A2UI with one more, which nothing ships.

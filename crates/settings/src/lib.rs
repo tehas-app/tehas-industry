@@ -63,7 +63,7 @@
 //!
 //! [size.small]
 //! cpus = 4
-//! memory_gib = 8
+//! memory_gib = 16        # 11 at least, for tehas's own defaults
 //! concurrency = 1        # the factory's TEHAS_MAX_CYCLES, set by industry
 //!
 //! [models]               # optional; needs [gateway]. The model of each pi-rukas
@@ -303,18 +303,6 @@
 //! hold_above = 85
 //! hold_undo = 80
 //! hold_free_bytes = 17179869184  # 16 GiB
-//! ```
-//!
-//! The warehouse is optional too: `url` is where the archive job posts each
-//! factory's analytics copy (spec `2026-10-17-industry.md`, "The analytics
-//! copy"). The copies wait in the archive, so `[warehouse]` needs
-//! `[archive]`. The key is a secret, `INDUSTRY_WAREHOUSE_ARCHIVE_KEY`, and is
-//! never written here. Without the section the copies wait and `industry
-//! status` says that nothing takes them.
-//!
-//! ```toml
-//! [warehouse]
-//! url = "http://192.0.2.1:7480"
 //! ```
 //!
 //! A factory takes field reports from tehas-om when its own `[om]` names
@@ -661,11 +649,6 @@ pub struct Settings {
     pub developers: BTreeMap<String, Developer>,
     /// The archive's directory, when industry sets one.
     pub archive: Option<view::ArchiveSection>,
-    /// Where the analytics copies go, when industry sets one.
-    pub warehouse: Option<view::Warehouse>,
-    /// `[fleet]`'s industries by name, when set. [`view::Fleet`] is the only
-    /// way in.
-    pub(crate) fleet: Option<BTreeMap<String, view::Industry>>,
     /// The repositories whose skills industry installs beside its release's,
     /// in the order `[[skills]]` names them.
     pub skills: Vec<SkillRepo>,
@@ -1927,6 +1910,10 @@ pub fn gateway_key_fault(key: &str) -> Option<String> {
 /// "Switching it on").
 pub const MCP_SETTINGS: [&str; 3] = ["TEHAS_MCP", "TEHAS_MCP_KEYS", "TEHAS_MCP_DASHBOARD_KEYS"];
 
+/// The setting of a factory that switches its read interface on, which industry
+/// sets as it sets [`MCP_SETTINGS`].
+const READ_SERVER: &str = "TEHAS_READ_SERVER";
+
 /// Whether `key` is one tehas takes in `TEHAS_MCP_KEYS`: at least 32
 /// characters of `A-Za-z0-9_-`. tehas stops the server on any other.
 pub fn is_mcp_key(key: &str) -> bool {
@@ -2341,6 +2328,11 @@ const IGNORED_TAIL_2_0: &str =
 const IGNORED_TAIL_2_2: &str =
     "take it out of the settings repository once no host that shares it runs industry 2.2.x";
 
+/// The end of the note of each key 2.4 removed: a 2.3.x host that shares
+/// the settings repository may still read the key.
+const IGNORED_TAIL_2_3: &str =
+    "take it out of the settings repository once no host that shares it runs industry 2.3.x";
+
 /// Why the ticket wizard's keys are ignored (#2745). Deprecated: this
 /// upgrade tolerance for the 2.0 wizard's settings is for removal in v3.0,
 /// when the keys are refused as unknown.
@@ -2392,7 +2384,7 @@ fn ignored_notes(file: &str, text: &str, tables: &IgnoredIn) -> Vec<String> {
 }
 
 /// `IndustryFile`'s ignored keys.
-const INDUSTRY_FILE_GONE: [Ignored; 6] = [
+const INDUSTRY_FILE_GONE: [Ignored; 8] = [
     ("[concierge]", "2.0 has no concierge", IGNORED_TAIL),
     (
         "[mcp]",
@@ -2404,7 +2396,14 @@ const INDUSTRY_FILE_GONE: [Ignored; 6] = [
     ("[engineer]", "2.0 scores no cycles", IGNORED_TAIL),
     ("[patrol]", PATROL_WHY, IGNORED_TAIL),
     ("[wizard]", WIZARD_WHY, IGNORED_TAIL_2_0),
+    ("[fleet]", "2.4 has no industry-fleet", IGNORED_TAIL_2_3),
+    ("[warehouse]", WAREHOUSE_WHY, IGNORED_TAIL_2_3),
 ];
+
+/// Why `[warehouse]` is ignored. It says where the copies are, so nobody
+/// takes the silence of a store that gets none for a loss.
+const WAREHOUSE_WHY: &str = "2.4 posts no analytics copy: the copies stay in the archive, in \
+     analytics/copies, for the program that reads them there";
 
 /// Why `[patrol]` is ignored, in industry.toml and in a factory.toml.
 const PATROL_WHY: &str = "2.0 has no patrol";
@@ -2445,9 +2444,7 @@ struct IndustryFile {
     developers: Vec<DeveloperFile>,
     archive: Option<ArchiveFile>,
     disk: Option<DiskFile>,
-    warehouse: Option<WarehouseFile>,
     sandbox: Option<SandboxFile>,
-    fleet: Option<FleetFile>,
     alerts: Option<AlertsFile>,
     models: Option<BTreeMap<String, String>>,
     #[serde(rename = "skills", default)]
@@ -2456,6 +2453,12 @@ struct IndustryFile {
     /// checks them.
     #[serde(rename = "plugin", default)]
     plugins: Vec<PluginFile>,
+    /// The industries 2.3's industry-fleet drove from a laptop, one table
+    /// each. Deprecated: ignored through 2.x (`api/frozen-2.x.txt`), for
+    /// removal in v3.0.
+    #[serde(rename = "fleet")]
+    #[expect(dead_code, reason = "an ignored key: serde takes it, nothing reads it")]
+    gone_fleet: Gone,
     /// Industry's own MCP server's table (#1605).
     #[serde(rename = "mcp")]
     #[expect(dead_code, reason = "an ignored key: serde takes it, nothing reads it")]
@@ -2473,6 +2476,12 @@ struct IndustryFile {
     #[serde(rename = "patrol")]
     #[expect(dead_code, reason = "an ignored key: serde takes it, nothing reads it")]
     gone_patrol: Gone,
+    /// Where the archive job posted the analytics copies up to 2.3.
+    /// Deprecated: ignored through 2.x (`api/frozen-2.x.txt`), for removal in
+    /// v3.0.
+    #[serde(rename = "warehouse")]
+    #[expect(dead_code, reason = "an ignored key: serde takes it, nothing reads it")]
+    gone_warehouse: Gone,
 }
 
 /// One plugin industry offers, `[[plugin]]` as written (spec
@@ -2497,23 +2506,6 @@ struct SkillsFile {
     #[serde(rename = "ref")]
     git_ref: String,
     path: Option<String>,
-}
-
-/// `[fleet]` as written: one table per industry, so any other key directly
-/// under `[fleet]` fails to parse as one. [`fleet`] refuses the rest.
-#[derive(Deserialize)]
-#[serde(transparent)]
-struct FleetFile {
-    industries: BTreeMap<String, FleetIndustryFile>,
-}
-
-/// `[fleet.<industry>]` as written. Each key is optional so the table can say
-/// what it is malformed about; [`fleet`] is what refuses one that is.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct FleetIndustryFile {
-    factories: Option<Vec<String>>,
-    tag: Option<String>,
 }
 
 /// `[archive]` as written: only `dir`, whose absoluteness [`load`] checks.
@@ -2564,13 +2556,6 @@ const DISK_FILE_GONE: [Ignored; 3] = [
     ("pause_undo", PAUSE_WHY, IGNORED_TAIL),
     ("pause_free_bytes", PAUSE_WHY, IGNORED_TAIL),
 ];
-
-/// `[warehouse]` as written: only `url`, which [`warehouse`] checks.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct WarehouseFile {
-    url: String,
-}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -4737,12 +4722,6 @@ pub fn load_each(root: &Path) -> Result<Settings, Problems> {
             None
         }
     };
-    let warehouse = file
-        .warehouse
-        .and_then(|w| warehouse(w, archive.is_some(), &mut problems));
-    let fleet = file
-        .fleet
-        .and_then(|f| fleet(f, &factories, &refused, &mut problems));
 
     if let Some(g) = &gateway {
         let obeya_model = format!("annex {:?} model", view::annex::NAME);
@@ -4767,7 +4746,6 @@ pub fn load_each(root: &Path) -> Result<Settings, Problems> {
     problems.extend(key_url_problems(
         gateway.as_ref(),
         workshop.as_ref(),
-        warehouse.as_ref(),
         &factories,
     ));
     let developers = developers(file.developers, &pools, &factories, &refused, &mut problems);
@@ -4798,8 +4776,6 @@ pub fn load_each(root: &Path) -> Result<Settings, Problems> {
             annexes,
             registry,
             archive,
-            warehouse,
-            fleet,
             developers,
             skills,
             plugins: file
@@ -6107,15 +6083,13 @@ pub fn factory_mcp_url(millwright_env: &str, domain: Option<&str>) -> Option<Str
 
 /// Every URL of the settings that a key or a token is sent to, each held to
 /// [`safe_hosts::problem`] with the landing site's suffix: the gateway's,
-/// where every caller's key goes; each model server's that has a token; the
-/// warehouse's, where the archive key goes; and the MCP URL of each factory
-/// the workshop reads,
-/// or whose `millwright.env` names one. A URL of the wrong shape was named
-/// by its own section already, so it is not named twice.
+/// where every caller's key goes; each model server's that has a token; and
+/// the MCP URL of each factory the workshop reads, or whose `millwright.env`
+/// names one. A URL of the wrong shape was named by its own section already,
+/// so it is not named twice.
 fn key_url_problems(
     gateway: Option<&Gateway>,
     workshop: Option<&Workshop>,
-    warehouse: Option<&view::Warehouse>,
     factories: &BTreeMap<String, Factory>,
 ) -> Vec<String> {
     let names = safe_hosts::Names::Under(safe_hosts::local_suffix(
@@ -6137,9 +6111,6 @@ fn key_url_problems(
                 check(format!("industry.toml: pool {pool}: server"), &s.url);
             }
         }
-    }
-    if let Some(w) = warehouse {
-        check("industry.toml: warehouse url".to_owned(), &w.url);
     }
     let read: BTreeSet<&str> = workshop
         .map(|w| w.factories.iter())
@@ -6667,7 +6638,7 @@ fn workshop(
         match std::fs::read_to_string(f.dir.join("instance.env")) {
             Err(e) => problems.push(format!("{at}/instance.env: {e}")),
             Ok(text) => {
-                for name in MCP_SETTINGS {
+                for name in MCP_SETTINGS.into_iter().chain([READ_SERVER]) {
                     if assignments(&text).iter().any(|(n, _)| n == name) {
                         problems.push(format!(
                             "{at}/instance.env: {name} is set; industry sets it in the factory's ~/.config/tehas/env for the workshop, take it out"
@@ -6980,120 +6951,6 @@ fn disk(d: DiskFile, problems: &mut Vec<String>) -> view::DiskSection {
         }
     }
     out
-}
-
-/// The warehouse's settings: `[warehouse]` in industry.toml. `url` is
-/// checked as a model server's is ([`is_server_url`]: http(s), a host, no
-/// user, query or space), so no key rides in it; a trailing slash is taken
-/// off, so the path the job adds is never doubled. The copies wait in the
-/// archive, so a warehouse without `[archive]` is refused rather than left
-/// with nothing to post.
-fn warehouse(
-    w: WarehouseFile,
-    archive: bool,
-    problems: &mut Vec<String>,
-) -> Option<view::Warehouse> {
-    let start = problems.len();
-    let url = w.url.trim_end_matches('/');
-    if !is_server_url(url) {
-        problems.push(format!(
-            "industry.toml: warehouse url {:?} is not an http(s) URL without a user or a query",
-            w.url
-        ));
-    }
-    if !archive {
-        problems.push(
-            "industry.toml: [warehouse] needs [archive]: the analytics copies wait there"
-                .to_owned(),
-        );
-    }
-    (problems.len() == start).then(|| view::Warehouse {
-        url: url.to_owned(),
-    })
-}
-
-/// `[fleet]`: see [`view::Fleet`]. Every problem of the section is listed, and the
-/// section gives nothing back when it has one (AGENTS.md rule 2).
-fn fleet(
-    f: FleetFile,
-    factories: &BTreeMap<String, Factory>,
-    refused: &Refused,
-    problems: &mut Vec<String>,
-) -> Option<BTreeMap<String, view::Industry>> {
-    let start = problems.len();
-    if f.industries.is_empty() {
-        problems.push(
-            "industry.toml: fleet industries is empty; name the industries industry-fleet drives"
-                .to_owned(),
-        );
-    }
-    // Which industry each factory was first named under.
-    let mut under: BTreeMap<&str, &str> = BTreeMap::new();
-    for (industry, i) in &f.industries {
-        if !is_name(industry) {
-            problems.push(format!(
-                "industry.toml: fleet industry {industry:?} is not a name (lowercase letters, digits and -)"
-            ));
-        }
-        match &i.factories {
-            None => problems.push(format!(
-                "industry.toml: fleet industry {industry:?} needs factories: the factories industry-fleet drives there"
-            )),
-            Some(list) if list.is_empty() => problems.push(format!(
-                "industry.toml: fleet industry {industry:?} factories is empty; name the factories industry-fleet drives there"
-            )),
-            Some(list) => {
-                for name in list {
-                    if !is_name(name) {
-                        problems.push(format!(
-                            "industry.toml: fleet factory {name:?} is not a name (lowercase letters, digits and -)"
-                        ));
-                        continue;
-                    }
-                    if let Some(first) = under.get(name.as_str()) {
-                        problems.push(if first == industry {
-                            format!(
-                                "industry.toml: fleet factory {name:?} is named twice under {industry:?}"
-                            )
-                        } else {
-                            format!(
-                                "industry.toml: fleet factory {name:?} is named twice, under {first:?} and {industry:?}"
-                            )
-                        });
-                        continue;
-                    }
-                    under.insert(name, industry);
-                    if !factories.contains_key(name) && !refused.contains_key(name) {
-                        problems.push(format!(
-                            "industry.toml: fleet factory {name:?} is not in factories/"
-                        ));
-                    }
-                }
-            }
-        }
-        if let Some(tag) = &i.tag
-            && !is_tag(tag)
-        {
-            problems.push(format!(
-                "industry.toml: fleet industry {industry:?} tag {tag:?} is not a release tag (vX.Y.Z)"
-            ));
-        }
-    }
-    if problems.len() != start {
-        return None;
-    }
-    let industries = f
-        .industries
-        .into_iter()
-        .map(|(name, i)| {
-            let industry = view::Industry {
-                factories: i.factories.unwrap_or_default(),
-                tag: i.tag,
-            };
-            (name, industry)
-        })
-        .collect();
-    Some(industries)
 }
 
 /// The host of an origin, see [`is_origin`]: without its scheme and port.

@@ -1,0 +1,17 @@
+{
+  "candidate": "A candidate, made by industry from the specification and held to the schemas of that commit. It stays ours: each of the factory's own samples leaves out one thing that it could not read, and this one leaves out both.",
+  "factoryCommit": "ee88dab96f7e53298436cf38a41c8f02ac6f384b",
+  "specification": "docs/specs/2026-12-24-read-interface.md",
+  "sentence": "The schema: cycles are left out when the factory could not read which run, and the queue counts when there is no snapshot. It never means none or zero.",
+  "answer": {
+    "api": 1,
+    "status": "warn",
+    "output": "The queue is not known.",
+    "time": "2026-12-27T22:30:00Z",
+    "stale": true,
+    "paused": false,
+    "limit": {
+      "state": "none"
+    }
+  }
+}

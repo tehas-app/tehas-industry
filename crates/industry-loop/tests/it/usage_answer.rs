@@ -782,6 +782,76 @@ fn seconds_are_not_known_when_live_json_cannot_say() {
     );
 }
 
+/// How a `live.json` that is not as the gateway writes it reads, by each
+/// reader. One with a part that does not read is not known at all: no
+/// stamp, no rows, and a doubt that holds the budgets, never an empty file.
+/// A part an older gateway left out, or a field nobody knows, is no doubt.
+#[test]
+fn a_live_json_with_a_part_that_does_not_read_is_not_known_at_all() {
+    let good = live_with_seconds("2026-11-01T12:00:05Z", "a", None, 1).replace(
+        r#""in_flight":[]"#,
+        r#""in_flight":[{"caller":"a","pool":"main","model":"m","requests":2}]"#,
+    );
+    let trusted = |text: &str| {
+        let path = std::path::Path::new("/state/gateway/live.json");
+        let month = now() - chrono::TimeDelta::days(1);
+        usage::records_trusted(Some(text), path, Some(&[]), &mut Vec::new(), month, now())
+    };
+    let changed = |from: &str, to: &str| {
+        assert!(good.contains(from), "{from}");
+        good.replacen(from, to, 1)
+    };
+    for text in [
+        String::new(),
+        "null".to_owned(),
+        good[..good.len() - 1].to_owned(),
+        changed(r#""at":"2026-11-01T12:00:05Z","#, ""),
+        changed("2026-11-01T12:00:05Z", "yesterday"),
+        changed("2026-11-01T12:00:04Z", "yesterday"),
+        changed(r#""end":"2026-11-01T12:00:04Z","#, ""),
+        changed(r#""in_flight""#, r#""flights""#),
+        changed(r#""requests":2"#, r#""requests":-2"#),
+        changed(r#""requests":2"#, r#""requests":"2""#),
+        changed(r#","requests":2"#, ""),
+        changed(r#""caller":"a","#, ""),
+        changed(r#""pool":"main","#, ""),
+        changed(r#""tokens":[0"#, r#""tokens":[-1"#),
+        changed(r#""model":"m""#, r#""model":5"#),
+        changed(r#""in_flight""#, r#""records":{"lost":"none"},"in_flight""#),
+    ] {
+        let live = usage::read_live(Some(&text), now());
+        assert_eq!((live.at, live.in_flight), (None, None), "{text}");
+        let line = usage::live_line(Some(&text), now());
+        assert_eq!((line.live_at, line.in_flight), (None, None), "{text}");
+        assert_eq!(line.seconds, None, "{text}");
+        let why = trusted(&text).unwrap_err();
+        assert!(why.starts_with("/state/gateway/live.json: "), "{why}");
+    }
+    for text in [
+        good.clone(),
+        changed(r#""in_flight""#, r#""new":[1],"in_flight""#),
+        changed(r#""in_flight""#, r#""records":null,"in_flight""#),
+        changed(r#""caller":"a""#, r#""caller":"a","project":null"#),
+        changed(r#""requests":2"#, r#""requests":2,"new":1"#),
+    ] {
+        let line = usage::live_line(Some(&text), now());
+        assert_eq!(line.in_flight.unwrap()[0].requests, 2, "{text}");
+        assert!(line.seconds.is_some(), "{text}");
+        assert_eq!(trusted(&text), Ok(()), "{text}");
+    }
+    // A model left out, null or empty is said as none.
+    for model in ["", r#""model":null,"#, r#""model":"","#] {
+        let text = good.replace(r#""model":"m","#, model);
+        let line = usage::live_line(Some(&text), now());
+        assert_eq!(line.in_flight.unwrap()[0].model, "-", "{text}");
+        assert_eq!(line.seconds.unwrap().rows[0].model, "-", "{text}");
+    }
+    // A stamp of another zone or with fractions is said in whole UTC seconds.
+    let text = changed("2026-11-01T12:00:04Z", "2026-11-01T14:00:04.25+02:00");
+    let line = usage::live_line(Some(&text), now());
+    assert_eq!(line.seconds.unwrap().end, "2026-11-01T12:00:04Z");
+}
+
 #[test]
 fn the_last_hour_is_the_last_60_whole_minutes() {
     // At 12:00:07: 11:00 to 11:59 count; 10:59 is too old and 12:00 is in

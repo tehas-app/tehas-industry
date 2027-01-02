@@ -288,17 +288,22 @@ fn object_or_default<'de, D: Deserializer<'de>, T: DeserializeOwned + Default>(
 }
 
 /// A count the server gives as a whole number or as a list of what it
-/// counts; none when left out. Anything else is an error naming `field`.
+/// counts; none when left out. Anything else is an error that names `field`
+/// and the kind of the value, and quotes nothing of it: the error is
+/// printed, and a text may hold control signs.
 pub(crate) fn count(v: &Value, field: &str) -> Result<Option<u64>, String> {
-    match v {
-        Value::Null => Ok(None),
-        Value::Number(n) => n
-            .as_u64()
-            .map(Some)
-            .ok_or_else(|| format!("{field} is {n}, not a whole number")),
-        Value::Array(a) => Ok(Some(a.len() as u64)),
-        other => Err(format!("{field} is {other}, not a number or a list")),
-    }
+    let kind = match v {
+        Value::Null => return Ok(None),
+        Value::Number(n) => match n.as_u64() {
+            Some(n) => return Ok(Some(n)),
+            None => return Err(format!("{field} is not a whole number")),
+        },
+        Value::Array(a) => return Ok(Some(a.len() as u64)),
+        Value::Bool(_) => "true or false",
+        Value::String(_) => "a text",
+        Value::Object(_) => "an object",
+    };
+    Err(format!("{field} is {kind}, not a number or a list"))
 }
 
 fn count_of<'de, D: Deserializer<'de>>(d: D, field: &str) -> Result<Option<u64>, D::Error> {
@@ -577,15 +582,24 @@ pub(crate) const HEALTH_STALE_SECONDS: i64 = 600;
 /// tehas `tehasbot health`), at `now`, seconds since the epoch. The page
 /// keeps the queue, the cycles, the demand, the limit and the pause under
 /// `checks`. A page whose time is missing, unreadable or more than
-/// [`HEALTH_STALE_SECONDS`] before `now` is stale. A page with no status is
-/// an error: it says nothing of the factory.
+/// [`HEALTH_STALE_SECONDS`] before `now` is stale, and so is one that names
+/// its cycles in `checks.unknown`, the list of what it could not read (tehas
+/// 2.4): its list of cycles may leave some out, and the factory's MCP server
+/// says `stale` of it too. A page with no status is an error: it says nothing
+/// of the factory.
 pub fn status_of_health(page: &Value, now: i64) -> Result<Value, String> {
     let state = page["status"]
         .as_str()
         .filter(|s| !s.is_empty())
         .ok_or("health: the page has no status")?;
     let checks = &page["checks"];
-    let stale = page["time"]
+    let cycles_unread = checks.get("unknown").is_some_and(|unread| {
+        // Of another form, it does not say what was read.
+        unread
+            .as_array()
+            .is_none_or(|fields| fields.iter().any(|f| f.as_str() == Some("cycles")))
+    });
+    let is_old = page["time"]
         .as_str()
         .and_then(|t| DateTime::parse_from_rfc3339(t).ok())
         .is_none_or(|t| now - t.timestamp() > HEALTH_STALE_SECONDS);
@@ -597,7 +611,7 @@ pub fn status_of_health(page: &Value, now: i64) -> Result<Value, String> {
     let mut answer = serde_json::json!({
         "status": state,
         "output": page["output"],
-        "stale": stale,
+        "stale": is_old || cycles_unread,
         "paused": paused,
         "limit": checks["limit"],
         "queue": checks["queue"],
@@ -839,6 +853,9 @@ pub struct SessionDetail {
     pub roles: Vec<SessionRole>,
     #[serde(default, deserialize_with = "items_or_default")]
     pub logs: Vec<SessionLog>,
+    /// How many logs the run left that are not in `logs`: which ones is not said.
+    #[serde(default, deserialize_with = "readable")]
+    pub logs_left_out: Option<u64>,
 }
 
 impl SessionDetail {

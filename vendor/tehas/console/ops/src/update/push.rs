@@ -20,7 +20,9 @@ use super::timed;
 use std::env;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use tehas_core::mask::mask;
+use tehas_core::broken_off::{self, Said};
+use tehas_core::call;
+use tehas_core::git_call::{self, At};
 
 /// One answer of tehasbot adapter-token.
 const TOKEN_LIMIT: u32 = 60;
@@ -42,6 +44,13 @@ pub(crate) fn helper() -> String {
 }
 /// The lines of what git or tehasbot said that a finding shows.
 const SHOWN: usize = 3;
+/// How the lines of tehasbot adapter-token begin. openssl and curl run under it, and timeout
+/// before it.
+const BOT_SAYS: &[&str] = &[
+    "tehas: ",
+    "tehas adapter-token: ",
+    "tehasbot adapter-token: ",
+];
 
 /// What the proof found.
 #[derive(Debug, PartialEq)]
@@ -50,6 +59,8 @@ pub(crate) enum Proof {
     Pushes(String),
     /// tehasbot made no cycle token; what it said.
     NoToken(Vec<String>),
+    /// The account, and why the dry-run push gave no answer that says whether it can.
+    Unproven(String, String),
     /// The account, and what git said when the dry-run push was refused.
     Refused(String, Vec<String>),
     /// The account, on a read-only instance: its cycle token may not push, so
@@ -66,23 +77,19 @@ impl Proof {
 }
 
 /// How a program is run: its exit status, its standard output and its
-/// standard error, apart, so a token on the one never reaches the other.
+/// standard error, apart, so a token on the one never reaches the other. An answer that may
+/// not be whole is none, and Err says why.
 pub(crate) trait Shell {
-    fn run(&mut self, cmd: &mut Command) -> (i32, String, String);
+    fn run(&mut self, cmd: &mut Command) -> Result<(i32, String, Said), String>;
 }
 
 pub(crate) struct Real;
 
 impl Shell for Real {
-    fn run(&mut self, cmd: &mut Command) -> (i32, String, String) {
-        match cmd.stdin(Stdio::null()).output() {
-            Ok(o) => (
-                super::code(o.status),
-                String::from_utf8_lossy(&o.stdout).into_owned(),
-                String::from_utf8_lossy(&o.stderr).into_owned(),
-            ),
-            Err(e) => (127, String::new(), e.to_string()),
-        }
+    fn run(&mut self, cmd: &mut Command) -> Result<(i32, String, Said), String> {
+        let (rc, out, err) =
+            call::answer_until_its_end(cmd.stdin(Stdio::null())).map_err(|e| e.to_string())?;
+        Ok((rc, String::from_utf8_lossy(&out).into_owned(), err))
     }
 }
 
@@ -98,26 +105,25 @@ pub(crate) fn product(home: &Path) -> Option<PathBuf> {
     (runs && tree.join(".git").exists()).then_some(tree)
 }
 
-/// The last lines of what a program said, masked, with a line of its own when
-/// it said nothing.
-fn last(said: &str, what: &str) -> Vec<String> {
-    let lines: Vec<&str> = said.lines().filter(|l| !l.trim().is_empty()).collect();
-    if lines.is_empty() {
+/// The last lines of what tehasbot is told to have said, with a line of its own when it
+/// said nothing.
+fn last(said: &Said, what: &str) -> Vec<String> {
+    if said.silent() {
         return vec![format!("{what} said nothing")];
     }
+    let said = said.told_as_ours(BOT_SAYS);
+    let lines: Vec<&str> = said.lines().filter(|l| !l.trim().is_empty()).collect();
     lines[lines.len().saturating_sub(SHOWN)..]
         .iter()
-        .map(|l| mask(l.trim_end()))
+        .map(|l| l.trim_end().to_string())
         .collect()
 }
 
 /// The dry-run push, with the token in its environment and no helper but this
 /// command's.
 fn push(tree: &Path, token: &str) -> Command {
-    let mut git = timed(PUSH_LIMIT, "git");
-    git.arg("-C")
-        .arg(tree)
-        .args(["-c", "credential.helper=", "-c", &helper()])
+    let mut git = git_call::by(|git| timed(PUSH_LIMIT, git), At::Checkout(tree));
+    git.args(["-c", "credential.helper=", "-c", &helper()])
         .args(["push", "--dry-run", "origin", REFSPEC])
         .env(TOKEN_VAR, token)
         .env("GIT_TERMINAL_PROMPT", "0")
@@ -167,10 +173,15 @@ fn prove_of(
     let account = if upstream {
         "the cycle token through the upstream".to_string()
     } else {
-        let (_, said, _) = sh.run(timed(TOKEN_LIMIT, &bot).args(["adapter-token", "--check"]));
-        check_account(&said).unwrap_or_else(|| "the app (its login could not be read)".to_string())
+        let check = sh.run(timed(TOKEN_LIMIT, &bot).args(["adapter-token", "--check"]));
+        let account = check.ok().and_then(|(_, said, _)| check_account(&said));
+        account.unwrap_or_else(|| "the app (its login could not be read)".to_string())
     };
-    let (rc, token, said) = sh.run(timed(TOKEN_LIMIT, &bot).args(["adapter-token", "--cycle"]));
+    let made = sh.run(timed(TOKEN_LIMIT, &bot).args(["adapter-token", "--cycle"]));
+    let (rc, token, said) = match made {
+        Ok(made) => made,
+        Err(why) => return Proof::NoToken(vec![why]),
+    };
     let token = token.trim();
     if rc != 0 || token.is_empty() {
         let what = format!("tehasbot adapter-token --cycle (exit {rc})");
@@ -179,21 +190,19 @@ fn prove_of(
     if read_only {
         return Proof::ReadOnly(account);
     }
-    let (rc, out, err) = sh.run(&mut push(tree, token));
+    let (rc, _, err) = match sh.run(&mut push(tree, token)) {
+        Ok(pushed) => pushed,
+        Err(why) => return Proof::Unproven(account, why),
+    };
     if rc == 0 {
         return Proof::Pushes(account);
     }
-    // The token itself, wherever git repeats it.
-    let mut said = format!("{out}\n{err}").replace(token, "***");
+    let mut said = vec![err.told()];
     if rc == 124 || rc == 137 {
-        said.push_str(&format!(
-            "\nthe dry-run push gave no answer in {PUSH_LIMIT}s"
-        ));
+        said.retain(|told| told != broken_off::NOT_SHOWN);
+        said.push(format!("the dry-run push gave no answer in {PUSH_LIMIT}s"));
     }
-    Proof::Refused(
-        account,
-        last(&said, &format!("git push --dry-run (exit {rc})")),
-    )
+    Proof::Refused(account, said)
 }
 
 /// What the app has to be given for the token to push. `upstream` is
@@ -230,6 +239,14 @@ pub(crate) fn lines(proof: &Proof, repo: &str, upstream: bool) -> Vec<String> {
                 "Cycle token:  OK (read-only: {account} may not push, so no push was asked)"
             )]
         }
+        Proof::Unproven(account, why) => {
+            return vec![
+                format!(
+                "Cycle token:  NOT PROVEN (the dry-run push of {account} to origin gave no answer)"
+            ),
+                format!("    {why}"),
+            ]
+        }
         Proof::NoToken(said) => {
             let mut l = vec!["Cycle token:  CANNOT PUSH (the app made no cycle token)".to_string()];
             l.extend(said.iter().map(|s| format!("    {s}")));
@@ -259,11 +276,12 @@ pub(crate) fn repo() -> String {
 mod tests {
     use super::*;
     use std::collections::VecDeque;
+    use tehas_core::git_pins::PINS;
 
     /// The answers a test gives, in order, and the calls it was asked.
     #[derive(Default)]
     struct Fake {
-        answers: VecDeque<(i32, String, String)>,
+        answers: VecDeque<Result<(i32, String, Said), String>>,
         asked: Vec<(Vec<String>, Option<String>)>,
     }
 
@@ -272,7 +290,10 @@ mod tests {
             Fake {
                 answers: answers
                     .iter()
-                    .map(|(rc, o, e)| (*rc, o.to_string(), e.to_string()))
+                    .map(|(rc, o, e)| {
+                        let said = Said::of(format!("{e}\n").as_bytes(), true);
+                        Ok((*rc, o.to_string(), said))
+                    })
                     .collect(),
                 ..Fake::default()
             }
@@ -280,7 +301,7 @@ mod tests {
     }
 
     impl Shell for Fake {
-        fn run(&mut self, cmd: &mut Command) -> (i32, String, String) {
+        fn run(&mut self, cmd: &mut Command) -> Result<(i32, String, Said), String> {
             let words = std::iter::once(cmd.get_program())
                 .chain(cmd.get_args())
                 .map(|w| w.to_string_lossy().into_owned())
@@ -290,9 +311,7 @@ mod tests {
                 .find(|(k, _)| *k == TOKEN_VAR)
                 .and_then(|(_, v)| v.map(|v| v.to_string_lossy().into_owned()));
             self.asked.push((words, token));
-            self.answers
-                .pop_front()
-                .unwrap_or((127, String::new(), String::new()))
+            self.answers.pop_front().unwrap_or(Err("no answer".into()))
         }
     }
 
@@ -337,34 +356,30 @@ mod tests {
                 "To https://github.com/acme/widget.git\n * [new branch] HEAD -> tehas-preflight",
             ),
         ]);
-        let got = prove_of(
-            Path::new("/h"),
-            Path::new("/h/repos/widget"),
-            &mut sh,
-            false,
-            false,
-        );
+        // git is asked for its version there.
+        let d = tehas_core::testdir::TestDir::new("push-words");
+        let got = prove_of(Path::new("/h"), d.path(), &mut sh, false, false);
         assert_eq!(got, Proof::Pushes("acme-factory[bot]".into()));
         assert!(got.starts());
         let calls: Vec<&[String]> = sh.asked.iter().map(|(w, _)| &w[4..]).collect();
         assert_eq!(calls[0], ["/h/bin/tehasbot", "adapter-token", "--check"]);
         assert_eq!(calls[1], ["/h/bin/tehasbot", "adapter-token", "--cycle"]);
-        assert_eq!(
-            calls[2],
-            [
-                "git",
-                "-C",
-                "/h/repos/widget",
-                "-c",
-                "credential.helper=",
-                "-c",
-                helper().as_str(),
-                "push",
-                "--dry-run",
-                "origin",
-                REFSPEC
-            ]
-        );
+        let (at, helper) = (d.path().display().to_string(), helper());
+        let front = ["git", "-C", &at];
+        let words = [
+            "-c",
+            "credential.helper=",
+            "-c",
+            &helper,
+            "push",
+            "--dry-run",
+            "origin",
+            REFSPEC,
+        ];
+        assert!(calls[2].starts_with(&front.map(String::from)));
+        assert!(calls[2].ends_with(&words.map(String::from)));
+        let pins = &calls[2][front.len()..calls[2].len() - words.len()];
+        assert_eq!(pins[..PINS.len()], *PINS);
         // Each call is bounded, and the token is in no word, only in git's
         // environment.
         for (words, _) in &sh.asked {
@@ -373,6 +388,111 @@ mod tests {
         }
         assert_eq!(sh.asked[2].1.as_deref(), Some("ghs_cycle"));
         assert_eq!(sh.asked[0].1, None);
+    }
+
+    /// The one push of a host with the token in its environment: the checkout's
+    /// pre-push gets neither, and the answer is what it was.
+    #[test]
+    fn the_push_check_runs_no_hook_of_the_checkout_and_still_answers() {
+        let d = tehas_core::testdir::TestDir::new("push-hook");
+        let (home, tree, ran) = (d.join("home"), d.join("tree"), d.join("ran"));
+        let git = |args: &[&str]| {
+            tehas_core::testing::git()
+                .arg("-C")
+                .arg(d.path())
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+                .args(args)
+                .output()
+                .unwrap()
+                .status
+                .success()
+        };
+        assert!(git(&["init", "-q", "--bare", "origin.git"]));
+        assert!(git(&["clone", "-q", "origin.git", "tree"]));
+        let empty = ["-C", "tree", "commit", "-q", "--allow-empty", "-m", "one"];
+        assert!(git(&empty));
+        std::fs::create_dir_all(home.join("bin")).unwrap();
+        let bot = "#!/bin/sh\n[ \"$2\" = --cycle ] && echo ghs_cycle || echo 'acting as bot'\n";
+        tehas_core::testing::write_exe(tehasbot(&home), bot).unwrap();
+        let hook = format!(
+            "#!/bin/sh\necho \"${{{TOKEN_VAR}}}\" >'{}'\n",
+            ran.display()
+        );
+        std::fs::create_dir_all(tree.join(".git/hooks")).unwrap();
+        tehas_core::testing::write_exe(tree.join(".git/hooks/pre-push"), hook).unwrap();
+        // git itself runs it.
+        assert!(git(&[
+            "-C",
+            "tree",
+            "push",
+            "-q",
+            "--dry-run",
+            "origin",
+            REFSPEC
+        ]));
+        assert!(ran.exists(), "the fixture's hook does not run");
+        std::fs::remove_file(&ran).unwrap();
+
+        let proof = || prove_of(&home, &tree, &mut Real, false, false);
+        assert_eq!(proof(), Proof::Pushes("bot".into()));
+        assert!(!ran.exists(), "the checkout's hook ran");
+        std::fs::remove_dir_all(d.join("origin.git")).unwrap();
+        let refused = proof();
+        assert!(
+            matches!(&refused, Proof::Refused(who, said) if who == "bot" && !said.is_empty()),
+            "{refused:?}"
+        );
+    }
+
+    /// A program that one of the calls left running holds nobody up. One that holds the
+    /// words leaves the answer whole; one that holds the answer makes it no token.
+    #[test]
+    fn a_program_left_running_is_not_waited_for_and_its_answer_is_no_token() {
+        let d = tehas_core::testdir::TestDir::new("push-left");
+        let (home, tree) = (d.join("home"), d.join("tree"));
+        std::fs::create_dir_all(home.join("bin")).unwrap();
+        let made = |left: &str| {
+            let bot = format!(
+                "#!/bin/sh\n[ \"$2\" = --cycle ] || exec echo 'acting as bot'\n{left}\necho ghs_cycle\n"
+            );
+            tehas_core::testing::write_exe(tehasbot(&home), bot).unwrap();
+            prove_of(&home, &tree, &mut Real, true, false)
+        };
+        let begun = std::time::Instant::now();
+        assert_eq!(made("sleep 90 >/dev/null &"), Proof::ReadOnly("bot".into()));
+        let held = made("sleep 90 2>/dev/null &");
+        assert!(
+            matches!(&held, Proof::NoToken(said) if said[0].contains("may not be whole")),
+            "{held:?}"
+        );
+        let took = begun.elapsed();
+        assert!(took < std::time::Duration::from_secs(60), "{took:?}");
+    }
+
+    /// openssl runs under tehasbot and timeout before it, and both write where it writes.
+    #[test]
+    fn what_another_program_says_under_tehasbot_is_not_shown() {
+        let said = "Could not find private key from /h/madeUp01\n\
+                    tehas: the adapter's app is not installed on a/b\n\
+                    timeout: failed to execute madeUp02";
+        let mut sh = Fake::answering(&[(0, CHECKED, ""), (1, "", said)]);
+        let got = prove_of(Path::new("/h"), Path::new("/t"), &mut sh, false, false);
+        let ours = "tehas: the adapter's app is not installed on a/b";
+        let want = [ours, broken_off::NOT_SHOWN].map(String::from).to_vec();
+        assert_eq!(got, Proof::NoToken(want));
+    }
+
+    /// A push that ended well while another program holds its answer was not refused: no app
+    /// is said to lack a right.
+    #[test]
+    fn a_push_whose_answer_is_held_is_not_proven_and_not_refused() {
+        let mut sh = Fake::answering(&[(0, CHECKED, ""), (0, "ghs_cycle", "")]);
+        sh.answers.push_back(Err(call::HELD.to_string()));
+        let got = prove_of(Path::new("/h"), Path::new("/t"), &mut sh, false, false);
+        assert!(!got.starts(), "{got:?}");
+        let lines = lines(&got, "a/b", false);
+        let account = "Cycle token:  NOT PROVEN (the dry-run push of acme-factory[bot] to origin gave no answer)";
+        assert_eq!(lines, [account.to_string(), format!("    {}", call::HELD)]);
     }
 
     #[test]
@@ -401,7 +521,7 @@ mod tests {
     }
 
     #[test]
-    fn a_refused_push_names_the_account_and_gits_last_lines_masked() {
+    fn a_refused_push_names_the_account_and_the_faults_that_git_named() {
         let mut sh =
             Fake::answering(&[(0, CHECKED, ""), (0, "ghs_cycle", ""), (128, "", PUSH_403)]);
         let got = prove_of(Path::new("/h"), Path::new("/t"), &mut sh, false, false);
@@ -409,18 +529,15 @@ mod tests {
             panic!("{got:?}");
         };
         assert_eq!(account, "acme-factory[bot]");
-        assert_eq!(said[0], "remote: Write access to repository not granted.");
-        assert!(said[1].ends_with("returned error: 403"));
+        let named = "returned error: 403, access to repository not granted (rest hidden)";
+        assert_eq!(said[..], [named]);
         assert!(!got.starts());
         let lines = lines(&got, "acme/widget", false);
         assert_eq!(
             lines[0],
             "Cycle token:  CANNOT PUSH (acme-factory[bot] was refused a dry-run push to origin)"
         );
-        assert_eq!(
-            lines[1],
-            "    remote: Write access to repository not granted."
-        );
+        assert_eq!(lines[1], format!("    {named}"));
         assert!(lines
             .iter()
             .any(|l| l.contains("Install the app on acme/widget")));
@@ -428,7 +545,7 @@ mod tests {
     }
 
     #[test]
-    fn a_token_git_echoes_is_masked() {
+    fn a_token_that_git_echoes_is_not_shown() {
         let mut sh = Fake::answering(&[
             (0, "a[bot]", ""),
             (0, "ghs_cycle", ""),
@@ -443,10 +560,7 @@ mod tests {
         else {
             panic!("not refused");
         };
-        assert!(
-            !said[0].contains("ghs_abcdefghijklmnopqrstuvwxyz0123456789"),
-            "{said:?}"
-        );
+        assert_eq!(said[..], [broken_off::NOT_SHOWN]);
     }
 
     #[test]

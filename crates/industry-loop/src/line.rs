@@ -100,6 +100,11 @@ pub fn summary(l: &Line, now: i64) -> String {
     format!(
         "line: {} can start, {} need approval{oldest}, {} wait, {} stuck, {} running; \
          {} busy of {allowed} allowed; recorded {age} ago{stale}",
-        c.can_start, c.needs_approval, c.waits, c.stuck, c.running, q.slots.busy
+        c.can_start,
+        c.needs_approval,
+        c.waits,
+        c.stuck,
+        c.running,
+        q.slots.busy_said()
     )
 }

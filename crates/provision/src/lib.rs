@@ -27,11 +27,9 @@
 //! its adapter hosts in industry-host and the workshop container's in
 //! service-containers now call as one copy. Where
 //! two of them declare the same name, or one of them and the root, the
-//! root spells it with its module's word (`ANALYTICS_REASON_MAX` and
-//! `HOLD_REASON_MAX`, `analytics_answer_of`, `AnalyticsRefusal` beside the
-//! port's `Refusal`, `archive_lock`, `hold_read` and `install_read`,
-//! `hold_write`, `install_write` and `journal_write`); each keeps its declared
-//! name in its
+//! root spells it with its module's word (`HOLD_REASON_MAX`,
+//! `archive_lock`, `hold_read` and `install_read`, `hold_write`,
+//! `install_write` and `journal_write`); each keeps its declared name in its
 //! own module.
 
 pub mod create;
@@ -41,16 +39,19 @@ pub mod lifecycle;
 pub mod releases;
 
 mod adapter;
+mod address;
 mod adopt;
 mod analytics;
 mod archive;
 mod bounds;
+mod cycles;
 mod downloads;
 mod hold;
 mod incus;
 mod installed;
 mod journal;
 mod machines;
+mod patch_line;
 mod plugin_at;
 mod plugin_change;
 mod plugin_clone;
@@ -64,18 +65,17 @@ pub use adapter::{
     parse_pin, parse_rows, pin_of, read_rows, render_rows, rows_file, shift_pins, spki,
     stand_rows_folder, workshop_rows,
 };
+pub use address::{held as address_held, hold as hold_address};
 pub use adopt::{
     STOPPED, adopt, adopt_steps, after_steps, enabled_units, store_report, valid_source,
 };
 pub use analytics::{
-    Answer, FEATURE, KEY_ENV, POST_MAX_TIME, Post, REASON_MAX as ANALYTICS_REASON_MAX,
-    Refusal as AnalyticsRefusal, SAYS_OFF, SETTINGS, State as ArchiveState,
-    answer_of as analytics_answer_of, key, note, pending, pending_at, pending_dir, pending_name,
-    read_json, read_note, read_state, state_path, write_state,
+    FEATURE, SAYS_OFF, SETTINGS, State as ArchiveState, copies, copies_dir, copy_at, copy_name,
+    keep_waiting, note, past_bound, read_json, read_note, read_state, state_path, write_state,
 };
 pub use archive::{
     COPY_BOUND, CURSOR, CYCLES, Cursor, EXPORT_BOUND, FIRST_CURSOR, HISTORY_BOUND,
-    HISTORY_DIR_MODE, Job, LOCK, ROOM_LEFT, Unready, archive, check_dir, cursor_path, cycles_dir,
+    HISTORY_DIR_MODE, Job, LOCK, ROOM_LEFT, archive, check_dir, cursor_path, cycles_dir,
     history_dir, lock as archive_lock,
 };
 /// What a terminal may show of a text a machine gave, and how it is told.
@@ -96,14 +96,18 @@ pub use hold::{
 /// (`incus::factory`, IND-G1 slice 12), and these are its names for the
 /// callers that run a factory's own commands: industry, industry-host,
 /// service-containers and this crate's own modules.
-pub use incus::factory::{Backend, Factory, Incus, Output, RUN_TIMEOUT, first_line, read_disk};
+pub use incus::factory::{
+    Backend, Factory, Incus, Output, REMOVE_TIMEOUT, RUN_TIMEOUT, first_line, read_disk,
+};
 pub use installed::{Install, read as install_read, write as install_write};
 pub use journal::{FACTORY, GATE, args, line, write as journal_write};
 
 pub use plugin_change::{
     Order as PluginOrder, Stop as PluginStop, What as PluginWhat, change as change_plugin,
 };
-pub use plugin_pins::refused as plugin_versions_refused;
+pub use plugin_pins::{
+    refused as plugin_versions_refused, refused_as as plugin_versions_refused_as,
+};
 
 pub use incus::argv::{
     AFTER_SETUP_SH, ALONE_SH, BRIDGE, Line, PUT_AS_USER_SH, PUT_SH, SETUP_SH, at_work_in,
@@ -122,8 +126,8 @@ pub use machines::fake::{
 pub use machines::{
     Boot, Bound, Bridge, BridgeProbe, BridgeSpec, CpuLimit, Did, Ended, EnvName, Fault, Force, Got,
     GuestCommand, GuestFile, GuestPath, HostCommand, HostName, HostPath, Ids, Image, Invalid, Keep,
-    Kind, Limits, MachineHost, MachineName, MachineSpec, MachineState, Machines, MemoryLimit, Mode,
-    NameSuffix, Nic, Note, OfSetup, Op, OwnNic, Owner, Pool, Presence, ProgramName, PutFile, Ran,
-    Reach, Refusal, RootDisk, RootUsage, Run, SAID_MAX, Said, Secret, Sent, Service, Size, Status,
-    Target, UserName, Version, Who,
+    Kind, Lease, Limits, MachineHost, MachineName, MachineSpec, MachineState, Machines,
+    MemoryLimit, Mode, NameSuffix, Nic, Note, OfSetup, Op, OwnNic, Owner, Pool, Presence,
+    ProgramName, PutFile, Ran, Reach, Refusal, RootDisk, RootUsage, Run, SAID_MAX, Said, Secret,
+    Sent, Service, Size, Status, Target, UserName, Version, Who,
 };

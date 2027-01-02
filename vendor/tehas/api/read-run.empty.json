@@ -1,0 +1,12 @@
+{
+  "api": 1,
+  "run": {
+    "id": "work-7-1792485967",
+    "issue": 7,
+    "kind": "work",
+    "logs": [],
+    "outcome": "refused",
+    "started": "2026-10-20T08:46:07Z"
+  },
+  "stale": true
+}

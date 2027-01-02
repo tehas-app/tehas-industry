@@ -7,7 +7,7 @@ use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-use industry_host::finish_pull;
+use industry_host::{finish_pull, pull_bring, pull_open, pull_stage, unmoved};
 use provision::create::{Runner, System};
 use provision::{FakeMachines, MachineHost, Machines, Output};
 
@@ -34,6 +34,11 @@ impl Runner for Between<'_> {
     fn ask(&self, program: &str, args: &[String]) -> io::Result<Output> {
         self.step()?;
         System.ask(program, args)
+    }
+
+    fn input(&self, program: &str, args: &[String], stdin: &[u8]) -> io::Result<Output> {
+        self.step()?;
+        System.input(program, args, stdin)
     }
 
     fn run(&self, program: &str, args: &[String]) -> io::Result<Output> {
@@ -211,4 +216,54 @@ fn the_steps_before_the_merge_run_no_hook() {
     let plain = runs(false);
     assert!(plain.contains("post-index-change"), "{plain}");
     assert_eq!(runs(true), plain);
+}
+
+/// A file written after the check read the checkout: nothing moves, and what
+/// was written stands.
+#[test]
+fn a_checkout_changed_since_the_check_is_left() {
+    for file in [FILE, "notes", "new"] {
+        let t = Tree::new();
+        let work = pull_open(&System, &t.checkout).unwrap();
+        // The file "new" is none of the commit's: the settings are at the top.
+        let into = t.root.join("staged");
+        let staged = pull_stage(&System, &t.checkout, Path::new(""), "@{upstream}", &into);
+        let staged = staged.unwrap();
+        std::fs::write(t.checkout.join(file), "mine\n").unwrap();
+        let said = pull_bring(&System, &t.checkout, &work, &staged).unwrap_err();
+        assert!(said.contains("left as it is"), "{file}: {said}");
+        assert!(!t.at_upstream(), "{file}");
+        let text = std::fs::read_to_string(t.checkout.join(file)).unwrap();
+        assert_eq!(text, "mine\n", "{file}");
+        assert!(!t.checkout.join(".git/index.lock").exists(), "{file}");
+    }
+}
+
+/// A reader waits while a git run or a pull holds the index, and reads again
+/// what changed under it.
+#[test]
+fn settings_are_read_when_they_stand_still() {
+    let t = Tree::new();
+    let lock = t.checkout.join(".git/index.lock");
+    let file = t.checkout.join("industry.toml");
+    std::fs::write(&file, "half").unwrap();
+    std::fs::write(&lock, "").unwrap();
+    let read = std::thread::scope(|s| {
+        s.spawn(|| {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            std::fs::write(&file, "whole").unwrap();
+            std::fs::remove_file(&lock).unwrap();
+        });
+        unmoved(&t.checkout, || std::fs::read_to_string(&file).unwrap())
+    });
+    assert_eq!(read, "whole");
+    let mut texts = vec!["later on", "first"];
+    let read = unmoved(&t.checkout, || {
+        let text = std::fs::read_to_string(&file).unwrap();
+        if let Some(next) = texts.pop() {
+            std::fs::write(&file, next).unwrap();
+        }
+        text
+    });
+    assert_eq!(read, "later on");
 }

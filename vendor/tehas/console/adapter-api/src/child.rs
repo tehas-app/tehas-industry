@@ -42,6 +42,13 @@ pub const START: Duration = Duration::from_secs(60);
 /// The seconds a started child is given to end once its stdin is closed.
 const END: Duration = Duration::from_secs(10);
 
+/// The status of a child that ended by itself while its caller was still
+/// there, for it could not accept any more. It took its directory away
+/// before it ended, as a child that ends with success does. A child that
+/// refuses to serve or cannot take its directory away ends with 78, one
+/// with words it does not know with 64.
+pub const ENDED_ITSELF: i32 = 1;
+
 /// The environment a child keeps of the caller's: the four a program of
 /// the host reads, and nothing else. No proxy variable reaches the
 /// child, as the service's unit clears them (DS4 3.2).
@@ -101,7 +108,8 @@ pub fn socket_folder_for(dir: &Path, project: &RepoName, socket: Socket) -> Opti
 /// A child host and the site over it. Dropping it ends the child: the
 /// caller holds the other end of the pipe the child serves until. The
 /// child takes its directory away as it ends, and the caller only does
-/// so in place of a child that was killed or ended without success.
+/// so in place of a child that was killed or whose status says nothing of
+/// its directory.
 #[derive(Debug)]
 pub struct Child {
     /// The child process, until it is reaped.
@@ -299,19 +307,20 @@ impl Child {
     }
 
     /// End the child: close the pipe it serves until, and kill it where it
-    /// still stands after `within`. A child that ended with success took its
-    /// directory away before it ended, and its name was free from then on:
-    /// what stands there now is another caller's child, and stays. Any other
-    /// end leaves the directory, and its name taken, so it goes here.
+    /// still stands after `within`. A child that ended with success or with
+    /// [`ENDED_ITSELF`] took its directory away before it ended, and its name
+    /// was free from then on: what stands there now is another caller's
+    /// child, and stays. Any other end leaves the directory, and its name
+    /// taken, so it goes here.
     fn end_within(&mut self, within: Duration) {
         self.stdin = None;
         let Some(mut process) = self.process.take() else {
             return;
         };
         let until = Instant::now() + within;
-        let ended_well = loop {
+        let took_it_away = loop {
             match process.try_wait() {
-                Ok(Some(status)) => break status.success(),
+                Ok(Some(status)) => break status.success() || status.code() == Some(ENDED_ITSELF),
                 Ok(None) if Instant::now() < until => {
                     thread::sleep(Duration::from_millis(10));
                 }
@@ -322,7 +331,7 @@ impl Child {
                 }
             }
         };
-        if !ended_well {
+        if !took_it_away {
             let _ = std::fs::remove_dir_all(&self.dir);
         }
     }
@@ -631,32 +640,35 @@ mod tests {
     }
 
     /// Two callers side by side, in the order that lost the second one its
-    /// socket: the first child ends well and takes its directory away, a
-    /// second child makes its own under the free name, and only then does
-    /// the first caller let go. The second child's directory stands, and
-    /// goes with the second child.
+    /// socket: the first child takes its directory away and ends, well or by
+    /// itself, a second child makes its own under the free name, and only
+    /// then does the first caller let go. The second child's directory
+    /// stands, and goes with the second child.
     #[test]
     fn a_caller_leaves_the_directory_another_child_made_since() {
-        let (home, program) = stub_of_one_name("cat >/dev/null\nrm -rf \"$d\"");
-        let mut first = started(&program);
-        first.stdin = None;
-        let ended = first.process.as_mut().expect("the first child").wait();
-        assert!(ended.expect("it ends").success(), "the first ended well");
-        assert!(!first.dir().exists(), "it took its directory with it");
-        let second = started(&program);
-        assert_eq!(second.dir(), first.dir(), "the second took the free name");
-        drop(first);
-        assert!(
-            second.dir().join(second.folder()).exists(),
-            "the first caller took the second child's directory away"
-        );
-        drop(second);
-        assert!(!home.join("ta").exists(), "the second child left nothing");
-        let _ = std::fs::remove_dir_all(&home);
+        for status in [0, ENDED_ITSELF] {
+            let (home, program) =
+                stub_of_one_name(&format!("cat >/dev/null\nrm -rf \"$d\"\nexit {status}"));
+            let mut first = started(&program);
+            first.stdin = None;
+            let ended = first.process.as_mut().expect("the first child").wait();
+            assert_eq!(ended.expect("it ends").code(), Some(status));
+            assert!(!first.dir().exists(), "it took its directory with it");
+            let second = started(&program);
+            assert_eq!(second.dir(), first.dir(), "the second took the free name");
+            drop(first);
+            assert!(
+                second.dir().join(second.folder()).exists(),
+                "status {status}: the first caller took the second child's directory away"
+            );
+            drop(second);
+            assert!(!home.join("ta").exists(), "the second child left nothing");
+            let _ = std::fs::remove_dir_all(&home);
+        }
     }
 
-    /// A child that had to be killed, and one that ended without success,
-    /// took nothing away: the caller does it for them.
+    /// A child that had to be killed, and one that ended with a status that
+    /// says nothing of its directory, took nothing away: the caller does it.
     #[test]
     fn the_directory_of_a_child_that_did_not_end_well_goes() {
         let (home, program) = stub_of_one_name("exec sleep 30");

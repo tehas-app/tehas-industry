@@ -14,7 +14,7 @@ use super::{Inside, refuse, signed_out};
 use crate::people::{Moment, People};
 
 /// The person's handle.
-const PERSON: &str = "x-industry-person";
+pub(super) const PERSON: &str = "x-industry-person";
 /// The window's id: it names a window, never a person.
 pub(super) const VIEWER: &str = "x-industry-viewer";
 

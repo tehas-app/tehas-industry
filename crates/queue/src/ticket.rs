@@ -470,7 +470,6 @@ pub enum Action {
     Top,
     Retry,
     Plan,
-    Refine,
     /// Answers the question that waits with the word of one of its
     /// choices (`factory_api::factory::Choice`), by the factory's `tehas
     /// answer`. It is the press as the chats and the pending record keep it;
@@ -671,7 +670,6 @@ fn press_words(a: &Action) -> Option<&'static str> {
         Action::Top => Some("moved this to the top of the queue."),
         Action::Retry => Some("asked the factory to try again."),
         Action::Plan => Some("asked for a blueprint."),
-        Action::Refine => Some("asked to refine this."),
         Action::Hold { .. }
         | Action::Answer { .. }
         | Action::Reply { .. }
@@ -680,21 +678,26 @@ fn press_words(a: &Action) -> Option<&'static str> {
     }
 }
 
+/// The sentence of a press that is no more. Comments with it stand on
+/// tickets, and are no words of the person who pressed.
+const REFINE_WORDS: &str = "asked to refine this.";
+
 /// The presses with a sentence of their own ([`press_words`]).
-const PRESSES: [Action; 6] = [
+const PRESSES: [Action; 5] = [
     Action::Start,
     Action::Release,
     Action::Top,
     Action::Retry,
     Action::Plan,
-    Action::Refine,
 ];
 
 /// Whether `text`, a comment `author` wrote, is a press in the workshop and no
-/// words of theirs: the whole of it is a sentence [`act`] writes, with the
-/// author's own login in it. A hold is known by its marker ([`is_hold`]).
+/// words of theirs: the whole of it is a sentence [`act`] writes, or wrote
+/// ([`REFINE_WORDS`]), with the author's own login in it. A hold is known by
+/// its marker ([`is_hold`]).
 pub fn is_press(author: &str, text: &str) -> bool {
-    PRESSES.iter().filter_map(press_words).any(|words| {
+    let written = PRESSES.iter().filter_map(press_words);
+    written.chain([REFINE_WORDS]).any(|words| {
         text.trim()
             .strip_suffix(words)
             .and_then(|by| by.strip_suffix(' '))
@@ -803,7 +806,7 @@ pub fn act(now: &Ticket, action: &Action, by: &str) -> Result<Step, String> {
             }
             _ => Err("It is not held.".into()),
         },
-        Action::Start | Action::Retry | Action::Plan | Action::Refine => {
+        Action::Start | Action::Retry | Action::Plan => {
             if let Ticket::Waits(on) = now {
                 return Err(format!(
                     "It waits on {}. It can be assigned to be worked on once they close.",
@@ -820,9 +823,6 @@ pub fn act(now: &Ticket, action: &Action, by: &str) -> Result<Step, String> {
                 (Action::Retry, _) => Err("Only a stopped ticket can be tried again.".into()),
                 (Action::Plan, Ticket::NotReady | Ticket::Queued) => {
                     step(vec![PLAN], vec![], pressed())
-                }
-                (Action::Refine, Ticket::NotReady | Ticket::Queued) => {
-                    step(vec![REFINE], vec![], pressed())
                 }
                 (_, Ticket::Held(_)) => Err("It is held. Release it first.".into()),
                 (_, Ticket::Question) => Err("A question waits for an answer first.".into()),
@@ -861,7 +861,8 @@ pub struct Closed {
 
 /// The labels a close takes off, so the ticket does not start again on its
 /// own if someone reopens it: the ones a press puts on to send it down the
-/// line ([`starts`] reads a lone `tehas:blocked` as ready).
+/// line ([`starts`] reads a lone `tehas:blocked` as ready), and a
+/// `tehas:refine` left from before, which no press puts on any more.
 pub const CLOSE_REMOVES: [&str; 4] = [READY, BLOCKED, PLAN, REFINE];
 
 /// What closing ticket `c.number` as `reason` by `by` does, or the sentence

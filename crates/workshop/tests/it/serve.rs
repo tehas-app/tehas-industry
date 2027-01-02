@@ -3,6 +3,11 @@
 //! host, and a fake `ssh` for the gate. The boot reads its GitHub through
 //! the seam's sockets: the hidden `--adapter-rows` names the rows file the
 //! test host wrote, as the millwright's child runs do.
+//!
+//! It starts as on a host ([`testing::Units`]): with the sockets that systemd
+//! hands over, and with the Interface's program at the people's address. A start
+//! without them answers nobody and ends with 78. A refusal of the arguments (64) comes before a
+//! socket is looked at, so those starts have none.
 
 use mcp::FactoryTool;
 use std::ffi::OsStr;
@@ -28,9 +33,10 @@ use tokio::io::{AsyncBufReadExt, BufReader, Lines};
 use tokio::net::TcpStream;
 use tokio::process::{Child, ChildStderr};
 
-use testing::fake_mcp;
+use testing::{ANSWERS, AS_ROOT, Sockets, Units, fake_mcp};
 
 use crate::ports_fake;
+use crate::program::{no_sandbox, no_sandbox_or_address};
 use crate::support::app_key_pem;
 
 mod presses;
@@ -40,6 +46,11 @@ const MCP_KEY: &str = "mcp-key-fedcba9876543210fedcba9876543210";
 const REPLY: &str = "It printed `hello-from-shell`.";
 /// The repository every law's factory stands for, on the test host's rows.
 const REPO: &str = "acme/acme-web";
+/// The word a request of the host's proxy has here, hex digits as `workshop create`
+/// makes it: the Interface's program is told of no proxy by another.
+const PROXY_WORD: &str = "5ec2e7";
+/// The user `--user` names, as the workshop's unit does.
+const OWN_USER: &str = "millwright";
 /// The repository the settings checkout is of, where a law gives it one.
 const SETTINGS_REPO: &str = "acme/industry-settings";
 /// GitHub's sign-in root as the boot is told it: the sign-in words alone,
@@ -93,11 +104,28 @@ fn fixtures() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../workshop-sessions/tests/fixtures")
 }
 
+/// The factory of the chat, as the settings name it.
+const CHAT_FACTORY: &str = "acme-web";
+
+/// A host's sockets and the Interface's program, made at the first start with them
+/// and there for each later one.
+type Host = Arc<tokio::sync::Mutex<Option<Units>>>;
+
 struct Setup {
+    /// Before the folder, so that what runs there has ended when that goes.
+    host: Host,
     d: TestDir,
+    /// How the factory of the chat is read.
+    reads: crate::support::Reads,
     repo: PathBuf,
     /// The port in `[workshop] listen`.
     port: Port,
+    /// The annexes' port: on loopback, where it lets nobody in, but for
+    /// [`setup_with_door`].
+    door: Port,
+    /// The address requests come from, where it is not loopback's: the bridge's, as
+    /// the host's proxy has it.
+    asks_from: Option<std::net::Ipv4Addr>,
     /// The session cookie once `up` signed in.
     cookie: std::sync::Mutex<Option<String>>,
     /// The facts the boot reads of the code host, written in by the law.
@@ -109,6 +137,25 @@ struct Setup {
     /// The row's adapter host answering the credential port: it records
     /// the sign-in trades and answers the person these laws sign in as.
     cred: Arc<CredHost>,
+}
+
+/// Each pi ends by itself once its workshop has, and writes that down in the folder,
+/// which is removed after this: so it is waited for a while.
+impl Drop for Setup {
+    fn drop(&mut self) {
+        let log = std::fs::read_dir(self.d.path().join("log"));
+        let pids = log.into_iter().flatten().flatten().filter(|file| {
+            let name = file.file_name();
+            name.to_str().is_some_and(|name| name.starts_with("pid-"))
+        });
+        let end = std::time::Instant::now() + Duration::from_secs(2);
+        for pid in pids.filter_map(|file| std::fs::read_to_string(file.path()).ok()) {
+            let runs = Path::new("/proc").join(pid.trim());
+            while !pid.trim().is_empty() && runs.exists() && std::time::Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+    }
 }
 
 /// The example's pool, which ships with no servers, with one: `[workshop]` needs it.
@@ -187,14 +234,50 @@ fn setup(mcp_url: &str) -> Setup {
         cred.clone(),
     );
     Setup {
+        host: Host::default(),
         d,
+        reads: crate::support::Reads::over_mcp(CHAT_FACTORY),
         repo,
         port,
+        door: Port::hold(),
+        asks_from: None,
         cookie: std::sync::Mutex::new(None),
         world,
         hosts: std::sync::Mutex::new(Some(hosts)),
         cred,
     }
+}
+
+/// [`setup`] whose annexes' port the test may ask, as Caddy does on a host: the
+/// bridge's address is one of this machine. The caller asks [`no_sandbox_or_address`]
+/// first.
+fn setup_with_door(mcp_url: &str) -> Setup {
+    let mut s = setup(mcp_url);
+    let ip = testing::own_address().unwrap();
+    bridge_at(&s, &ip.to_string());
+    s.door = Port::hold_at(ip);
+    s
+}
+
+/// [`setup`] whose people come by the host's proxy, as on a host: every request is
+/// from the bridge's address, which is one of this machine. The caller asks
+/// [`no_sandbox_or_address`] first.
+fn setup_behind_the_proxy(mcp_url: &str) -> Setup {
+    let mut s = setup(mcp_url);
+    let ip = testing::own_address().unwrap();
+    bridge_at(&s, &ip.to_string());
+    s.asks_from = Some(ip);
+    s
+}
+
+/// Makes `ip` the bridge's address in the settings of `s`.
+fn bridge_at(s: &Setup, ip: &str) {
+    let toml = s.repo.join("industry.toml");
+    let text = std::fs::read_to_string(&toml).unwrap();
+    let bridge = "[gateway]\nlisten = \"192.0.2.1:";
+    assert_eq!(text.matches(bridge).count(), 1);
+    let text = text.replace(bridge, &format!("[gateway]\nlisten = \"{ip}:"));
+    std::fs::write(&toml, text).unwrap();
 }
 
 impl Setup {
@@ -254,7 +337,7 @@ impl Setup {
         write_exe(
             &bin.join("pi"),
             &format!(
-                "#!/bin/sh\nenv -0 >'{log}/env'\necho \"$INDUSTRY_WORKSHOP_LISTEN\" >'{log}/listen'\necho \"$MW_MILLWRIGHT_LOGIN\" >'{log}/login'\necho \"$MW_FACTORY_LOGIN\" >'{log}/factory-login'\nFAKE_PI_LOG='{log}' exec '{}' \"$@\"\n",
+                "#!/bin/sh\nenv -0 >'{log}/env'\necho \"${{INDUSTRY_WORKSHOP_LISTEN-none}}\" >'{log}/listen'\necho \"$MW_MILLWRIGHT_LOGIN\" >'{log}/login'\necho \"$MW_FACTORY_LOGIN\" >'{log}/factory-login'\nFAKE_PI_LOG='{log}' exec '{}' \"$@\"\n",
                 fake_pi.display(),
                 log = self.d.path().join("log").display(),
             ),
@@ -332,6 +415,8 @@ impl Setup {
         ));
     }
 
+    /// `serve` by itself, with no socket handed over: [`Setup::handed`] starts it as
+    /// a host does.
     fn command(&self, secrets: &Path) -> tokio::process::Command {
         let mut c = tokio::process::Command::from(crate::program::workshop(&self.home()));
         let bin = self.d.path().join("bin");
@@ -344,6 +429,10 @@ impl Setup {
             .arg(self.d.path().join("state"))
             .arg("--secrets")
             .arg(secrets)
+            .arg("--read-records")
+            .arg(self.reads.records())
+            .arg("--read-keys")
+            .arg(self.reads.keys())
             .arg("--pi")
             .arg(bin.join("pi"))
             .arg("--github-web")
@@ -383,7 +472,7 @@ impl Setup {
             .await
     }
 
-    /// The same, with the address the host's proxy names.
+    /// The same, with the address the host's proxy names, and its word.
     async fn request_from(
         &self,
         from: Option<&str>,
@@ -393,9 +482,11 @@ impl Setup {
         cookie: Option<&str>,
         body: Option<Value>,
     ) -> (u16, hyper::HeaderMap, String) {
-        let stream = TcpStream::connect(("127.0.0.1", self.port()))
-            .await
-            .unwrap();
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        if let Some(ip) = self.asks_from {
+            socket.bind((ip, 0).into()).unwrap();
+        }
+        let stream = socket.connect(self.port.at()).await.unwrap();
         let (mut tx, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
             .await
             .unwrap();
@@ -408,10 +499,17 @@ impl Setup {
         if let Some(c) = cookie {
             req = req.header("cookie", c);
         }
+        if body.is_some() {
+            // A press as the page sends it, which names whom it was drawn for.
+            req = req
+                .header("origin", format!("http://{host}"))
+                .header("content-type", "application/json")
+                .header(settings::view::annex::LOGIN_HEADER, LOGIN);
+        }
         if let Some(from) = from {
             req = req
                 .header(settings::bridge::CALLER_HEADER, from)
-                .header(settings::bridge::CALLER_WORD, "5ecre7");
+                .header(settings::bridge::CALLER_WORD, PROXY_WORD);
         }
         let req = req
             .body(Full::new(Bytes::from(
@@ -433,9 +531,7 @@ impl Setup {
 
     /// `GET path` at Obeya's door with `key`, as Obeya asks with no session.
     async fn door_ask_at(&self, key: &str, path: &str) -> (u16, String) {
-        let stream = TcpStream::connect(("127.0.0.1", self.port()))
-            .await
-            .unwrap();
+        let stream = TcpStream::connect(self.door.at()).await.unwrap();
         let (mut tx, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
             .await
             .unwrap();
@@ -549,11 +645,68 @@ impl Setup {
         (status, set)
     }
 
-    /// `command`, started as systemd starts a service it hands a listening
-    /// socket: the descriptor after the standard three, `name`d, and said to
+    /// `command` as systemd starts it on a host, with every socket of the workshop's
+    /// units, in the sandbox of [`testing::Units`]. The caller asks [`no_sandbox`]
+    /// first.
+    async fn handed(&self, secrets: &Path) -> tokio::process::Command {
+        self.handed_as(secrets, &AS_ROOT).await
+    }
+
+    /// [`Setup::handed`], each call of `answers` answered with its errno.
+    async fn handed_as(&self, secrets: &Path, answers: &[(&str, i32)]) -> tokio::process::Command {
+        self.handed_by(secrets, answers, &[]).await
+    }
+
+    /// [`Setup::handed_as`], the program started by the words `by`.
+    async fn handed_by(
+        &self,
+        secrets: &Path,
+        answers: &[(&str, i32)],
+        by: &[&str],
+    ) -> tokio::process::Command {
+        let plain = |program: &Path| std::process::Command::new(program);
+        let mut host = self.host.lock().await;
+        if host.is_none() {
+            let of = Sockets {
+                program: workshop::PROGRAM_USER,
+                mills: &[workshop::mill_socket(CHAT_FACTORY)],
+                others: &[OWN_USER],
+                people: self.port.at(),
+                annexes: self.door.at(),
+            };
+            let made = Units::new(self.d.path().join("run"), &of, plain).await;
+            *host = Some(made.unwrap());
+            // git is told it is root as well, whose checkout this is not.
+            let config = self.home().join(".gitconfig");
+            std::fs::write(config, "[safe]\n\tdirectory = *\n").unwrap();
+        }
+        let mut c = host.as_ref().unwrap().workshop(&[], plain);
+        let of = self.command(secrets);
+        let of = of.as_std();
+        c.args(testing::calls_answered(answers))
+            .args(by)
+            .arg(of.get_program())
+            .args(of.get_args())
+            .envs(of.get_envs().filter_map(|(k, v)| Some((k, v?))))
+            .env(port_site::sites::MILLS_ENV, CHAT_FACTORY)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut c = tokio::process::Command::from(c);
+        c.kill_on_drop(true);
+        c
+    }
+
+    /// `command`, started as systemd starts a service it hands one listening
+    /// socket alone: the descriptor after the standard three, `name`d, and said to
     /// be for the process `pid` names, `$$` being its own. The socket's path
     /// is given back; no copy of it stays open here.
-    fn handed(&self, secrets: &Path, name: &str, pid: &str) -> (tokio::process::Command, PathBuf) {
+    fn handed_one(
+        &self,
+        secrets: &Path,
+        name: &str,
+        pid: &str,
+    ) -> (tokio::process::Command, PathBuf) {
         let path = self.d.path().join("handed.sock");
         let _ = std::fs::remove_file(&path);
         let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
@@ -579,38 +732,30 @@ impl Setup {
         self.port.number()
     }
 
-    /// Starts serve and returns once it says it is listening.
+    /// Starts serve as a host does, the Interface's program beside it, and returns
+    /// once people are answered.
     async fn serve(&self, secrets: &Path) -> Served {
         self.serve_with(secrets, &[]).await
     }
 
     /// `serve` with `env` set too, in the child alone.
     async fn serve_with(&self, secrets: &Path, env: &[(&str, &OsStr)]) -> Served {
-        self.serve_by(|| {
-            let mut c = self.command(secrets);
-            c.envs(env.iter().copied());
-            c
-        })
-        .await
+        let mut c = self.handed(secrets).await;
+        c.envs(env.iter().copied());
+        self.serve_by(c).await
     }
 
-    /// `serve` by the command `made` gives.
-    async fn serve_by(&self, made: impl Fn() -> tokio::process::Command) -> Served {
-        let mut child = made().spawn().unwrap();
-        let mut lines = BufReader::new(child.stderr.take().unwrap()).lines();
-        let mut said = String::new();
-        let listening = tokio::time::timeout(Duration::from_secs(30), async {
-            while let Some(line) = lines.next_line().await.unwrap() {
-                said.push_str(&line);
-                said.push('\n');
-                if line.starts_with("industry-workshop: listening on ") {
-                    return true;
-                }
-            }
-            false
-        });
-        assert_eq!(listening.await, Ok(true), "industry-workshop: {said}");
-        Served { child, said, lines }
+    /// `serve` by the command `c`, which is [`Setup::handed`]'s.
+    async fn serve_by(&self, c: tokio::process::Command) -> Served {
+        let served = Served::start(c, Some(Arc::clone(&self.host)));
+        let plain = |program: &Path| std::process::Command::new(program);
+        let start = |host: &mut Units| host.start_program(&crate::program::interface(), plain);
+        start(self.host.lock().await.as_mut().expect("sockets")).unwrap();
+        let served = served.once_it_says(ANSWERS).await;
+        let mut host = self.host.lock().await;
+        host.as_mut().unwrap().program_is_up().await.unwrap();
+        drop(host);
+        served
     }
 
     /// Signs in once serve listens, and keeps the session cookie for `ask`.
@@ -622,23 +767,89 @@ impl Setup {
 }
 
 /// A running serve: killed when dropped. `said` is what it printed to stderr
-/// up to "listening on", and `lines` the rest.
+/// up to the word that it answers, and `lines` the rest.
 struct Served {
     child: Child,
     said: String,
     lines: Lines<BufReader<ChildStderr>>,
+    /// What stands round it, where it was handed its sockets.
+    host: Option<Host>,
 }
 
 impl Served {
-    /// Stops serve and returns all it printed to stderr.
+    fn start(mut c: tokio::process::Command, host: Option<Host>) -> Served {
+        let mut child = c.spawn().unwrap();
+        let lines = BufReader::new(child.stderr.take().unwrap()).lines();
+        Served {
+            child,
+            said: String::new(),
+            lines,
+            host,
+        }
+    }
+
+    /// Waits until it says a line that begins with `sign`.
+    async fn once_it_says(mut self, sign: &str) -> Served {
+        let says = tokio::time::timeout(Duration::from_secs(30), async {
+            while let Some(line) = self.lines.next_line().await.unwrap() {
+                self.said.push_str(&line);
+                self.said.push('\n');
+                if line.starts_with(sign) {
+                    return true;
+                }
+            }
+            false
+        });
+        assert_eq!(says.await, Ok(true), "industry-workshop: {}", self.said);
+        self
+    }
+
+    /// The process that serve is itself, which in a sandbox is not the child.
+    async fn pid(&self) -> u32 {
+        match &self.host {
+            Some(host) => host.lock().await.as_ref().unwrap().workshop_pid().unwrap(),
+            None => self.child.id().expect("the workshop's pid"),
+        }
+    }
+
+    /// Kills serve alone, as a crash does: the sockets and the Interface's program
+    /// go on.
+    async fn kill(&mut self) {
+        match &self.host {
+            Some(host) => {
+                let host = host.lock().await;
+                let killed = host.as_ref().unwrap().kill_workshop(&mut self.child);
+                killed.await.unwrap();
+            }
+            None => self.child.kill().await.unwrap(),
+        }
+    }
+
+    /// Stops serve, the Interface's program before it as on a host, and returns all
+    /// that both printed to stderr.
     async fn stop(mut self) -> String {
-        self.child.kill().await.unwrap();
-        let mut said = self.said;
+        let mut by_program = String::new();
+        if let Some(host) = &self.host {
+            let mut host = host.lock().await;
+            by_program = host.as_mut().unwrap().stop_program().await.unwrap();
+            assert!(by_program.contains("industry-interface: "), "{by_program}");
+        }
+        self.kill().await;
+        let mut said = std::mem::take(&mut self.said);
         while let Ok(Some(line)) = self.lines.next_line().await {
             said.push_str(&line);
             said.push('\n');
         }
-        said
+        said + &by_program
+    }
+}
+
+impl Drop for Served {
+    fn drop(&mut self) {
+        let host = self.host.as_ref().and_then(|host| host.try_lock().ok());
+        if let Some(host) = host.as_ref().and_then(|host| host.as_ref()) {
+            host.end_workshop(&mut self.child);
+        }
     }
 }
 
@@ -646,19 +857,18 @@ impl Served {
 /// log for the rest: there each of the two reads writes its error's text.
 #[tokio::test]
 async fn the_log_has_the_text_of_a_read_that_failed() {
+    if no_sandbox() {
+        return;
+    }
     let s = setup("http://127.0.0.1:9/mcp");
     // This gate prints something for the token use that is no answer.
     s.fakes();
     let memory = s.d.path().join("no-memory.db");
     std::fs::write(&memory, "no database at all. ".repeat(100)).unwrap();
     let secrets = s.secrets();
-    let mut served = s
-        .serve_by(|| {
-            let mut c = s.command(&secrets);
-            c.arg("--memory").arg(&memory);
-            c
-        })
-        .await;
+    let mut c = s.handed(&secrets).await;
+    c.arg("--memory").arg(&memory);
+    let mut served = s.serve_by(c).await;
     let of_memory = format!("millwright activity: {}: ", memory.display());
     let want = [
         "token use: the gate's usage is not an answer the workshop reads",
@@ -678,6 +888,9 @@ async fn the_log_has_the_text_of_a_read_that_failed() {
 
 #[tokio::test]
 async fn without_chat_is_78() {
+    if no_sandbox() {
+        return;
+    }
     let s = setup("http://127.0.0.1:9/mcp");
     std::fs::write(
         s.repo.join("industry.toml"),
@@ -689,7 +902,7 @@ async fn without_chat_is_78() {
     )
     .unwrap();
     s.fakes();
-    let out = s.command(&s.secrets()).output().await.unwrap();
+    let out = s.handed(&s.secrets()).await.output().await.unwrap();
     assert_eq!(out.status.code(), Some(78));
     assert!(String::from_utf8_lossy(&out.stderr).contains("[workshop]"));
     assert!(!s.d.path().join("log/starts").exists(), "pi was started");
@@ -698,23 +911,20 @@ async fn without_chat_is_78() {
 /// Each socket is for its user alone: handed one on a machine that has no
 /// such user, the workshop does not start, and says why. On a machine that
 /// has the program's it does not start either: the other sockets are missing.
-/// The queue's alone is one a workshop starts with, so where its user is there
-/// this has nothing to ask.
+/// The queue's alone is not enough either.
 #[tokio::test]
 async fn a_socket_with_no_user_to_ask_on_it_is_78() {
     use workshop::{PROGRAM_SOCKET, PROGRAM_USER, mill_socket};
     no_user_to_ask(PROGRAM_SOCKET, PROGRAM_USER).await;
     let mill = mill_socket(FACTORY);
-    if workshop::user_named(&mill).unwrap().is_none() {
-        no_user_to_ask(&mill, &mill).await;
-    }
+    no_user_to_ask(&mill, &mill).await;
 }
 
 async fn no_user_to_ask(name: &str, user: &str) {
     let s = setup("http://127.0.0.1:9/mcp");
     s.fakes();
     let secrets = s.secrets();
-    let (mut c, _) = s.handed(&secrets, name, "$$");
+    let (mut c, _) = s.handed_one(&secrets, name, "$$");
     c.env("INDUSTRY_WORKSHOP_MILLS", FACTORY);
     // One that starts after all would run for ever.
     let out = tokio::time::timeout(Duration::from_secs(30), c.output()).await;
@@ -723,37 +933,107 @@ async fn no_user_to_ask(name: &str, user: &str) {
     assert_eq!(out.status.code(), Some(78), "{said}");
     let why = match workshop::user_named(user).unwrap() {
         None => format!("the socket {name:?} is for {user:?}, no user here"),
-        Some(_) => format!("the socket {name:?} was handed over without"),
+        Some(_) if name == workshop::PROGRAM_SOCKET => {
+            format!("the socket {name:?} was handed over without")
+        }
+        Some(_) => workshop::NOT_HANDED.to_owned(),
     };
     assert!(said.contains(&why), "{said}");
     assert_opened_nothing(&s);
 }
 
+/// A start that ends before it began, by `c`: with 78 and the one line that says
+/// so, and nothing of the workshop was opened or made. It says the rest that it
+/// wrote.
+async fn ends_unhanded(s: &Setup, mut c: tokio::process::Command, what: &str) -> String {
+    use nix::sys::inotify::{AddWatchFlags, InitFlags, Inotify};
+    let opened = Inotify::init(InitFlags::IN_NONBLOCK).unwrap();
+    for folder in ["keys", "secrets", "state"] {
+        let flags = AddWatchFlags::IN_OPEN | AddWatchFlags::IN_CREATE;
+        opened.add_watch(&s.d.path().join(folder), flags).unwrap();
+    }
+    // One that starts after all would run for ever.
+    let out = tokio::time::timeout(Duration::from_secs(20), c.output()).await;
+    let touched: Vec<_> = opened.read_events().unwrap_or_default();
+    let touched: Vec<_> = touched.into_iter().filter_map(|e| e.name).collect();
+    assert!(touched.is_empty(), "{what}: {touched:?}");
+    let out = out.unwrap_or_else(|_| panic!("{what}: it runs")).unwrap();
+    let said = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert_eq!(out.status.code(), Some(78), "{what}: {said}");
+    let line = format!("industry-workshop: {}\n", workshop::NOT_HANDED);
+    assert!(said.ends_with(&line), "{what}: {said}");
+    assert!(!s.d.path().join("log/starts").exists(), "pi was started");
+    said
+}
+
+/// The folder of root's keys, with a file under each name serve asks for.
+fn keys(s: &Setup) -> PathBuf {
+    let keys = s.d.path().join("keys");
+    std::fs::create_dir_all(&keys).unwrap();
+    write_mode(&keys.join("INDUSTRY_GITHUB_APP_KEY"), &app_key_pem(), 0o600);
+    write_mode(&keys.join("INDUSTRY_GITHUB_CLIENT_ID"), "client-id", 0o600);
+    keys
+}
+
+/// Handed no socket of its own, a workshop answers nobody: it ends with 78 before
+/// it reads a key or opens its store. So does one with the queue's sockets alone,
+/// started as root with the keys, as its unit starts it, and one without them.
+#[tokio::test]
+async fn a_start_without_the_program_s_socket_is_78_and_touches_nothing() {
+    if no_sandbox() {
+        return;
+    }
+    let s = setup("http://127.0.0.1:9/mcp");
+    s.fakes();
+    let secrets = s.secrets();
+    let keys = keys(&s);
+    let mill = workshop::mill_socket(CHAT_FACTORY);
+    for (what, stays) in [("none", "nothing"), ("the queue's alone", mill.as_str())] {
+        // Each other socket has a name that is none of the workshop's.
+        let by = "names=; for n in $(printf %s \"$LISTEN_FDNAMES\" | tr : ' '); do \
+                  [ \"$n\" = \"$0\" ] || n=other; names=$names:$n; done; \
+                  LISTEN_FDNAMES=${names#:} exec \"$@\"";
+        let by = ["/bin/sh", "-c", by, stays];
+        let c = s.handed_by(&secrets, &AS_ROOT, &by).await;
+        let said = ends_unhanded(&s, c, what).await;
+        let closed = said.matches("closed the descriptor \"other\"").count();
+        assert_eq!(closed, if stays == mill { 2 } else { 3 }, "{said}");
+
+        // With the sign-in in root's folder alone, serve would read it there next.
+        for name in ["INDUSTRY_GITHUB_APP_KEY", "INDUSTRY_GITHUB_CLIENT_ID"] {
+            std::fs::remove_file(secrets.join(name)).unwrap();
+        }
+        let mut c = s.handed_by(&secrets, &AS_ROOT, &by).await;
+        c.arg("--keys").arg(&keys).args(["--user", OWN_USER]);
+        ends_unhanded(&s, c, &format!("{what}, with --keys")).await;
+        s.secrets();
+    }
+}
+
 /// A descriptor of another name is closed and nothing answers on it, and one
-/// handed to another process is not looked at. Either way the workshop runs
-/// as it does with none.
+/// handed to another process is not looked at. Either way the workshop ends as
+/// one that was handed none.
 #[tokio::test]
 async fn a_descriptor_that_is_not_the_program_s_is_not_taken() {
     let s = setup("http://127.0.0.1:9/mcp");
     s.fakes();
     let secrets = s.secrets();
+    keys(&s);
     let closed = "closed the descriptor \"other\"";
     for (name, pid, says) in [
         ("other", "$$", true),
         (workshop::PROGRAM_SOCKET, "1", false),
     ] {
-        let served = s.serve_by(|| s.handed(&secrets, name, pid).0).await;
-        if says {
-            let path = s.d.path().join("handed.sock");
-            let e = std::os::unix::net::UnixStream::connect(path).unwrap_err();
-            assert_eq!(e.kind(), std::io::ErrorKind::ConnectionRefused);
-        }
-        let (status, _) = s.ask("GET", "/health", None).await;
-        assert_eq!(status, 200, "{name}");
-        let said = served.stop().await;
+        let (c, path) = s.handed_one(&secrets, name, pid);
+        let said = ends_unhanded(&s, c, name).await;
+        assert_opened_nothing(&s);
         assert_eq!(said.contains(closed), says, "{said}");
-        assert!(!said.contains("the program's socket"), "{said}");
+        let e = std::os::unix::net::UnixStream::connect(path).unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::ConnectionRefused);
     }
+    // Nor with no word of systemd's at all.
+    ends_unhanded(&s, s.command(&secrets), "no word").await;
+    assert_opened_nothing(&s);
 }
 
 #[tokio::test]
@@ -850,6 +1130,9 @@ async fn the_rows_argument_without_a_value_is_64_and_opens_nothing() {
 
 #[tokio::test]
 async fn missing_or_open_secrets_are_78_before_pi_starts() {
+    if no_sandbox() {
+        return;
+    }
     let s = setup("http://127.0.0.1:9/mcp");
     s.fakes();
     let secrets = s.secrets();
@@ -859,7 +1142,7 @@ async fn missing_or_open_secrets_are_78_before_pi_starts() {
         std::fs::Permissions::from_mode(0o644),
     )
     .unwrap();
-    let out = s.command(&secrets).output().await.unwrap();
+    let out = s.handed(&secrets).await.output().await.unwrap();
     assert_eq!(out.status.code(), Some(78));
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("INDUSTRY_MCP_KEY_ACME_WEB"), "{err}");
@@ -867,8 +1150,40 @@ async fn missing_or_open_secrets_are_78_before_pi_starts() {
     assert!(!s.d.path().join("log/starts").exists(), "pi was started");
 }
 
+/// An MCP key that no request can carry, as one of two lines, ends the program at its
+/// start, and not each read later on.
+#[tokio::test]
+async fn an_mcp_key_that_no_request_can_carry_is_78_before_pi_starts() {
+    if no_sandbox() {
+        return;
+    }
+    let s = setup("http://127.0.0.1:9/mcp");
+    s.fakes();
+    let secrets = s.secrets();
+    let key = secrets.join("INDUSTRY_MCP_KEY_ACME_WEB");
+    write_mode(&key, "first-line\nsecond-line", 0o600);
+    let mut c = s.handed(&secrets).await;
+    // One that starts after all would run for ever.
+    let out = tokio::time::timeout(Duration::from_secs(20), c.output()).await;
+    let out = out.expect("it runs").unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(78), "{err}");
+    assert!(
+        err.contains("acme-web: the MCP key is not a header value"),
+        "{err}"
+    );
+    assert!(
+        !err.contains("first-line") && !err.contains("second-line"),
+        "{err}"
+    );
+    assert!(!s.d.path().join("log/starts").exists(), "pi was started");
+}
+
 #[tokio::test]
 async fn a_gateway_key_beside_the_chats_secrets_is_78_before_pi_starts() {
+    if no_sandbox() {
+        return;
+    }
     let s = setup("http://127.0.0.1:9/mcp");
     s.fakes();
     let secrets = s.secrets();
@@ -878,7 +1193,7 @@ async fn a_gateway_key_beside_the_chats_secrets_is_78_before_pi_starts() {
         GATEWAY_KEY,
         0o600,
     );
-    let out = s.command(&secrets).output().await.unwrap();
+    let out = s.handed(&secrets).await.output().await.unwrap();
     assert_eq!(out.status.code(), Some(78));
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("INDUSTRY_GATEWAY_KEY_MILLWRIGHT"), "{err}");
@@ -888,6 +1203,9 @@ async fn a_gateway_key_beside_the_chats_secrets_is_78_before_pi_starts() {
 
 #[tokio::test]
 async fn serves_a_factory_end_to_end() {
+    if no_sandbox() {
+        return;
+    }
     let mcp = fake_mcp::start(
         fake_mcp::Script::default()
             .tool(
@@ -985,9 +1303,9 @@ async fn serves_a_factory_end_to_end() {
     }
     assert!(texts.iter().any(|t| t == REPLY), "{texts:?}");
 
-    // pi was told where the server is.
+    // pi is told of no address: its way to the queue is the socket.
     let listen = std::fs::read_to_string(s.d.path().join("log/listen")).unwrap();
-    assert_eq!(listen.trim(), format!("127.0.0.1:{}", s.port()));
+    assert_eq!(listen.trim(), "none");
     // Its own login is the App's, kept as `<slug>[bot]`: the site answers
     // `Identity::me` with the bare slug, and the workshop gives the word
     // the millwright's verbs take an App by (I-P15b, tehas-app/tehas-industry#3114).
@@ -1000,11 +1318,61 @@ async fn serves_a_factory_end_to_end() {
     assert!(!s.d.path().join("state/gh").exists());
 }
 
+/// The workshop's own reads of a factory whose record says HTTPS go there with
+/// the key of the watch alone, and a page waits for none of them.
+#[tokio::test]
+async fn serves_a_factory_that_is_read_over_https() {
+    if no_sandbox() {
+        return;
+    }
+    let mcp = fake_mcp::start(
+        fake_mcp::Script::default()
+            .tool(FactoryTool::Status.name(), json!({"status": "pass"}))
+            .tool(FactoryTool::Events.name(), json!({"events": []})),
+    );
+    let silent = testing::ReadScript {
+        silent: true,
+        ..Default::default()
+    };
+    let read = testing::FakeRead::start(silent);
+    let s = setup(&mcp.url);
+    s.reads.go_over_https(CHAT_FACTORY, &read);
+    s.fakes();
+    let secrets = s.secrets();
+    let _served = s.serve(&secrets).await;
+    s.up().await;
+    for _ in 0..200 {
+        if read.seen().len() >= 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let began = std::time::Instant::now();
+    let (status, body) = s.ask("GET", "/api/acme-web/queue", None).await;
+    assert!(began.elapsed() < Duration::from_secs(5), "the page waited");
+    assert_eq!(status, 200, "{body}");
+    let queue: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(
+        (&queue["view"], &queue["age"]),
+        (&Value::Null, &Value::Null)
+    );
+
+    let (_, key) = crate::support::read_key(factory_read::Reader::Watch);
+    let mut seen: Vec<_> = read.seen().into_iter().map(|s| (s.path, s.key)).collect();
+    seen.sort();
+    let want = ["/v1/events?limit=100", "/v1/status"].map(|path| (path.to_owned(), key.clone()));
+    assert_eq!(seen, want);
+    assert!(mcp.seen().is_empty(), "MCP was asked: {:?}", mcp.seen());
+}
+
 /// pi runs the verbs of `industry-millwright` bare, as its skills name them,
 /// so what a verb needs is in the environment serve gives pi: here one runs
 /// with exactly that, as pi wrote it down at its start.
 #[tokio::test]
 async fn a_verb_runs_with_the_environment_pi_is_given() {
+    if no_sandbox() {
+        return;
+    }
     let mcp = fake_mcp::start(fake_mcp::Script::default());
     let s = setup(&mcp.url);
     append(
@@ -1153,6 +1521,9 @@ async fn a_verb_finds_the_app_the_site_names_by_its_bot_login() {
 /// under the user's real home when a test runs serve.
 #[tokio::test]
 async fn pi_s_settings_are_written_under_serve_s_home() {
+    if no_sandbox() {
+        return;
+    }
     let mcp = fake_mcp::start(fake_mcp::Script::default());
     let s = setup(&mcp.url);
     s.fakes();
@@ -1186,6 +1557,9 @@ async fn pi_s_settings_are_written_under_serve_s_home() {
 /// not. One of the four is left out, and the others still reach pi.
 #[tokio::test]
 async fn serve_starts_pi_when_a_variable_is_not_unicode() {
+    if no_sandbox() {
+        return;
+    }
     let s = setup("http://127.0.0.1:9/mcp");
     s.fakes();
     let bad = OsStr::from_bytes(b"bad-\xff");
@@ -1221,6 +1595,9 @@ async fn serve_starts_pi_when_a_variable_is_not_unicode() {
 /// reads and what it mints reach the session's `Known`.
 #[tokio::test]
 async fn serve_keeps_each_secret_it_holds_out_of_what_the_chat_writes() {
+    if no_sandbox() {
+        return;
+    }
     let s = setup("http://127.0.0.1:9/mcp");
     s.fakes_with_own_turn();
     s.settings_of_a_repository();
@@ -1290,6 +1667,9 @@ async fn serve_keeps_each_secret_it_holds_out_of_what_the_chat_writes() {
 
 #[tokio::test]
 async fn without_a_sign_in_pages_are_the_signin_page_and_data_is_401() {
+    if no_sandbox() {
+        return;
+    }
     let mcp = fake_mcp::start(fake_mcp::Script::default());
     let s = setup(&mcp.url);
     // The read gate (#2943) opens a known factory's page to anyone once
@@ -1344,6 +1724,9 @@ async fn without_a_sign_in_pages_are_the_signin_page_and_data_is_401() {
 /// whose list is empty.
 #[tokio::test]
 async fn a_factory_without_a_chat_shows_its_page_to_its_labellers() {
+    if no_sandbox() {
+        return;
+    }
     let mcp = fake_mcp::start(fake_mcp::Script::default());
     let s = setup(&mcp.url);
     let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example/factories/acme-web");
@@ -1384,6 +1767,9 @@ async fn a_factory_without_a_chat_shows_its_page_to_its_labellers() {
 /// workshop has read by itself that it is public.
 #[tokio::test]
 async fn a_public_repositorys_page_answers_without_a_sign_in() {
+    if no_sandbox() {
+        return;
+    }
     let mcp = fake_mcp::start(fake_mcp::Script::default());
     let s = setup(&mcp.url);
     s.fakes();
@@ -1407,6 +1793,9 @@ async fn a_public_repositorys_page_answers_without_a_sign_in() {
 
 #[tokio::test]
 async fn a_sign_in_with_a_bad_state_or_code_opens_no_session() {
+    if no_sandbox() {
+        return;
+    }
     let mcp = fake_mcp::start(fake_mcp::Script::default());
     let s = setup(&mcp.url);
     s.fakes();
@@ -1433,6 +1822,9 @@ async fn a_sign_in_with_a_bad_state_or_code_opens_no_session() {
 /// landing site, and the pages name them by their whole login.
 #[tokio::test]
 async fn a_managed_user_signs_in_and_is_shown() {
+    if no_sandbox() {
+        return;
+    }
     let mcp = fake_mcp::start(fake_mcp::Script::default());
     let s = setup(&mcp.url);
     s.fakes();
@@ -1455,6 +1847,9 @@ async fn a_managed_user_signs_in_and_is_shown() {
 
 #[tokio::test]
 async fn a_state_is_used_once_and_only_by_the_browser_that_started_it() {
+    if no_sandbox() {
+        return;
+    }
     let mcp = fake_mcp::start(fake_mcp::Script::default());
     let s = setup(&mcp.url);
     s.fakes();
@@ -1480,92 +1875,79 @@ async fn a_state_is_used_once_and_only_by_the_browser_that_started_it() {
     assert_eq!(status, 400);
 }
 
-/// The program itself takes the bridge's address from the settings and the
-/// proxy's word from its secrets, and so tells people apart by the address
-/// the proxy names. It says the word nowhere.
+/// The proxy's word helps to count and holds nobody's session. While the proxy
+/// names another address, or sends another word than the workshop has, a person
+/// stays signed in and a sign-in under way ends well. A workshop that starts again
+/// with another word has signed everyone out, as each start does, and a sign-in
+/// begins again at once.
+///
+/// serve takes the bridge's address from the settings and the word from its
+/// secrets, and tells the Interface's program of them: its log says of a request
+/// with another word that it was not the proxy's. The word itself nobody says.
+///
+/// That one visitor's many begun sign-ins push out nobody's is held in the
+/// Interface, which keeps no begun sign-in and so has no table to push from:
+/// `a_sign_in_under_way_outlasts_any_number_of_others` of tehas-app/tehas-interface,
+/// crates/auth/tests/it/under_way.rs.
 #[tokio::test]
-async fn serve_tells_people_apart_by_the_address_the_proxy_names() {
-    let mcp = fake_mcp::start(fake_mcp::Script::default());
-    let s = setup(&mcp.url);
-    let toml = s.repo.join("industry.toml");
-    let text = std::fs::read_to_string(&toml).unwrap();
-    let bridge = "[gateway]\nlisten = \"192.0.2.1:";
-    assert_eq!(text.matches(bridge).count(), 1);
-    std::fs::write(
-        &toml,
-        text.replace(bridge, "[gateway]\nlisten = \"127.0.0.1:"),
-    )
-    .unwrap();
-    s.fakes();
-    let secrets = s.secrets();
-    let word = secrets.join(settings::bridge::CALLER_WORD);
-    write_mode(&word, "5ecre7\n", 0o600);
-    let served = s.serve(&secrets).await;
-    let host = "industry.tehas";
-    let (state, nonce) = s.start_sign_in_from(host, Some("203.0.113.7")).await;
-    // The table counts whole seconds: the first is the older.
-    tokio::time::sleep(Duration::from_millis(1100)).await;
-    for _ in 0..workshop_auth::STATES_MAX {
-        s.start_sign_in_from(host, Some("203.0.113.8")).await;
+async fn another_address_or_word_ends_no_session_and_no_sign_in() {
+    if no_sandbox_or_address() {
+        return;
     }
-    let path = format!("/auth/callback?code=good&state={state}");
-    let (status, _, body) = s.request("GET", host, &path, Some(&nonce), None).await;
-    assert_eq!(status, 303, "{body}");
-    assert!(!served.stop().await.contains("5ecre7"));
-}
-
-/// The proxy's word helps to count and holds nobody's session. While the
-/// proxy sends another, a person stays signed in and a sign-in under way
-/// ends well. A workshop that starts again with another word has signed
-/// everyone out, as each start does, and a sign-in begins again at once.
-#[tokio::test]
-async fn another_word_ends_no_session_and_no_sign_in() {
     let mcp = fake_mcp::start(fake_mcp::Script::default());
-    let s = setup(&mcp.url);
-    let toml = s.repo.join("industry.toml");
-    let text = std::fs::read_to_string(&toml).unwrap();
-    let bridge = "[gateway]\nlisten = \"192.0.2.1:";
-    assert_eq!(text.matches(bridge).count(), 1);
-    let text = text.replace(bridge, "[gateway]\nlisten = \"127.0.0.1:");
-    std::fs::write(&toml, text).unwrap();
+    let s = setup_behind_the_proxy(&mcp.url);
     s.fakes();
     let secrets = s.secrets();
     let word = secrets.join(settings::bridge::CALLER_WORD);
     let host = "chat.tehas";
-    let one = Some("203.0.113.7");
-    // `request_from` with an address sends the word 5ecre7.
-    for (ours, next) in [("5ecre7", "5ecre8"), ("5ecre8", "5ecre7")] {
+    let (one, two) = (Some("203.0.113.7"), Some("203.0.113.8"));
+    let another = "5ec2e8";
+    for (ours, next) in [(PROXY_WORD, another), (another, PROXY_WORD)] {
         write_mode(&word, &format!("{ours}\n"), 0o600);
         let served = s.serve(&secrets).await;
         s.up().await;
         let cookie = s.cookie.lock().unwrap().clone().unwrap();
-        // Begun without the word and ended with it, and the other way round.
-        for (begins, ends) in [(None, one), (one, None)] {
+        // Begun without the word and ended with it, the other way round, and by two
+        // addresses.
+        for (begins, ends) in [(None, one), (one, None), (one, two)] {
             let (state, nonce) = s.start_sign_in_from(host, begins).await;
             let back = format!("/auth/callback?code=good&state={state}");
             let got = s.request_from(ends, "GET", host, &back, Some(&nonce), None);
             let (status, _, body) = got.await;
-            assert_eq!(status, 303, "{body}");
-            let api = "/api/factories";
-            let got = s.request_from(ends, "GET", host, api, Some(&cookie), None);
-            assert_eq!(got.await.0, 200);
+            assert_eq!(status, 303, "{begins:?} {ends:?}: {body}");
+            for from in [begins, ends] {
+                let api = "/api/factories";
+                let got = s.request_from(from, "GET", host, api, Some(&cookie), None);
+                assert_eq!(got.await.0, 200, "{from:?}");
+            }
         }
         let (state, nonce) = s.start_sign_in_from(host, one).await;
-        served.stop().await;
+        let said = served.stop().await;
+        for word in [PROXY_WORD, another] {
+            assert!(!said.contains(word), "{said}");
+        }
 
         write_mode(&word, &format!("{next}\n"), 0o600);
         let served = s.serve(&secrets).await;
         let back = format!("/auth/callback?code=good&state={state}");
         let got = s.request_from(one, "GET", host, &back, Some(&nonce), None);
         assert_eq!(got.await.0, 400);
-        let (status, again) = s.sign_in("good").await;
-        assert!(status == 303 && again.is_some());
-        served.stop().await;
+        let (state, nonce) = s.start_sign_in_from(host, one).await;
+        let back = format!("/auth/callback?code=good&state={state}");
+        let got = s.request_from(one, "GET", host, &back, Some(&nonce), None);
+        assert_eq!(got.await.0, 303);
+        // Every request to this start had PROXY_WORD, which is the proxy's or not.
+        let said = served.stop().await;
+        let unproven = said.contains("and not with its word");
+        assert_eq!(unproven, next != PROXY_WORD, "{said}");
     }
 }
 
 #[tokio::test]
 async fn signout_forgets_the_session_from_the_site_only() {
+    if no_sandbox() {
+        return;
+    }
     let mcp = fake_mcp::start(fake_mcp::Script::default());
     let s = setup(&mcp.url);
     s.fakes();
@@ -1591,6 +1973,9 @@ async fn signout_forgets_the_session_from_the_site_only() {
 
 #[tokio::test]
 async fn a_token_is_never_in_the_state_or_the_output() {
+    if no_sandbox() {
+        return;
+    }
     let mcp = fake_mcp::start(fake_mcp::Script::default());
     let s = setup(&mcp.url);
     s.fakes();
@@ -1640,6 +2025,9 @@ async fn a_token_is_never_in_the_state_or_the_output() {
 
 #[tokio::test]
 async fn the_agent_shell_holds_no_token_and_no_adapter_socket() {
+    if no_sandbox() {
+        return;
+    }
     // The environment the agent's shell (pi) inherits is the boot's own,
     // scrubbed and never carrying the session token; and its open files
     // are only the ones the boot opened for it: the person's token rides
@@ -1696,7 +2084,7 @@ async fn the_agent_shell_holds_no_token_and_no_adapter_socket() {
             })
             .collect()
     }
-    let mine = sockets(&served.child.id().expect("the workshop's pid").to_string());
+    let mine = sockets(&served.pid().await.to_string());
     let theirs = sockets(&child_pid);
     let shared: Vec<_> = mine.intersection(&theirs).collect();
     assert!(
@@ -1707,6 +2095,9 @@ async fn the_agent_shell_holds_no_token_and_no_adapter_socket() {
 
 #[tokio::test]
 async fn without_the_sign_in_s_secrets_or_url_is_78_before_pi_starts() {
+    if no_sandbox() {
+        return;
+    }
     let s = setup("http://127.0.0.1:9/mcp");
     s.fakes();
     let secrets = s.secrets();
@@ -1717,7 +2108,7 @@ async fn without_the_sign_in_s_secrets_or_url_is_78_before_pi_starts() {
         toml.replace("url = \"http://industry.tehas\"\n", ""),
     )
     .unwrap();
-    let out = s.command(&secrets).output().await.unwrap();
+    let out = s.handed(&secrets).await.output().await.unwrap();
     assert_eq!(out.status.code(), Some(78));
     let err = String::from_utf8_lossy(&out.stderr);
     // The refusal names the new spelling.
@@ -1750,6 +2141,9 @@ async fn signin_location() -> (String, String) {
 
 #[tokio::test]
 async fn sign_in_needs_the_client_id_and_no_secret() {
+    if no_sandbox() {
+        return;
+    }
     // The workshop needs the client id for the link, and holds no secret
     // of its own for the sign-in: the code is traded on the row's
     // credential host, which asks none of the workshop (I-P15b, #2926).
@@ -1931,6 +2325,9 @@ fn the_rig_mints_the_app_token_and_refuses_a_mint_for_nothing() {
 
 #[tokio::test]
 async fn the_sign_in_trades_the_code_on_the_rows_credential_port() {
+    if no_sandbox() {
+        return;
+    }
     // `signin/exchange` stands on the adapter listener alone: the workshop
     // opens the credential port of the home's row and trades the code
     // there, once, with the https back; the session opens with the
@@ -1976,6 +2373,9 @@ async fn the_sign_in_trades_the_code_on_the_rows_credential_port() {
 
 #[tokio::test]
 async fn a_refused_trade_names_its_kind_on_the_workshop_line_and_nothing_else() {
+    if no_sandbox() {
+        return;
+    }
     // The rig's host refuses a code it never took, as the real host does.
     // The person keeps the one plain sentence; the operator's line names
     // the refusal's kind, and nothing of the trade rides it (I-P15b, #2926).
@@ -2001,6 +2401,9 @@ async fn a_refused_trade_names_its_kind_on_the_workshop_line_and_nothing_else() 
 
 #[tokio::test]
 async fn obeya_without_its_key_is_78_before_pi_starts() {
+    if no_sandbox() {
+        return;
+    }
     let s = setup("http://127.0.0.1:9/mcp");
     s.fakes();
     let secrets = s.secrets();
@@ -2009,7 +2412,7 @@ async fn obeya_without_its_key_is_78_before_pi_starts() {
         "\n[annex.obeya]\nurl = \"http://obeya.tehas\"\nlisten = \"127.0.0.1:8493\"\n\
          \n[annex.obeya.plant]\nmodel = \"qwen3.8-flash-next\"\npool = \"main\"\n",
     );
-    let out = s.command(&secrets).output().await.unwrap();
+    let out = s.handed(&secrets).await.output().await.unwrap();
     assert_eq!(out.status.code(), Some(78));
     let err = String::from_utf8_lossy(&out.stderr);
     // #2263 part 2: the demand names the annex's variable alone; 2.0's
@@ -2027,7 +2430,7 @@ async fn obeya_boot_door(
     old: Option<&str>,
     asks: &[&str],
 ) -> Vec<(u16, String)> {
-    let s = setup("http://127.0.0.1:9/mcp");
+    let s = setup_with_door("http://127.0.0.1:9/mcp");
     s.fakes();
     let secrets = s.secrets();
     append(
@@ -2056,7 +2459,7 @@ async fn obeya_boot_door(
 /// Serves a workshop whose `[annex.obeya]` entry holds `grants` (a TOML
 /// line, empty for none), and asks the door `GET path` with the key.
 async fn obeya_granted_door(grants: &str, path: &str) -> (u16, String) {
-    let s = setup("http://127.0.0.1:9/mcp");
+    let s = setup_with_door("http://127.0.0.1:9/mcp");
     s.fakes();
     let secrets = s.secrets();
     append(
@@ -2080,6 +2483,9 @@ async fn obeya_granted_door(grants: &str, path: &str) -> (u16, String) {
 
 #[tokio::test]
 async fn the_boot_gives_the_door_the_entry_s_grants() {
+    if no_sandbox_or_address() {
+        return;
+    }
     // #2271: the grants written in [annex.obeya] reach the door. With
     // `person`, `who` asks a session as before; with none written (the
     // default) it is refused with the one sentence; the key's own route
@@ -2099,6 +2505,9 @@ async fn the_boot_gives_the_door_the_entry_s_grants() {
 
 #[tokio::test]
 async fn the_boot_gives_the_door_the_new_key_when_both_are_read() {
+    if no_sandbox_or_address() {
+        return;
+    }
     // #2261 R9, #2263: with both variables present the door opens on the
     // new one alone, and 2.0's is read nowhere. The workshop's own asks of
     // Obeya send the new one too:
@@ -2128,6 +2537,9 @@ async fn the_boot_gives_the_door_the_new_key_when_both_are_read() {
 
 #[tokio::test]
 async fn the_2_0_key_alone_refuses_the_boot_naming_the_annex_key() {
+    if no_sandbox() {
+        return;
+    }
     // #2263 part 2: 2.0's INDUSTRY_OBEYA_KEY is no fallback. With it the
     // only key file, the boot is the missing key's 78, which names the
     // annex's variable and not the file that is there.
@@ -2140,7 +2552,7 @@ async fn the_2_0_key_alone_refuses_the_boot_naming_the_annex_key() {
          \n[annex.obeya.plant]\nmodel = \"qwen3.8-flash-next\"\npool = \"main\"\n",
     );
     write_mode(&secrets.join("INDUSTRY_OBEYA_KEY"), "legacy-old-key", 0o600);
-    let out = s.command(&secrets).output().await.unwrap();
+    let out = s.handed(&secrets).await.output().await.unwrap();
     assert_eq!(out.status.code(), Some(78));
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("INDUSTRY_ANNEX_OBEYA_KEY"), "{err}");
@@ -2151,12 +2563,15 @@ async fn the_2_0_key_alone_refuses_the_boot_naming_the_annex_key() {
 
 #[tokio::test]
 async fn obeya_out_with_the_2_0_key_left_boots_and_its_door_is_shut() {
+    if no_sandbox_or_address() {
+        return;
+    }
     // Obeya out and the old key left: a host that took Obeya out (no
     // [annex.obeya]) and still holds 2.0's key file, as the guide leaves
     // it until its last step. The workshop boots, the annex door refuses
     // that key in the annex key header, and nothing it says names the old
     // file.
-    let s = setup("http://127.0.0.1:9/mcp");
+    let s = setup_with_door("http://127.0.0.1:9/mcp");
     s.fakes();
     let secrets = s.secrets();
     write_mode(&secrets.join("INDUSTRY_OBEYA_KEY"), "legacy-old-key", 0o600);
@@ -2172,6 +2587,9 @@ async fn obeya_out_with_the_2_0_key_left_boots_and_its_door_is_shut() {
 
 #[tokio::test]
 async fn the_boot_opens_the_door_with_the_new_key_alone() {
+    if no_sandbox_or_address() {
+        return;
+    }
     // The third way of the three the review names: the annex's own file
     // is the only one present. The boot must read it, fail closed
     // without it, and open the door with it.
@@ -2185,11 +2603,14 @@ async fn the_boot_opens_the_door_with_the_new_key_alone() {
 
 #[tokio::test]
 async fn a_workshop_with_no_obeya_starts_with_no_row_for_obeya_s_repository() {
+    if no_sandbox_or_address() {
+        return;
+    }
     // v2.2.0-beta.1 asked for the debug report's site always, and ended 78
     // where the settings set up no Obeya annex and so give no row for its
     // repository. Obeya is optional: the workshop starts and serves, keeps
     // no report site, and a debug report pressed there files nothing.
-    let s = setup("http://127.0.0.1:9/mcp");
+    let s = setup_with_door("http://127.0.0.1:9/mcp");
     s.without_obeya_s_row();
     s.fakes();
     let secrets = s.secrets();
@@ -2198,22 +2619,24 @@ async fn a_workshop_with_no_obeya_starts_with_no_row_for_obeya_s_repository() {
     let (status, body) = s.ask("GET", "/api/factories", None).await;
     assert_eq!(status, 200, "{body}");
     assert!(body.contains("acme-web"), "{body}");
-    // The press reaches no filing: with no Obeya, its door is shut.
+    // The press reaches no filing: with no Obeya, its door is shut, at the annexes'
+    // port, where Caddy sends it, and at the people's address.
     let cookie = s.cookie.lock().unwrap().clone().unwrap();
     let wrote = s.world.wrote().len();
+    let host = "industry.tehas";
+    let path = "/annex/obeya/f/acme-web/report";
+    let report = json!({"title": "T", "expected": "E", "instead": "", "body": "out"});
+    let with = [("cookie", cookie.as_str())];
+    let door = presses::send(&s, ("POST", host, path), &with, Some(report.clone())).await;
     let (status, _, body) = s
-        .request(
-            "POST",
-            "industry.tehas",
-            "/annex/obeya/f/acme-web/report",
-            Some(&cookie),
-            Some(json!({"title": "T", "expected": "E", "instead": "", "body": "out"})),
-        )
+        .request("POST", host, path, Some(&cookie), Some(report))
         .await;
-    assert!(
-        (400..500).contains(&status),
-        "a debug report was taken: {status} {body}"
-    );
+    for (status, body) in [door, (status, body)] {
+        assert!(
+            (400..500).contains(&status),
+            "a debug report was taken: {status} {body}"
+        );
+    }
     assert_eq!(s.world.wrote().len(), wrote, "the press wrote to GitHub");
     let err = served.stop().await;
     assert!(!err.contains("the debug report's site"), "{err}");
@@ -2222,6 +2645,9 @@ async fn a_workshop_with_no_obeya_starts_with_no_row_for_obeya_s_repository() {
 
 #[tokio::test]
 async fn obeya_set_up_with_no_row_for_its_repository_is_78() {
+    if no_sandbox() {
+        return;
+    }
     // Where the settings register the Obeya annex they give the workshop a
     // row for Obeya's repository; that row missing is a fault of the
     // settings, and the start ends 78 naming the debug report's site.
@@ -2241,7 +2667,8 @@ async fn obeya_set_up_with_no_row_for_its_repository_is_78() {
     );
     // Bounded: a workshop that started in place of ending is killed when
     // the wait drops it.
-    let out = tokio::time::timeout(Duration::from_secs(60), s.command(&secrets).output())
+    let mut c = s.handed(&secrets).await;
+    let out = tokio::time::timeout(Duration::from_secs(60), c.output())
         .await
         .expect("the workshop started with Obeya set up and no row for its repository")
         .unwrap();
@@ -2286,6 +2713,9 @@ fn path_of(url: &str) -> String {
 
 #[tokio::test]
 async fn one_sign_in_on_the_landing_site_signs_in_the_chat() {
+    if no_sandbox() {
+        return;
+    }
     let mcp = fake_mcp::start(fake_mcp::Script::default());
     let s = setup(&mcp.url);
     s.fakes();
@@ -2363,6 +2793,9 @@ async fn one_sign_in_on_the_landing_site_signs_in_the_chat() {
 
 #[tokio::test]
 async fn a_hand_off_waits_for_the_sign_in_and_takes_only_the_chat_s_states() {
+    if no_sandbox() {
+        return;
+    }
     let mcp = fake_mcp::start(fake_mcp::Script::default());
     let s = setup(&mcp.url);
     s.fakes();
@@ -2415,6 +2848,9 @@ async fn a_hand_off_waits_for_the_sign_in_and_takes_only_the_chat_s_states() {
 /// a pipe no one reads, dies on EPIPE mid-action.
 #[tokio::test]
 async fn sigterm_stops_each_pi_in_order_and_exits_0() {
+    if no_sandbox() {
+        return;
+    }
     let mcp = fake_mcp::start(
         fake_mcp::Script::default()
             .tool(
@@ -2445,7 +2881,7 @@ async fn sigterm_stops_each_pi_in_order_and_exits_0() {
     assert!(beat["started"].as_i64().is_some(), "{beat}");
     assert_eq!(beat["pass"], Value::Null, "{beat}");
 
-    let pid = served.child.id().unwrap().to_string();
+    let pid = served.pid().await.to_string();
     let killed = std::process::Command::new("kill")
         .args(["-TERM", &pid])
         .status()
@@ -2479,12 +2915,15 @@ fn without_github(s: &Setup) {
 /// create` left beside the key is not read.
 #[tokio::test]
 async fn without_github_is_78_before_pi_starts_whatever_file_holds_an_old_app_id() {
+    if no_sandbox() {
+        return;
+    }
     let s = setup("http://127.0.0.1:9/mcp");
     without_github(&s);
     s.fakes();
     let secrets = s.secrets();
     write_mode(&secrets.join("INDUSTRY_GITHUB_APP_ID"), "123456\n", 0o600);
-    let out = s.command(&secrets).output().await.unwrap();
+    let out = s.handed(&secrets).await.output().await.unwrap();
     assert_eq!(out.status.code(), Some(78));
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("has no [adapter]"), "{err}");
@@ -2498,6 +2937,9 @@ async fn without_github_is_78_before_pi_starts_whatever_file_holds_an_old_app_id
 /// may ask of this program.
 #[tokio::test]
 async fn serve_with_keys_refuses_a_start_that_is_not_root() {
+    if no_sandbox() {
+        return;
+    }
     let s = setup("http://127.0.0.1:9/mcp");
     if std::fs::metadata(s.d.path()).unwrap().uid() == 0 {
         return;
@@ -2512,18 +2954,21 @@ async fn serve_with_keys_refuses_a_start_that_is_not_root() {
         "client-secret",
         0o600,
     );
+    // Its own uid is not root's here, and the user it is to become is another than
+    // those of the sockets.
     let out = s
-        .command(&s.secrets())
+        .handed_as(&s.secrets(), &[])
+        .await
         .arg("--keys")
         .arg(&keys)
         .arg("--user")
-        .arg("millwright")
+        .arg(OWN_USER)
         .output()
         .await
         .unwrap();
     assert_eq!(out.status.code(), Some(78));
     let err = String::from_utf8_lossy(&out.stderr);
-    assert!(err.contains("root"), "{err}");
+    assert!(err.contains("must be started as root"), "{err}");
     assert!(!s.d.path().join("log/starts").exists(), "pi was started");
 }
 
@@ -2531,12 +2976,16 @@ async fn serve_with_keys_refuses_a_start_that_is_not_root() {
 /// missing, and serve stops with 78 before anything runs.
 #[tokio::test]
 async fn keys_without_user_is_78() {
+    if no_sandbox() {
+        return;
+    }
     let s = setup("http://127.0.0.1:9/mcp");
     s.fakes();
     let keys = s.d.path().join("keys");
     std::fs::create_dir_all(&keys).unwrap();
     let out = s
-        .command(&s.secrets())
+        .handed(&s.secrets())
+        .await
         .arg("--keys")
         .arg(&keys)
         .output()
@@ -2585,6 +3034,9 @@ fn linked_by_the_app(kind: AccountKind) -> World {
 /// retracted. The line that says so is true (tehas-app/tehas-industry#3114).
 #[tokio::test]
 async fn an_app_account_read_by_a_later_sync_reaches_the_sites() {
+    if no_sandbox() {
+        return;
+    }
     let mcp = fake_mcp::start(fake_mcp::Script::default().tool(
         FactoryTool::Status.name(),
         json!({"status": "pass", "cycles": []}),
@@ -2648,11 +3100,14 @@ async fn an_app_account_read_by_a_later_sync_reaches_the_sites() {
 /// Obeya, and the next pi is started with it (tehas-app/tehas-industry#3114).
 #[tokio::test]
 async fn the_apps_login_read_by_a_later_sync_reaches_the_markers_obeya_and_pi() {
+    if no_sandbox_or_address() {
+        return;
+    }
     let mcp = fake_mcp::start(fake_mcp::Script::default().tool(
         FactoryTool::Status.name(),
         json!({"status": "pass", "cycles": []}),
     ));
-    let s = setup(&mcp.url);
+    let s = setup_with_door(&mcp.url);
     append(
         &s.repo.join("industry.toml"),
         "annexes = [\"obeya\"]\n\n[annex.obeya]\nurl = \"http://obeya.tehas\"\n\
@@ -2768,7 +3223,7 @@ async fn the_apps_login_read_by_a_later_sync_reaches_the_markers_obeya_and_pi() 
 
 /// One of a sender's calls: the status and the JSON.
 async fn sender_asks(s: &Setup, method: &str, path: &str, body: Option<Value>) -> (u16, Value) {
-    let stream = TcpStream::connect(("127.0.0.1", s.port())).await.unwrap();
+    let stream = TcpStream::connect(s.door.at()).await.unwrap();
     let (mut tx, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
         .await
         .unwrap();
@@ -2809,9 +3264,12 @@ async fn settled(s: &Setup, id: i64) -> Value {
 /// message posted now is answered.
 #[tokio::test]
 async fn a_turn_cut_by_a_restart_is_not_begun_again() {
+    if no_sandbox_or_address() {
+        return;
+    }
     const PART: &str = "wait-for-go with the second part";
     let mcp = fake_mcp::start(fake_mcp::Script::default());
-    let s = setup(&mcp.url);
+    let s = setup_with_door(&mcp.url);
     append(
         &s.repo.join("industry.toml"),
         "\n[workshop.senders.work-session]\nfactories = [\"acme-web\"]\n",
@@ -2843,7 +3301,7 @@ async fn a_turn_cut_by_a_restart_is_not_begun_again() {
     assert!(log("records-1").unwrap().contains(PART), "no turn began");
     // The turn goes on only once the workshop is gone. Its log is not read
     // to the end: the fake pi, which holds it open too, waits for `go`.
-    served.child.kill().await.unwrap();
+    served.kill().await;
     std::fs::write(s.d.path().join("log/go"), "").unwrap();
 
     let _served = s.serve(&secrets).await;

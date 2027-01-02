@@ -1,0 +1,23 @@
+{
+  "candidate": "A candidate, made by industry from the specification and held to the schemas of that commit. It stays ours: the factory has a schema of this answer and no sample, and beside it stands what the tool over MCP answers.",
+  "factoryCommit": "ee88dab96f7e53298436cf38a41c8f02ac6f384b",
+  "specification": "docs/specs/2026-12-24-read-interface.md",
+  "sentence": "Every answer has `size`. An offset at the end of the log is not past it.",
+  "answer": {
+    "api": 1,
+    "id": "work-406-1700000002",
+    "file": "console",
+    "size": 133,
+    "offset": 133,
+    "text": ""
+  },
+  "mcp": {
+    "api": 1,
+    "file": "console",
+    "id": "work-406-1700000002",
+    "offset": 133,
+    "size": 133,
+    "text": ""
+  },
+  "mcpFrom": "recorded: factory-log.json"
+}

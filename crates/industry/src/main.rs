@@ -29,7 +29,7 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
        industry factory drain|stop <project> --repo DIR [--reason TEXT]
        industry factory undrain|start <project> --repo DIR
        industry factory destroy <project> --repo DIR --delete-disk
-       industry factory archive <project> --repo DIR [--secrets DIR]
+       industry factory archive <project> --repo DIR
        industry factory grow --repo DIR
        industry factory add <project> --repo DIR --instance DIR --tag vX.Y.Z
                 --pool NAME --size NAME [--priority high|normal|low]
@@ -76,7 +76,8 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
                   settings-rules is refused, and so is a tag older than
                   tehas v1.0.0 or than the release the factory
                   runs, with 78, and one newer than the tehas industry
-                  carries, unless the factory runs it already. What
+                  carries, unless the factory runs it already or it is a
+                  later patch of that minor whose package fits. What
                   [machine] in factory.toml names goes on the machine too, and
                   the edge router starts where its timers are enabled. When
                   install.sh --check does not pass, the release's
@@ -100,7 +101,9 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
                   written, and the new tag is left for you to commit and
                   open a pull request for. A move to a tehas newer than
                   the one industry carries exits 78 and changes nothing:
-                  industry upgrade comes first. At the release it runs
+                  industry upgrade comes first. A later patch of the final
+                  that industry carries is taken where its package has the
+                  same plugin lists and needs no later industry. At the release it runs
                   already the factory is not moved, and an install that
                   did not finish is finished. --no-drain,
                   for a release only, skips the drain, the undrain and the
@@ -168,15 +171,14 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
                   machine. Then, when the factory's tehas api names
                   analytics, tehas analytics copy into the same
                   directory, copied to
-                  <dir>/analytics/pending/<project>-<time>.db (exit
+                  <dir>/analytics/copies/<project>-<time>.db (exit
                   78 from tehas that says analytics is off is not a
-                  failure; any other 78 is), and every
-                  waiting copy posted oldest first to [warehouse] url's
-                  /v1/analytics/<project>, each deleted once the warehouse
-                  answers 200. A warehouse that is down or refuses a copy
-                  leaves it waiting and does not fail the run. With
-                  [warehouse], INDUSTRY_WAREHOUSE_ARCHIVE_KEY in the secrets'
-                  industry.env is needed, or it exits 78
+                  failure; any other 78 is). Industry sends the copies
+                  nowhere: a program that wants the numbers reads them
+                  there. After a good fetch the run deletes each copy that
+                  is older than 14 days and not the last of its month, but
+                  none in a run that moved copies of 2.3 there. The newest
+                  of each project stays. The run needs no secret
   factory add     make factories/<project>/ from a tehas instance directory
   factory set     change a factory's factory.toml. --app-id N --app-slug S,
                   with add or set, gives it an adapter's app of its own
@@ -1521,7 +1523,7 @@ async fn factory(
         Op::Archive => {
             // Fail closed: the archive is the whole point of the command, so
             // without it nothing runs on the machine (AGENTS.md rule 2).
-            let job = match provision::Job::new(s, secrets) {
+            let job = match provision::Job::new(s) {
                 Ok(Some(job)) => job,
                 Ok(None) => {
                     log(&format!(
@@ -1529,11 +1531,7 @@ async fn factory(
                     ));
                     return ExitCode::from(EX_CONFIG);
                 }
-                Err(provision::Unready::Settings(e)) => {
-                    log(&format!("{name}: stopped: {e}"));
-                    return ExitCode::from(EX_CONFIG);
-                }
-                Err(provision::Unready::Failed(e)) => {
+                Err(e) => {
                     log(&format!("{name}: stopped: {e}"));
                     return ExitCode::from(EX_FAILED);
                 }
@@ -1574,8 +1572,7 @@ async fn factory(
             // The export of a factory's history takes longer than a command:
             // the archive gives it, and the copy down, bounds of their own.
             let now = u64::try_from(now()).unwrap_or(0);
-            provision::archive(&runner, &m, dir, now, job.post().as_ref(), &mut say)
-                .map_err(lifecycle::Stop::Failed)
+            provision::archive(&runner, &m, &job, now, &mut say).map_err(lifecycle::Stop::Failed)
         }
     };
     note(&match &done {
@@ -2815,10 +2812,24 @@ fn status(state: &Path, records: Option<&Path>, repo: Option<&Path>, json: bool)
     let text = if json {
         json_value(&view, totals.as_ref())
     } else {
-        industry_loop::status::render(&view, t, totals.as_ref())
+        let mut text = industry_loop::status::render(&view, t, totals.as_ref());
+        // For a person on the host alone: `--json` is what the workshop reads
+        // and shows to the people of each factory.
+        match industry_host::pull_refused(&pull_state(state)) {
+            Ok(None) => {}
+            Ok(Some(r)) => text.push_str(&format!("\nsettings pull: {}", r.why())),
+            Err(e) => text.push_str(&format!("\nsettings pull: its refusal does not read: {e}")),
+        }
+        text
     };
     show(&text);
     ExitCode::SUCCESS
+}
+
+/// The settings pull's state folder, beside the loop's `state` (`@STATE@/pull`
+/// and `@STATE@/loop` in the units).
+fn pull_state(state: &Path) -> PathBuf {
+    state.with_file_name("pull")
 }
 
 /// `industry status --line`: the line's record of each factory of
@@ -2953,8 +2964,14 @@ async fn run_loop(repo: &Path, state: &Path, secrets: Option<&Path>, once: bool)
         }
         // The settings are read again each turn, so a merged change applies
         // without a restart. Malformed ones stop the turn: no limit is set,
-        // and the ones held expire.
-        let mut loaded = match provision::layout::load_settings_each(&host(), repo) {
+        // and the ones held expire (AGENTS.md rule 2). The settings pull
+        // brings no commit here that the check refuses (#3458), so this is
+        // a change made in the checkout by hand, which a person is there to
+        // see; the loop does not set limits from settings it no longer reads.
+        let read = industry_host::unmoved(repo, || {
+            provision::layout::load_settings_each(&host(), repo)
+        });
+        let mut loaded = match read {
             Ok(loaded) => loaded,
             Err(problems) => {
                 log("the settings are malformed; no limits set this turn:");
@@ -3083,12 +3100,17 @@ async fn run_loop(repo: &Path, state: &Path, secrets: Option<&Path>, once: bool)
             log(&line);
         }
         // After the turn, so a slow container never holds a limit back.
-        let verdicts =
+        let mut verdicts =
             match industry_loop::liveness_gather(&industry::WorkshopProbe(&backend), current).await
             {
                 Some(reading) => industry_loop::verdicts(&reading, &mut live.restarts, t),
                 None => Vec::new(),
             };
+        // The settings pull keeps a commit the check refused out of the
+        // checkout these settings are read from. Here it is only seen that
+        // it does: what the refusal says is for the host's owner.
+        let refused = !matches!(industry_host::pull_refused(&pull_state(state)), Ok(None));
+        verdicts.extend(industry_loop::pull_verdict(&live, refused));
         for line in industry_loop::step(&mut live, &verdicts, t) {
             log(&line);
         }
@@ -3102,15 +3124,17 @@ async fn run_loop(repo: &Path, state: &Path, secrets: Option<&Path>, once: bool)
             .as_ref()
             .map(|w| w.factories.clone())
             .unwrap_or_default();
-        let live_alerts = industry_loop::factory_alerts(&live, &workshop_factories, |name| {
-            current.factories.get(name).map(|f| {
-                industry_loop::alerts::Links {
-                    repo: &f.repo,
-                    domain: f.domain.as_deref(),
-                }
-                .page()
-            })
-        });
+        let all_factories: Vec<String> = current.factories.keys().cloned().collect();
+        let live_alerts =
+            industry_loop::factory_alerts(&live, &workshop_factories, &all_factories, |name| {
+                current.factories.get(name).map(|f| {
+                    industry_loop::alerts::Links {
+                        repo: &f.repo,
+                        domain: f.domain.as_deref(),
+                    }
+                    .page()
+                })
+            });
         for line in industry_loop::alerts::write_all(&backend, &mut memory, &live_alerts).await {
             log(&line);
         }
@@ -3131,9 +3155,8 @@ async fn run_loop(repo: &Path, state: &Path, secrets: Option<&Path>, once: bool)
             })
         });
         if let Some(archive) = &current.archive {
-            let warehouse = current.warehouse.is_some();
             snapshot.set_analytics(|name| {
-                provision::read_note(&archive.dir, name, warehouse, u64::try_from(t).unwrap_or(0))
+                provision::read_note(&archive.dir, name, u64::try_from(t).unwrap_or(0))
             });
         }
         snapshot.events = recent.envelopes();
@@ -3960,10 +3983,35 @@ mod tests {
         });
     }
 
+    /// Whether this is the child in which `test`, of this module, is to run: one that finds
+    /// none of the host's programs, so that with a broken lock too no machine of the host is
+    /// asked. Else the child is run here, and has to pass.
+    fn is_without_programs(test: &str) -> bool {
+        const CHILD: &str = "WITHOUT_PROGRAMS";
+        if let Some(ran) = std::env::var_os(CHILD) {
+            std::fs::write(ran, "").unwrap();
+            return true;
+        }
+        let root = testing::TestDir::new("industry-no-programs");
+        let ran = root.join("ran");
+        let ended = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &format!("tests::{test}"), "--nocapture"])
+            .env(CHILD, &ran)
+            .env("PATH", root.join("no-programs"))
+            .status()
+            .unwrap();
+        assert!(ended.success(), "{test}: {ended}");
+        assert!(ran.exists(), "{test} is no test of this module");
+        false
+    }
+
     /// A second create or upgrade of a factory does not start while one
     /// runs, and says so (tehas-app/tehas-industry#3322).
     #[test]
     fn a_second_create_or_upgrade_of_a_factory_says_that_one_runs() {
+        if !is_without_programs("a_second_create_or_upgrade_of_a_factory_says_that_one_runs") {
+            return;
+        }
         let root = testing::TestDir::new("industry-change-lock");
         let l = provision::layout::Layout::under(&root);
         let repo = l.settings();
@@ -4088,6 +4136,9 @@ mod tests {
     /// A create or an upgrade that meets a drain in its first moments says so.
     #[test]
     fn an_upgrade_beside_a_drain_that_begins_is_told_of_the_drain() {
+        if !is_without_programs("an_upgrade_beside_a_drain_that_begins_is_told_of_the_drain") {
+            return;
+        }
         let root = testing::TestDir::new("industry-drain-first");
         let l = provision::layout::Layout::under(&root);
         let repo = l.settings();

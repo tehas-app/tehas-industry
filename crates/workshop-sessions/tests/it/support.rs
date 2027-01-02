@@ -5,20 +5,59 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 use testing::TestDir;
+use tokio::sync::broadcast::{self, error::TryRecvError};
 use workshop_sessions::{Keep, Kind, Left, Line, Shift, ShiftEnd, Waits};
 
 pub const FACTORY: &str = "acme-web";
 pub const REPLY: &str = "It printed `hello-from-shell`.";
 
+/// A [`TestDir`] that goes once the sessions in it have ended. A dropped session writes
+/// on for a moment, and would make its folders anew.
+pub struct Dir {
+    of: TestDir,
+    sessions: Mutex<Vec<broadcast::Receiver<(String, i64)>>>,
+}
+
+impl Dir {
+    /// Waits for the session that is given `notify`, and drops it with its end.
+    pub fn waits_for(&self, notify: &broadcast::Sender<(String, i64)>) {
+        lock(&self.sessions).push(notify.subscribe());
+    }
+}
+
+impl std::ops::Deref for Dir {
+    type Target = TestDir;
+
+    fn deref(&self) -> &TestDir {
+        &self.of
+    }
+}
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let until = Instant::now() + Duration::from_secs(10);
+        for session in lock(&self.sessions).iter_mut() {
+            while !matches!(session.try_recv(), Err(TryRecvError::Closed)) && Instant::now() < until
+            {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+    }
+}
+
 /// A scratch directory with the `log` the fake pi writes to and the
 /// session's `state`.
-pub fn dir() -> TestDir {
-    let d = TestDir::new("chat-session");
-    std::fs::create_dir_all(d.join("log")).unwrap();
-    std::fs::create_dir_all(d.join("state")).unwrap();
-    d
+pub fn dir() -> Dir {
+    let of = TestDir::new("chat-session");
+    std::fs::create_dir_all(of.join("log")).unwrap();
+    std::fs::create_dir_all(of.join("state")).unwrap();
+    Dir {
+        of,
+        sessions: Mutex::default(),
+    }
 }
 
 pub fn fake_pi() -> PathBuf {
