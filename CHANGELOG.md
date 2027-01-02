@@ -4,6 +4,104 @@ Industry's changes, one section per release, newest first. Industry 1.x kept no 
 
 ## Unreleased
 
+## v2.4.0-rc.1 (2027-01-02)
+
+The first release candidate of industry 2.4. Use a host that you can lose, not one that you need: v2.3.6 is the newest release and stays the one for that. On 1 and 2 January 2027 one new install of v2.4.0-beta.1 took one issue to its merge: it was labelled from a person's account, the factory started a cycle on it by itself, the cycle ended with a pull request, and a person merged that. It was one issue and no whole day of use.
+
+These versions belong together: industry v2.4.0-rc.1, tehas v2.4.0-rc.1, the GitHub plugin v2.2.0-rc.1, which comes with tehas, and the Interface v2.4.0-rc.1, which comes with industry.
+
+**Industry goes first, then its factories.** Take no factory to tehas v2.4.0-rc.1 with industry v2.4.0-beta.1 or before.
+
+**A factory can be read over HTTPS.** It is read by MCP until you say `sudo industry read on <project>`. What was tried of it stands on [the page of this release](https://github.com/tehas-app/tehas-industry/releases/tag/v2.4.0-rc.1).
+
+### Changes
+
+- Industry carries the kit, the adapter host and the front of tehas v2.4.0-rc.1, with the GitHub plugin v2.2.0-rc.1. What it brings to a factory stands in [its changelog](https://github.com/tehas-app/tehas-factory/blob/v2.4.0-rc.1/CHANGELOG.md).
+- Industry carries the Interface v2.4.0-rc.1.
+- The first command of the install in `deploy/README.md` reads the package lists, with `sudo apt-get update`, so the install works on a fresh Ubuntu image too.
+
+### Adopter action
+
+**This is a release candidate. Use a host that you can lose, with factories that you can lose.** Industry goes first, then its factories, one after the other; on the way back the factories first.
+
+**What was walked of these steps, on 1 January 2027, with the published v2.4.0-alpha.6:** one test machine with a GitHub App and one factory went from v2.3.6 to 2.4 by steps 1, 5 and 6, back to v2.3.6 by steps 10 to 13, and up again. Every upgrade command ended with 0. On the second way up `sudo industry doctor` ended with 1 until the two commands that it named were run. A comparison of host, factory and workshop before and after found nobody's work gone or changed. The store was nearly empty and the model was made up, so no cycle ran there, and no person signed in. Steps 2 to 4, 7 to 9 and the entries under "Only if you have it" were not walked: they rest on the code.
+
+**From v2.4.0-beta.1 or an alpha of 2.4**
+
+1. **Industry:** `sudo industry upgrade --version v2.4.0-rc.1`; without a version the command passes over a release candidate. People are refused for a while, until the workshop runs again. When it is cut, run the same command again. It worked when `industry version` prints `v2.4.0-rc.1`, `sudo industry doctor` ends with 0, and the workshop's page opens in a browser. Where a person works with the millwright's skill and `industry-millwright` on another computer, take both from this release there too.
+
+2. **Each factory.** From v2.4.0-alpha.3 or before, do first what step 2 under v2.4.0-alpha.5 below says of `TEHAS_SLICE_WAIT` and of the three products. Then `sudo industry factory upgrade <project> --tag v2.4.0-rc.1`. It waits up to 30 minutes for the cycles that run, moves the factory and lets it go on. Where the factory is read over HTTPS, its read server can stay on: on a test machine, from v2.4.0-alpha.5 to v2.4.0-alpha.6, its port was shut for one second, and the certificate and the keys stayed good. When the command ends with an error, put right what it names and run the same command again. Read whether it says that the factory stays drained; where it says nothing of it, `tehas limit` in the factory's machine tells. It worked when `sudo industry status --state /var/lib/industry/state/loop` has a line `tehas v2.4.0-rc.1` below the factory's name. Right after the upgrade it can show the older version for about half a minute. Then make the same change of `tag` in the settings repository. Without it the next upgrade of this factory refuses and names the file.
+
+3. **Reading over HTTPS, only if you want it:** step 3 under v2.4.0-alpha.5 below.
+
+4. **From v2.4.0-alpha.1 alone:** steps 3 and 4 under v2.4.0-alpha.2 below, and what it says in step 2 of `TEHAS_MCP_CHECKOUT`.
+
+**The way back to v2.4.0-beta.1.** Nobody has walked it yet; it rests on the code. Both releases have the same store, so no copy is put back and no record is lost. Each factory goes first, then industry.
+
+1. **See that the host is well:** `sudo industry doctor` ends with 0, and `sudo -u industry git -C /var/lib/industry/settings status --short` prints nothing. Where it names a `factory.toml`, merge the `tag` of the way up first, and wait until that command prints nothing, which is when the host has pulled it: step 2 refuses until then, and moves nothing.
+
+2. **Each factory,** one after the other: `sudo industry factory upgrade <project> --tag v2.4.0-beta.1`. It waits up to 30 minutes for the cycles that run. It takes tehas and its GitHub plugin back together. It worked when it ends with 0 and `sudo industry status --state /var/lib/industry/state/loop` has a line `tehas v2.4.0-beta.1` below the factory's name; right after it, the line can show the newer version for about half a minute. Then set `tag` in `factories/<project>/factory.toml` to `v2.4.0-beta.1` in the settings repository and merge; change nothing else in that file with the same merge, and leave the file on the host as it is. Without that merge the next upgrade of this factory refuses and names the file. While you stay on v2.4.0-beta.1, give `--tag` each time: without it the command looks for a newer release.
+
+3. **Industry:** run `sudo industry doctor` once more, and go on when it ends with 0. Then `sudo industry upgrade --version v2.4.0-beta.1 --force`; without `--force` it refuses a version that is not newer. People are refused until the workshop runs again. It worked when `industry version` prints `v2.4.0-beta.1`, `sudo industry doctor` ends with 0, and the workshop's page opens in a browser.
+
+**From v2.3.6**
+
+The steps are for a host on industry v2.3.6 whose factories run tehas v2.3.6. A host on an older 2.3, or of 2.2 with a workshop, goes to v2.3.6 first; on 2.2 with a workshop the upgrade to this release stops before it changes anything and says so. A host of 2.0 or 2.1, or of a prerelease of v2.2.0, goes to v2.2.3 before that, by "From an older release" on the page of [v2.2.3](https://github.com/tehas-app/tehas-industry/releases/tag/v2.2.3). "The factory's steps" are those under v2.4.0-rc.1 in [the changelog of tehas](https://github.com/tehas-app/tehas-factory/blob/v2.4.0-rc.1/CHANGELOG.md). Industry does some of them itself: do by hand those that are named here, what concerns you there under "Only if you have it", and what it says after "Then look once for lines that were written before". Two entries there are for before step 6: `TEHAS_SLICE_WAIT`, and the model `mistral-5-nano`.
+
+**Before the upgrade, while v2.3.6 runs**
+
+1. **See that the host is well:** `industry version` prints `v2.3.6` and `sudo industry doctor` ends with 0. Where it says that nobody answers people, or that `sudo industry workshop create` did not go through, run first what it names.
+
+2. **Take the settings out that tehas 2.4 refuses,** in the settings repository, from each `factories/<project>/instance.env`: `TEHAS_LEAN`, `TEHAS_DRIVER`, a `PI_RUKAS_FOLLOW` that names a `release`, or a commit or branch older than pi-rukas 2.2.0, and the 15 settings of pi-rukas that 3.4 does not have. The factory's step 2 names the first three, and the manual that its step 3 speaks of lists the 15. v2.3.6 runs without them. Merge that; nothing reaches a factory before step 6. It worked when `grep -nE '^ *(export +)?(TEHAS_LEAN|TEHAS_DRIVER|PI_RUKAS_FOLLOW|PI_ENSEMBLE_)' factories/*/instance.env` shows none of them (other `PI_ENSEMBLE_` lines stay, and so may a `PI_RUKAS_FOLLOW` with a newer commit or branch), and `sudo -u industry git -C /var/lib/industry/settings log -1` on the host shows your merge.
+
+3. **Make the projects ready,** by the factory's steps 4 and 5: a `.pi/work.json` in each repository, and a `pi-spec v1` block in each issue that is to be worked on. Without the block no new cycle starts, and without the file each start parks. Put no `tehas:ready` on for it yet.
+
+4. **End the planning sessions of `tehas:refine`** with the answer `end` on their issue, and stop programs of yours that set that label. 2.4 has no Refine: a factory's move ends what is left of them, and a refine that waits in the workshop is dropped.
+
+**The upgrade**
+
+5. **Industry:** `sudo industry upgrade --version v2.4.0-rc.1`; without a version the command passes over a release candidate. People are refused for a while, until the workshop runs again. The command runs `workshop create` itself. When it is cut, run the same command again. It worked when `industry version` prints `v2.4.0-rc.1`, `sudo industry doctor` ends with 0, and the workshop's page opens in a browser. The factories run on, on v2.3.6.
+
+6. **Each factory:** `sudo industry factory upgrade <project> --tag v2.4.0-rc.1`. It waits up to 30 minutes for the cycles that run, archives where `[archive]` is set, moves the factory, brings its tools level and lets it go on. So the drain of the factory's step 6 and its steps 7 and 8 are done by it. When the command ends with an error, put right what it names and run the same command again. Read whether it says that the factory stays drained; where it says nothing of it, `tehas limit` in the factory's machine tells. A factory that you had drained yourself stays drained until `sudo industry factory undrain <project>`. It worked when `sudo industry status --state /var/lib/industry/state/loop` has a line `tehas v2.4.0-rc.1` below the factory's name. Right after the upgrade it can show the older version for about half a minute. Then make the same change of `tag` in the settings repository. Without it the next upgrade of this factory refuses and names the file.
+
+**After it**
+
+7. **Settings of 2.4,** where you want them: the factory's step 9, if cycles are to merge their own pull requests, which we advise against for now, and its step 10, for settings that do nothing any more. Change `instance.env` in the settings repository and merge. When the change is on the host, as in step 2, run `sudo industry factory drain <project>`, `sudo industry factory create <project>` and `sudo industry factory undrain <project>`. It worked when, in a new shell in the factory, `tehas status` has the merge line that the factory's step 9 names, and `tehas limit` names no setting that does nothing any more.
+
+8. **Look at the open issues that carry `tehas:refine`.** It starts nothing now, and while it is on it holds a start by `tehas:ready`, `tehas:blocked` or `tehas start`.
+   - If you want no cycle, leave it on.
+   - If you want a plan, leave it on and apply `tehas:plan`.
+   - If you want the cycle, take it off. What waits starts at the first poll after that. The millwright counts only a `tehas:ready` that was put on after `tehas:refine`.
+
+9. **Approve work:** an account of the factory's `TEHAS_ALLOWED_LABELERS` puts `tehas:ready` on the issues of step 3, and on those where tehas says that a comment approves no start, and takes it off first where it is on. It worked when the factory's page shows a cycle of such an issue. Then run `sudo industry doctor` once more: it ends with 0.
+
+**Only if you have it**
+
+- **`[archive]`, before step 5:** see that its disk has room. From the upgrade on each copy of a factory's analytics stays there: all of the last 14 days, then one for each month. Each is about as large as that factory's `state/analytics.db`. Where one would leave less than 10 GiB free, or less than half of the free room where that is under 20 GiB, the archive fails, and so does step 6: the factory is not moved and stays drained. Make room and run step 6 again.
+- **`[warehouse]`, before step 5:** somebody reads the copies there today, and this release posts none. Install the reader's own sender on the host: it takes them from `<[archive] dir>/analytics/copies`, by the names and rules in `docs/contract.md`, "The analytics copies stay in the archive". It worked when a copy arrives after a factory's first archive on this release. Leave `[warehouse]` and `INDUSTRY_WAREHOUSE_ARCHIVE_KEY` where they are as long as a host may go back to 2.3. After that take `[warehouse]` out of `industry.toml` and run `sudo industry secrets unset INDUSTRY_WAREHOUSE_ARCHIVE_KEY`.
+- **`industry-fleet`:** it is gone from the release. Take `industry fleet` out of your scripts, and delete the program and its keys in `~/.config/industry-fleet` on your laptop. Take `[fleet]` out of `industry.toml` once no host that shares the settings repository runs 2.3; `/var/lib/industry/state/fleet` can go then too.
+- **A script that asks for a queue** at the address where people are answered, without a sign-in: it gets 401 now. In a chat, `industry-workshop queue` asks on the factory's own socket.
+- **A program that presses on the pages' routes** with a person's session: it sends the header `x-industry-login` with that person's login. Without it each press is answered 400 and nothing is posted. That is so since 2.3.0.
+
+**The way back to v2.3.6.** What was walked of it stands at the top. What the factories recorded on 2.4 is lost, for v2.3.6 does not read the newer store. Do steps 10 to 12 for one factory after the other.
+
+10. In the settings repository take out of `instance.env` what you added in step 7 and every `PI_RUKAS_FOLLOW`, leave out what step 2 took out, and merge. When that is on the host, run `sudo industry factory upgrade <project> --tag v2.3.6`. It drains the factory and then ends with an error, since the factory refuses the move, and it names the copy to go back on, `tehas-38-<time>.db`. The factory stays drained: do not undrain it, whatever the error offers.
+
+11. Go into the factory's machine as its user, the `user` of `[backend]`: `sudo incus exec <project> -- runuser -l <user>`, and there first `export XDG_RUNTIME_DIR=/run/user/$(id -u)`. Do the factory's steps 14 and 15: restore that very copy, see that `tehas-read.service` is off, which step 10 did, and run `tehas update --to v2.3.6`. Start no units and do not end the drain. It worked when `tehas version` begins with `tehas v2.3.6`.
+
+12. First look at the labels, for the next command lets the factory work again. Take `tehas:lean` off every open issue, or the first poll takes `tehas:ready` off there. Take `tehas:refine` off, for v2.3.6 opens a planning session on it, and take `tehas:ready` off where you want no cycle: on v2.3.6 `tehas:refine` does not hold it.
+
+    Then run `sudo industry factory upgrade <project> --tag v2.3.6` again. It says that the install did not finish, sets the factory up and lets it go on, unless you had drained it yourself. It worked when the line of step 6 says `tehas v2.3.6`. Set `tag` back in the settings repository. Put `tehas:ready` on again where it was given on 2.4. A factory that is not in `[workshop] factories` and uses the MCP server needs `systemctl --user start tehas-mcp.service` in its machine, as in step 11.
+
+13. When all factories are back: `sudo industry upgrade --version v2.3.6 --force`. People are refused until the workshop runs again. It worked when `industry version` prints `v2.3.6` and `sudo industry doctor` ends with 0. The copies in `analytics/copies` stay there, and v2.3.6 posts none of them. Now you can put back what steps 2 and 10 took out, by a merge and the three commands of step 7.
+
+Coming back to 2.4 later, run `sudo industry doctor` and do what it says of keys that were left.
+
+### Known issues
+
+- Where `TEHAS_BRANCH` names another branch than the default one, the factory does not refresh a pull request that conflicts, and its merge does not close the issue. Do both by hand (tehas-app/tehas-factory#6100).
+- The millwright can still take two stops on a red check for the same one, whatever was red in it. Read the park comment before you act on its word.
+
 ## v2.4.0-beta.1 (2027-01-01)
 
 The first beta of industry 2.4. Use a host that you can lose, not one that you need: v2.3.6 is the newest release and stays the one for that. It has not run for a day yet with a factory at its daily work; that is to come before the first candidate.
