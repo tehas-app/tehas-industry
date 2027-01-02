@@ -313,6 +313,22 @@ pub(super) async fn run(f: &Fake, d: &mut Dirs, does: &Does) -> (u8, String) {
 /// The ways that `said` names after `last`, each the commands of one way, in
 /// the order of the words.
 fn ways(said: &str, last: &Does) -> Vec<Vec<Does>> {
+    let mut all = named_ways(said, last);
+    // `then this create again` names a create without its command: who reads
+    // it does so between the drain and the undrain.
+    let again = "then this create again";
+    if said.contains(again) {
+        let whole = said.replace(again, "then sudo industry factory create a");
+        for way in named_ways(&whole, last) {
+            if !all.contains(&way) {
+                all.push(way);
+            }
+        }
+    }
+    all
+}
+
+fn named_ways(said: &str, last: &Does) -> Vec<Vec<Does>> {
     let after = |words: &str| {
         let tag = said.split_once(words)?.1.split_whitespace().next()?;
         Some(tag.to_owned())
@@ -509,20 +525,24 @@ fn aim(does: &Does, d: &Dirs, state: &State) -> Option<String> {
     }
 }
 
+/// How many steps a way has at most behind one cut. A second cut has one more,
+/// for what was cut again is done anew.
+const DEEP: usize = 4;
+
 /// Does `first` on what `ready` makes, and then all that the words say, each
 /// way in a run of its own, to its end. Gives how many ways end well and those
 /// that do not, or None where the cut of `first` was not `met`. With `newer`, that
 /// release came out after `first`. A promised way ends as `whole`, what an
-/// uncut `first` leaves.
+/// uncut `first` leaves. No way is followed for more than `deep` steps.
 async fn every_way(
     case: &str,
+    deep: usize,
     seen: &mut BTreeSet<String>,
     (first, then): (&Does, &[Does]),
     ready: &impl Fn() -> (Fake, Dirs, State),
     met: impl Fn(&Fake, &State, u8) -> bool,
     (newer, whole): (Option<&str>, Option<&Snap>),
 ) -> Option<(usize, Vec<String>)> {
-    const DEEP: usize = 4;
     let mut shut = Vec::new();
     let mut done = 0;
     // Each path is which of the named ways is taken at each step.
@@ -531,7 +551,7 @@ async fn every_way(
         common::drop_loaded();
         let (f, mut d, state) = ready();
         let persons = state.0.lock().unwrap().drained;
-        let mut asked = aim(first, &d, &state);
+        let (mut asked, mut whole) = (aim(first, &d, &state), whole);
         let mut story = Vec::new();
         let mut last = first.clone();
         let (mut code, mut said) = run(&f, &mut d, first).await;
@@ -550,6 +570,11 @@ async fn every_way(
         }
         story.push(format!("{first:?}: {code}: {said}"));
         for does in then {
+            // A tag that a person sets is asked from then on, and what `first`
+            // would have left is no measure any more.
+            if let Does::Tag(tag) = does {
+                (asked, whole) = (Some(tag.clone()), None);
+            }
             (code, said) = run(&f, &mut d, does).await;
             last = match does {
                 Does::Refused(tag) => Does::Upgrade(tag.clone()),
@@ -599,7 +624,7 @@ async fn every_way(
             // Nobody does a second time what has just led nowhere.
             named.retain(|way| !tried.contains(way));
             let Some(pick) = taken.next() else {
-                if named.is_empty() || path.len() == DEEP {
+                if named.is_empty() || path.len() == deep {
                     shut.push(format!(
                         "{case}, by {path:?}: {}\n    {}",
                         stands.unwrap_or_default(),
@@ -617,6 +642,7 @@ async fn every_way(
             tried.push(named[*pick].clone());
             let may_refuse = said.contains("a create that refuses the tag names the way");
             let sure = promised(&said).contains(&named[*pick]);
+            let mut cut_again = false;
             for does in &named[*pick] {
                 // A promised way is held to what was asked before it.
                 if !sure {
@@ -625,6 +651,12 @@ async fn every_way(
                 (code, said) = run(&f, &mut d, does).await;
                 last = does.clone();
                 story.push(format!("{does:?}: {code}: {}", said.trim()));
+                // A second cut: a way that was cut itself has broken no promise,
+                // and what it names, the same command too, is done anew.
+                if code != 0 && said.contains("the disk is full") {
+                    cut_again = true;
+                    tried.clear();
+                }
                 let refused = said.contains("a create would install the older");
                 let unnamed = unnamed || may_refuse;
                 if *does == Does::Create && refused && !unnamed {
@@ -643,7 +675,7 @@ async fn every_way(
             let silenced = matches!(last, Does::Upgrade(_))
                 && state.0.lock().unwrap().mute(&machine_env(&f))
                 && !promised(&said).is_empty();
-            if let (true, false, Some(to)) = (sure, silenced, &asked)
+            if let (true, false, Some(to)) = (sure, silenced || cut_again, &asked)
                 && let Some(why) = broken((&f, &d, &state), (to, persons), code, whole)
             {
                 let story = story.join("\n    ");
@@ -664,6 +696,8 @@ enum How {
     Ends(usize),
     /// Its nth call of the kind fails.
     Fails(Op, usize),
+    /// That call fails, and the next of the kind after it too.
+    Twice(Op, usize),
     /// The update, or the setup, ends between the link and the programs.
     Halfway,
 }
@@ -685,6 +719,12 @@ fn cut(f: &Fake, state: &State, how: How) {
             let full = Fault::Refused(Refusal::Invalid, Said::new("the disk is full"));
             f.port().fail(op, Times::Nth(n), full);
         }
+        How::Twice(op, n) => {
+            for _ in 0..2 {
+                let full = Fault::Refused(Refusal::Invalid, Said::new("the disk is full"));
+                f.port().fail(op, Times::Nth(n), full);
+            }
+        }
         How::Halfway => state.0.lock().unwrap().halfway = true,
     }
 }
@@ -692,7 +732,8 @@ fn cut(f: &Fake, state: &State, how: How) {
 /// A kind of cut by its name, made for the nth place.
 type Kind = (&'static str, fn(usize) -> How);
 
-/// Which cuts of a run are made.
+/// Which cuts of a run are made. Most cut it once; `push twice` fails the next
+/// push after it too, which is in a command that the words name.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Cuts {
     Every,
@@ -732,7 +773,7 @@ async fn cut_and_follow(
 ) {
     let mut seen = BTreeSet::new();
     let mut shut = Vec::new();
-    let kinds: [Kind; 8] = [
+    let kinds: [Kind; 9] = [
         ("after", How::After),
         ("halfway", |_| How::Halfway),
         ("ends", How::Ends),
@@ -741,6 +782,7 @@ async fn cut_and_follow(
         ("put", |n| How::Fails(Op::Put, n - 1)),
         ("set note", |n| How::Fails(Op::SetNote, n - 1)),
         ("clear note", |n| How::Fails(Op::ClearNote, n - 1)),
+        ("push twice", |n| How::Twice(Op::Push, n - 1)),
     ];
     let (kinds, few) = match cuts {
         Cuts::Every => (&kinds[..], None),
@@ -774,12 +816,14 @@ async fn cut_and_follow(
             let met = |f: &Fake, state: &State, code: u8| match how {
                 How::After(at) => f.calls().len() >= at,
                 How::Ends(_) => f.interrupted.load(Ordering::Relaxed),
-                How::Fails(..) => code != 0 || n < 40,
+                How::Fails(..) | How::Twice(..) => code != 0 || n < 40,
                 How::Halfway => n == 1 && !state.0.lock().unwrap().halfway,
             };
             let case = format!("{case}, cut {kind} {n}");
+            let deep = DEEP + usize::from(matches!(how, How::Twice(..)));
             let went = every_way(
                 &case,
+                deep,
                 &mut seen,
                 (first, then),
                 &ready,
@@ -1196,6 +1240,7 @@ async fn every_mix(pairs: &[(&str, &str)]) {
                     );
                     let (_, bad) = every_way(
                         &case,
+                        DEEP,
                         &mut BTreeSet::new(),
                         (&first, &[]),
                         &ready,
@@ -1219,6 +1264,7 @@ async fn whatever_the_machine_and_the_settings_say_a_way_is_open() {
 
 /// The whole replay. `scripts/ignored-tests.sh` runs it before a beta, a candidate
 /// and a final; run it by hand after a change of what a create or an upgrade says.
+/// A second cut is made too, as [`Cuts`] says.
 #[tokio::test(start_paused = true)]
 #[ignore = "minutes long: cargo test -p provision --features fakes --test it -- --ignored lifecycle::ways"]
 async fn every_other_road_cut_anywhere_is_ended_by_what_it_names() {
@@ -1246,4 +1292,52 @@ async fn a_create_cut_anywhere_is_ended_by_what_it_names() {
 #[ignore = "minutes long: cargo test -p provision --features fakes --test it -- --ignored lifecycle::ways"]
 async fn whatever_other_releases_the_machine_and_the_settings_say_a_way_is_open() {
     every_mix(&[("v2.2.1", TWO_TWO), (BACK_TO_TWO_ONE, TWO_TWO)]).await;
+}
+
+/// The disk stays full over every command that the words name, and is freed
+/// at last: each that writes says the disk in its last line, and the last one
+/// then ends it.
+#[tokio::test(start_paused = true)]
+async fn a_disk_that_stays_full_is_the_last_word_of_each_command() {
+    // Back up to the release before: the other way round a create is refused
+    // before it writes anything, and names the upgrade.
+    let (from, to) = (TWO_THREE, TWO_TWO);
+    common::drop_loaded();
+    let (f, mut d, state) = factory(false, from, to, from);
+    let (code, said) = run(&f, &mut d, &Does::Upgrade(to.to_owned())).await;
+    assert_eq!(code, 0, "{said}");
+    run(&f, &mut d, &Does::Tag(from.to_owned())).await;
+    let finish = Does::Upgrade(from.to_owned());
+    for does in [
+        &Does::Create,
+        &Does::Create,
+        &Does::Drain,
+        &Does::Create,
+        &Does::Undrain,
+        &finish,
+    ] {
+        let pushes = !matches!(does, Does::Drain | Does::Undrain);
+        if pushes {
+            let full = Fault::Refused(Refusal::Invalid, Said::new("the disk is full"));
+            f.port().fail(Op::Push, Times::Nth(0), full);
+        }
+        let (code, said) = run(&f, &mut d, does).await;
+        let last = said.trim_end().lines().last().unwrap_or_default();
+        assert!(
+            !pushes || code != 0 && last.contains("the disk is full"),
+            "{does:?}: {code}: {said}"
+        );
+    }
+    // The disk is freed, and the last command is run again.
+    let (code, said) = run(&f, &mut d, &finish).await;
+    assert_eq!(code, 0, "{said}");
+    let left = wrong(&f, &d, &state);
+    assert!(
+        left.is_none() || left.as_deref() == Some("it is drained"),
+        "{left:?}: {said}"
+    );
+    if left.is_some() {
+        let (code, said) = run(&f, &mut d, &Does::Undrain).await;
+        assert_eq!((code, wrong(&f, &d, &state)), (0, None), "{said}");
+    }
 }
