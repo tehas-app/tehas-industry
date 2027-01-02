@@ -669,6 +669,55 @@ async fn an_odd_handle_or_two_are_refused() {
     }
 }
 
+/// A browser's cookie names nobody on the program's socket. The reads of a
+/// chat and a ticket go by the handle header alone: a cookie that holds the
+/// handle of a person who reads the repository, under either name of the
+/// session's cookie, is nobody without that header, and beside the handle of a
+/// person who is signed out the header's person is refused.
+#[tokio::test]
+async fn a_read_goes_by_the_handle_header_and_never_by_a_cookie() {
+    let r = rig(false).await;
+    let reads = ["held", "ticket/7", "lines", "queue", "waits"];
+    for read in reads {
+        let path = format!("/v1/f/{FACTORY}/{read}");
+        let own = written(
+            &r,
+            &path,
+            format!("x-industry-person: {READER}\r\n").as_bytes(),
+        )
+        .await;
+        assert!(!own.starts_with("HTTP/1.0 401 "), "{read}: {own}");
+        for name in ["industry_session", "__Host-industry_session"] {
+            let cookie = format!("cookie: {name}={READER}\r\n");
+            let got = written(&r, &path, cookie.as_bytes()).await;
+            assert!(got.starts_with("HTTP/1.0 401 "), "{name} {read}: {got}");
+            assert!(got.contains("urn:tehas:industry:sign-in"), "{got}");
+            let beside = format!("{cookie}x-industry-person: {GONE}\r\n");
+            let got = written(&r, &path, beside.as_bytes()).await;
+            assert!(got.starts_with("HTTP/1.0 401 "), "{name} {read}: {got}");
+            assert!(got.contains("urn:tehas:industry:signed-out"), "{got}");
+        }
+    }
+    // The two streams of events go through `reader` too. With a good handle
+    // each answers a stream that does not end, so they are asked for the two
+    // refusals alone; each names a window, so that a refusal is of the person
+    // and not of a missing window.
+    let window = format!("x-industry-viewer: {WINDOW}\r\n");
+    for stream in ["events", "ticket/7/events"] {
+        let path = format!("/v1/f/{FACTORY}/{stream}");
+        for name in ["industry_session", "__Host-industry_session"] {
+            let cookie = format!("{window}cookie: {name}={READER}\r\n");
+            let got = written(&r, &path, cookie.as_bytes()).await;
+            assert!(got.starts_with("HTTP/1.0 401 "), "{name} {stream}: {got}");
+            assert!(got.contains("urn:tehas:industry:sign-in"), "{got}");
+            let beside = format!("{cookie}x-industry-person: {GONE}\r\n");
+            let got = written(&r, &path, beside.as_bytes()).await;
+            assert!(got.starts_with("HTTP/1.0 401 "), "{name} {stream}: {got}");
+            assert!(got.contains("urn:tehas:industry:signed-out"), "{got}");
+        }
+    }
+}
+
 /// A call that names two windows is refused as one that names none.
 #[tokio::test]
 async fn two_windows_are_none() {

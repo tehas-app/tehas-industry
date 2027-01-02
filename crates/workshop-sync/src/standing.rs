@@ -140,9 +140,14 @@ pub fn report(factory: &str, read_at: i64, s: &Seen<'_>) -> queue::Report {
         .flat_map(|t| t.retracted.iter().map(|&on| Pair { from: t.n, on }))
         .filter(|p| s.stays.contains(&(p.from, p.on)))
         .collect();
-    report.paused = s.paused;
-    report.hold = s.hold.cloned();
-    report.behind = queue::behind(s.overlaps);
+    // What the factory said and what waits for a path are read with the graph:
+    // where it was not read (`not_read`), they are null and empty, as
+    // api/queue-check.schema.json says.
+    if report.not_read.is_none() {
+        report.paused = s.paused;
+        report.hold = s.hold.cloned();
+        report.behind = queue::behind(s.overlaps);
+    }
     report.limit = Limit {
         plan: over,
         places: queue::over(s.view),

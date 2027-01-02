@@ -205,6 +205,57 @@ async fn the_report_says_that_the_factory_is_paused() {
     }
 }
 
+/// The harm: a graph too large to look through is a queue that was not read,
+/// and its report said beside it the factory's pause, what holds its starts and
+/// what waits for a path, all read with the graph, where
+/// api/queue-check.schema.json says they are null and empty.
+#[tokio::test]
+async fn a_graph_too_large_to_read_says_no_pause_hold_or_wait_beside_it() {
+    let schema: Value =
+        serde_json::from_str(include_str!("../../../../api/queue-check.schema.json")).unwrap();
+    let repo = json!({"nameWithOwner": REPO});
+    let mut first = issues().into_iter().find(|i| i["number"] == 5).unwrap();
+    first["labels"] = json!({"nodes": [{"name": "tehas:ready"}]});
+    first["body"] = json!("Fix it. [paths: src/q.rs]");
+    let mut waits = first.clone();
+    waits["blockedBy"] = json!({"totalCount": 1,
+        "nodes": [{"number": 5, "state": "OPEN", "repository": repo}]});
+    let mut all = vec![first];
+    for n in 1000..1000 + queue::MOST as u64 {
+        waits["number"] = json!(n);
+        all.push(waits.clone());
+    }
+    let w = Workshop::new(&[FACTORY]);
+    let host = Host::over_mcp(FACTORY);
+    let mut status = status().0;
+    status["paused"] = json!(true);
+    status["hold"] = json!({"why": "limit", "text": "holding: the limit allows 0 cycles"});
+    let script = ReadScript::default()
+        .answer(STATUS, 200, status)
+        .answer(EVENTS, 200, sampled("events.full").0)
+        .answer(DECISIONS, 200, sampled("decisions.full").0);
+    let read = FakeRead::start(script);
+    host.goes_over_https(&read);
+    let (queue, _world) = support::queue_of(&all);
+    let mut f = w.watched(FACTORY, &host);
+    Arc::get_mut(&mut f).unwrap().queue = queue;
+    let running = w.start(&f);
+    until("a report", || w.reports(FACTORY).is_some()).await;
+    drop(running);
+    let (kept, _) = w.reports(FACTORY).unwrap();
+    let over = kept.limit.plan.expect("a graph over MOST");
+    assert!(over.found > queue::MOST, "{kept:?}");
+    assert!(kept.not_read.is_some(), "{kept:?}");
+    assert_eq!(
+        (kept.paused, &kept.hold, kept.behind.len()),
+        (None, &None, 0),
+        "{kept:?}"
+    );
+    let mut printed = serde_json::to_value(&kept).unwrap();
+    printed["api"] = json!(1);
+    assert_eq!(testing::check(&schema, &printed), [""; 0]);
+}
+
 /// The harm: a drained factory starts nothing, and the report of its queue names nothing
 /// that holds it. What the factory says is another program's words.
 #[tokio::test]
