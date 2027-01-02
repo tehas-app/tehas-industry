@@ -84,33 +84,6 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-/// Runs the test `name` of this binary once more, in a process of its own that may
-/// open `files` files, and says false when it passed there. In that process it says
-/// true, and the test goes on. So the lower limit meets no other test, also where
-/// all run in one process.
-pub fn again_with_files(files: usize, name: &str) -> bool {
-    const CHILD: &str = "TESTING_AGAIN_WITH_FILES";
-    if std::env::var_os(CHILD).is_some_and(|n| n == name) {
-        return true;
-    }
-    let out = Command::new("/bin/sh")
-        .arg("-c")
-        .arg(format!("ulimit -Sn {files} && exec \"$0\" \"$@\""))
-        .arg(std::env::current_exe().unwrap())
-        .args(["--exact", name, "--nocapture"])
-        .env(CHILD, name)
-        .output()
-        .unwrap();
-    let said = String::from_utf8_lossy(&out.stdout);
-    assert!(
-        out.status.success() && said.contains("1 passed"),
-        "{}: {said}{}",
-        out.status,
-        String::from_utf8_lossy(&out.stderr)
-    );
-    false
-}
-
 /// Lets this process open `files` files at least, for a test with many
 /// connections in a shell that allows fewer. The limit is never lowered.
 pub fn needs_files(files: usize) {
